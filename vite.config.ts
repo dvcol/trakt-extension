@@ -1,4 +1,4 @@
-import { readdir, readFile, writeFile } from 'fs/promises';
+import { readdir, readFile } from 'fs/promises';
 import { dirname, join, relative } from 'path';
 import { fileURLToPath, URL } from 'url';
 
@@ -11,7 +11,7 @@ import dtsPlugin from 'vite-plugin-dts';
 import { VitePWA } from 'vite-plugin-pwa';
 
 import pkg from './package.json';
-import { isDev, port, resolveParent } from './scripts/utils';
+import { base, isDev, port, resolveParent } from './scripts/utils';
 
 import type { ExistingRawSourceMap, InputOption } from 'rollup';
 import type { PluginOption } from 'vite';
@@ -109,17 +109,6 @@ const getPlugins = (_isDev: boolean, _isWeb: boolean): PluginOption[] => {
       apply: 'build',
       transformIndexHtml: (html, { path }) => html.replace(/"\/assets\//g, `"${relative(dirname(path), '/assets').replace(/\\/g, '/')}/`),
     },
-
-    {
-      name: 'write-to-disk',
-      apply: 'serve',
-      handleHotUpdate: async ({ file, server: { config } }) => {
-        const srcDir = dirname(file);
-        if (!srcDir?.endsWith('src/scripts/background')) return;
-        const outPath = `${join(config.build.outDir, 'scripts/background')}.js`;
-        await writeFile(outPath, `import 'http://localhost:3303/scripts/background/index.ts';`);
-      },
-    },
   ];
 
   if (!_isDev && _isWeb) {
@@ -184,9 +173,10 @@ export default defineConfig(() => ({
     'import.meta.env.PKG_NAME': JSON.stringify(pkg.name),
   },
   plugins: getPlugins(isDev, isWeb),
-  base: process.env.VITE_BASE || './',
+  base,
   server: {
     port,
+    strictPort: true,
     ws: process.env.VITEST ? false : undefined,
     open: true,
     host: true,

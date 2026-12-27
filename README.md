@@ -40,6 +40,8 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
+Set `PORT` to use a different local port. Vite stops if the port is occupied so the three extension views always use the same origin as the manifest. After changing the background worker or manifest, reload the unpacked extension in Chrome.
+
 See [package.json](https://github.com/dvcol/trakt-extension/blob/main/package.json) for other useful scripts.
 
 ## Run tests
@@ -51,6 +53,8 @@ pnpm test:unit
 Run `pnpm run test:regression` to compare behavior with 1.36.5. Use `pnpm run test:regression:target` to see which reported bugs still reproduce. The target run exits with failures while those bugs remain open. See the [regression baseline](docs/regression-baseline.md) for the reference results and upgrade procedure.
 
 Run `pnpm run build:web` followed by `pnpm run test:package` to check the packed library in an isolated TypeScript consumer. The check covers TypeScript 6 and 7 with Bundler and NodeNext resolution, with and without Chrome types. Run it before building the extension, which clears `dist`.
+
+Run `pnpm run test:build` to check extension preparation in temporary directories, including missing inputs and development script URLs.
 
 ## Author
 
