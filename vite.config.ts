@@ -44,6 +44,8 @@ const getPlugins = (_isDev: boolean, _isWeb: boolean): PluginOption[] => {
     vue({
       features: {
         customElement: true,
+        // Plugin Vue 5.1 always enabled the Options API here. Preserve the 1.36.5 runtime.
+        optionsAPI: true,
       },
     }),
     checker({
@@ -121,11 +123,21 @@ const getPlugins = (_isDev: boolean, _isWeb: boolean): PluginOption[] => {
   ];
 
   if (!_isDev && _isWeb) {
+    const library = resolveParent('dist/lib');
+    const declarations = new Set(['index.d.ts', join('web', 'define-component.d.ts')]);
     plugins.push(
       dtsPlugin({
-        include: ['index.ts', 'web/define-component.ts'],
-        outDir: resolveParent('dist/lib'),
+        root: resolveParent(),
+        tsconfigPath: resolveParent('tsconfig.app.json'),
+        outDirs: library,
         entryRoot: resolveParent('src'),
+        // The composite project needs its full Vue dependency graph. Publish only the library API.
+        beforeWriteFile(file) {
+          if (!declarations.has(relative(library, file))) return false;
+        },
+        afterDiagnostic(diagnostics) {
+          if (diagnostics.length) throw new Error('Failed to generate public type declarations.');
+        },
       }),
       VitePWA({
         scope: '/trakt-extension/',
@@ -167,7 +179,6 @@ export default defineConfig(() => ({
   },
   define: {
     __DEV__: isDev,
-    __VUE_OPTIONS_API__: false,
     __VUE_PROD_DEVTOOLS__: isDev,
     'import.meta.env.PKG_VERSION': JSON.stringify(pkg.version),
     'import.meta.env.PKG_NAME': JSON.stringify(pkg.name),

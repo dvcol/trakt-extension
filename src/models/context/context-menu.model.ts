@@ -9,10 +9,12 @@ export type ContextMenuIds = (typeof ContextMenuId)[keyof typeof ContextMenuId];
 const contextMenuIdValues = new Set<string>(Object.values(ContextMenuId));
 export const isContextMenuId = (id: unknown): id is ContextMenuIds => typeof id === 'string' && contextMenuIdValues.has(id);
 
+type MenuContext = 'selection' | 'link';
+
 export type ContextMenu = {
   id: ContextMenuIds;
   title: string;
-  contexts?: ('selection' | 'link')[];
+  contexts?: [MenuContext, ...MenuContext[]];
 };
 
 export const ContextMenus: Record<ContextMenuIds, ContextMenu> = {
