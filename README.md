@@ -58,6 +58,8 @@ Run `pnpm run build:web` followed by `pnpm run test:package` to check the packed
 
 Run `pnpm run test:build` to check extension preparation in temporary directories, including missing inputs and development script URLs.
 
+After `pnpm run build:web`, run `pnpm run test:pwa` to verify the generated registration, scope, navigation fallback and cache revisions. Run this before the extension build clears `dist`.
+
 ## Author
 
 - Github: [@dvcol](https://github.com/dvcol)

@@ -131,7 +131,6 @@ const getPlugins = (_isDev: boolean, _isWeb: boolean): PluginOption[] => {
       VitePWA({
         scope: '/trakt-extension/',
         registerType: 'autoUpdate',
-        includeAssets: ['**/favicon.ico', '**/*.svg', '**/*.png', '**/*.webp', '**/*.json'],
         manifest: {
           name: pkg.title || pkg.name,
           short_name: 'Side Trakt',
@@ -149,7 +148,10 @@ const getPlugins = (_isDev: boolean, _isWeb: boolean): PluginOption[] => {
         },
         workbox: {
           sourcemap: true,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,json,mp4}'],
+          // Public files are already copied into dist. Include each URL only once.
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,json,mp4}'],
+          // Our assets keep stable filenames. Override the plugin's default exemption for assets/.
+          dontCacheBustURLsMatching: undefined,
         },
       }),
     );
