@@ -1,6 +1,8 @@
 import { defineOxfmtConfig } from '@dvcol/lint-config/oxfmt';
 
-export default defineOxfmtConfig({
+import type { OxfmtConfig } from 'oxfmt';
+
+const config: OxfmtConfig = defineOxfmtConfig({
   ignorePatterns: ['CHANGELOG.md', 'pnpm-lock.yaml', 'dist/**', 'coverage/**'],
   arrowParens: 'avoid',
   // ESLint checks manifest ordering. Preserve lifecycle and lint-staged task order.
@@ -11,3 +13,5 @@ export default defineOxfmtConfig({
     { files: ['src/components/icons/IconLightBulb.vue'], options: { singleAttributePerLine: true } },
   ],
 });
+
+export default config;
