@@ -132,7 +132,7 @@ watch(disabled, () => {
     :icon-props="{ component: collected ? IconRestore : IconGridEmpty, ...iconProps }"
     :title="
       i18n(collected ? 'collected' : 'mark_collected', 'common', 'tooltip') +
-      (dateCollected ? `: ${ dateCollected }` : '')
+      (dateCollected ? `: ${dateCollected}` : '')
     "
     @on-click="onClick"
   >

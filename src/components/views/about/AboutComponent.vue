@@ -48,7 +48,7 @@ const openRelease = (url?: string) => {
             type: 'success',
             url: ResolveExternalLinks.release(version),
             title: 'See release on Github.',
-            label: `${ i18n('version').toLowerCase() } - v${ version }`,
+            label: `${i18n('version').toLowerCase()} - v${version}`,
           }"
           @on-click="openRelease"
         />
@@ -58,7 +58,7 @@ const openRelease = (url?: string) => {
             bordered: false,
             round: true,
             type: 'info',
-            label: `${ i18n('language').toLowerCase() } - ${ language }`,
+            label: `${i18n('language').toLowerCase()} - ${language}`,
           }"
         />
         <TagLink
@@ -67,7 +67,7 @@ const openRelease = (url?: string) => {
             bordered: false,
             round: true,
             type: 'warning',
-            label: `${ i18n('timezone').toLowerCase() } - ${ timezone }`,
+            label: `${i18n('timezone').toLowerCase()} - ${timezone}`,
           }"
         />
       </NFlex>

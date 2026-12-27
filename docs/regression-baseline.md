@@ -23,19 +23,19 @@ The normal run in UTC and the shuffled run in America/Los_Angeles agreed for all
 
 ## What the tests cover
 
-| Suite | Cases | Target failures | Reports |
-| --- | ---: | ---: | --- |
-| [Web startup and router readiness](../src/regression/startup.test.ts) | 8 | 6 | #186, #216, #221 |
-| [Session recovery, rotation and cache ownership](../src/regression/session.test.ts) | 15 | 10 | #183, #186, #193, #211, #222, #223, #224 |
-| [Foreground polling, watching and writes](../src/regression/lifecycle.test.ts) | 15 | 12 | #205, #206, #207, #215, #217, #218, #235, #236, #237, #238 |
-| [Calendar dates, paging, identity and Chrome badges](../src/regression/calendar.test.ts) | 35 | 24 | #187, #188, #189, #190, #191, #196, #208, #209, #212, #213, #214, #225 |
-| [Calendar anchors, row height and failed scrolls](../src/regression/scroll.test.ts) | 8 | 6 | #188, #194, #195 |
-| [History, viewing identity and progress](../src/regression/history.test.ts) | 21 | 17 | #192, #204, #230, #231, #232, #233, #243, #244 |
-| [Lists, membership and search](../src/regression/lists.test.ts) | 10 | 9 | #197, #198, #199, #200, #201, #202, #203 |
-| [Route restoration and Chrome menus](../src/regression/navigation.test.ts) | 9 | 6 | #226, #227, #228, #229 |
-| [HTTP errors, ratings and pagination](../src/regression/client.test.ts) | 12 | 8 | #236, #239, #240, #241 |
-| [Posters and rating requests](../src/regression/media.test.ts) | 5 | 3 | #234, #242 |
-| **Total** | **138** | **101** | **57 distinct reports** |
+| Suite                                                                                    |   Cases | Target failures | Reports                                                                |
+| ---------------------------------------------------------------------------------------- | ------: | --------------: | ---------------------------------------------------------------------- |
+| [Web startup and router readiness](../src/regression/startup.test.ts)                    |       8 |               6 | #186, #216, #221                                                       |
+| [Session recovery, rotation and cache ownership](../src/regression/session.test.ts)      |      15 |              10 | #183, #186, #193, #211, #222, #223, #224                               |
+| [Foreground polling, watching and writes](../src/regression/lifecycle.test.ts)           |      15 |              12 | #205, #206, #207, #215, #217, #218, #235, #236, #237, #238             |
+| [Calendar dates, paging, identity and Chrome badges](../src/regression/calendar.test.ts) |      35 |              24 | #187, #188, #189, #190, #191, #196, #208, #209, #212, #213, #214, #225 |
+| [Calendar anchors, row height and failed scrolls](../src/regression/scroll.test.ts)      |       8 |               6 | #188, #194, #195                                                       |
+| [History, viewing identity and progress](../src/regression/history.test.ts)              |      21 |              17 | #192, #204, #230, #231, #232, #233, #243, #244                         |
+| [Lists, membership and search](../src/regression/lists.test.ts)                          |      10 |               9 | #197, #198, #199, #200, #201, #202, #203                               |
+| [Route restoration and Chrome menus](../src/regression/navigation.test.ts)               |       9 |               6 | #226, #227, #228, #229                                                 |
+| [HTTP errors, ratings and pagination](../src/regression/client.test.ts)                  |      12 |               8 | #236, #239, #240, #241                                                 |
+| [Posters and rating requests](../src/regression/media.test.ts)                           |       5 |               3 | #234, #242                                                             |
+| **Total**                                                                                | **138** |         **101** | **57 distinct reports**                                                |
 
 A failed cold refresh leaves both startup gates pending. A warm session that crosses expiry fails its first read without attempting refresh. A valid grant still works after 12 idle hours. Those cases give separate explanations to investigate when the PWA spins after resuming.
 

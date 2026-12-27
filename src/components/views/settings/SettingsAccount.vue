@@ -241,7 +241,7 @@ useWatchActivated(
         <TextField
           :label="i18n('user_stats_movies_time')"
           :title="
-            movieMinutes ? `${ movieMinutes } ${ i18n('user_stats_minutes') }` : undefined
+            movieMinutes ? `${movieMinutes} ${i18n('user_stats_minutes')}` : undefined
           "
           :value="movieWatchTime"
           :loading="userStatLoading"
@@ -260,7 +260,7 @@ useWatchActivated(
         <TextField
           :label="i18n('user_stats_episodes_time')"
           :title="
-            episodeMinutes ? `${ episodeMinutes } ${ i18n('user_stats_minutes') }` : undefined
+            episodeMinutes ? `${episodeMinutes} ${i18n('user_stats_minutes')}` : undefined
           "
           :value="episodeWatchTime"
           :loading="userStatLoading"

@@ -161,16 +161,16 @@ const selectStyle = computed(() => ({
     class="button-progress-container"
     :data-progress="percentage"
     :style="{
-      '--progress': `${ percentage }%`,
-      '--progress-color': `var(--color-${ type }-dark)`,
+      '--progress': `${percentage}%`,
+      '--progress-color': `var(--color-${type}-dark)`,
     }"
   >
     <ProgressTooltip
       :progress="progress"
       :to="root"
       :style="{
-        '--custom-bg-color': `var(--bg-color-${ type }-80)`,
-        '--custom-bg-color-hover': `var(--bg-color-${ type })`,
+        '--custom-bg-color': `var(--bg-color-${type}-80)`,
+        '--custom-bg-color-hover': `var(--bg-color-${type})`,
       }"
       v-bind="tooltip"
     >
@@ -218,8 +218,8 @@ const selectStyle = computed(() => ({
       v-model:show="showPicker"
       :to="root"
       :style="{
-        '--custom-bg-color': `var(--bg-color-${ type }-80)`,
-        '--custom-bg-color-hover': `var(--bg-color-${ type })`,
+        '--custom-bg-color': `var(--bg-color-${type}-80)`,
+        '--custom-bg-color-hover': `var(--bg-color-${type})`,
       }"
       class="picker-modal"
       :on-mask-click="onCancel"

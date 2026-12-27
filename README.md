@@ -1,4 +1,3 @@
-
 <h1 align="center">Welcome to Side Trakt 👋</h1>
 <p>
   <img src="https://img.shields.io/badge/pnpm-12.31.0-blue.svg" />
@@ -19,9 +18,10 @@
 
 > Side-trakt is a powerful Chrome extension designed to seamlessly access your trakt.tv collections and lists. With Side-trakt, you can effortlessly browse, track, and manage your favorite shows and movies directly from your web browser.
 
->Whether you're exploring new content, tracking your progress, or updating your history, Side-trakt allows you to consult, mark as watched, or add to your collection with just a few clicks.
+> Whether you're exploring new content, tracking your progress, or updating your history, Side-trakt allows you to consult, mark as watched, or add to your collection with just a few clicks.
 
 > Please consider supporting the development of [trakt.tv](https://trakt.tv/vip) and/or [tmdb](https://www.themoviedb.org/) as they are integral to this extension's functionality.
+
 ## Prerequisites
 
 Use Node.js 26.15.1 from [`.node-version`](.node-version) and pnpm 12.31.0 from [`package.json`](package.json) for development and CI. The published library keeps its existing Node.js support range.
@@ -54,7 +54,7 @@ Run `pnpm run build:web` followed by `pnpm run test:package` to check the packed
 
 ## Author
 
-* Github: [@dvcol](https://github.com/dvcol)
+- Github: [@dvcol](https://github.com/dvcol)
 
 ## 🤝 Contributing
 
@@ -68,11 +68,10 @@ Give a ⭐️ if this project helped you!
     <img alt="donate" src="https://img.shields.io/badge/Donate%20€-PayPal-brightgreen.svg" />
   </a>
 
-
 ## Download
 
-* [Github Releases](https://github.com/dvcol/trakt-extension/releases)
-* [Download Side Trakt (companion app for Trakt.tv)](https://chrome.google.com/webstore/detail/side-trakt-companion-app/pdodapikbijcfickiofjkjgkkmlcnbba)
+- [Github Releases](https://github.com/dvcol/trakt-extension/releases)
+- [Download Side Trakt (companion app for Trakt.tv)](https://chrome.google.com/webstore/detail/side-trakt-companion-app/pdodapikbijcfickiofjkjgkkmlcnbba)
 
  <a href="https://chrome.google.com/webstore/detail/side-trakt-companion-app/pdodapikbijcfickiofjkjgkkmlcnbba" target="_blank">
     <img alt="chrome-webstore" src="https://dvcol.github.io/trakt-extension/chrome-store.png" />
@@ -82,5 +81,6 @@ Give a ⭐️ if this project helped you!
 
 This project is [MIT](https://github.com/dvcol/trakt-extension/blob/master/LICENSE) licensed.
 
-***
+---
+
 _This README was generated with ❤️ by [readme-md-generator](https://github.com/kefranabg/readme-md-generator)_

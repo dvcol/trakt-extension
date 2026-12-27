@@ -186,18 +186,17 @@ const listLoading = computed(() => {
   return listsLoading.value || activeLoading.value;
 });
 
-const listOptions = computed(
-  () =>
-    myLists.value
-      ?.filter(list => {
-        if (list.type === ListType.Favorites) return canFavorite(mode.value);
-        return true;
-      })
-      .map(list => ({
-        label: list.type === ListType.List ? list.name : i18n(list.name),
-        value: list.id,
-        icon: getIcon(list),
-      })),
+const listOptions = computed(() =>
+  myLists.value
+    ?.filter(list => {
+      if (list.type === ListType.Favorites) return canFavorite(mode.value);
+      return true;
+    })
+    .map(list => ({
+      label: list.type === ListType.List ? list.name : i18n(list.name),
+      value: list.id,
+      icon: getIcon(list),
+    })),
 );
 
 const watchedConfirmOptions = computed<PopselectProps | undefined>(() => {
@@ -259,7 +258,7 @@ onMounted(() => fetchLists());
             <div>{{ i18n('list_click_to_refresh', 'common', 'tooltip') }}</div>
           </NFlex>
         </template>
-        {{ i18n(`label__list__${ activeLists?.length ? 'update' : 'add' }`) }}
+        {{ i18n(`label__list__${activeLists?.length ? 'update' : 'add'}`) }}
       </PanelSelectProgress>
     </NFlex>
 
@@ -282,7 +281,7 @@ onMounted(() => fetchLists());
         type="info"
         @on-select="onCollectionUpdate"
       >
-        {{ i18n(`label__collection__${collected ? 'remove' : 'add' }`) }}
+        {{ i18n(`label__collection__${collected ? 'remove' : 'add'}`) }}
       </PanelSelectProgress>
     </NFlex>
 
@@ -303,7 +302,7 @@ onMounted(() => fetchLists());
         :confirm="watchedConfirmOptions"
         @on-select="onWatchedUpdate"
       >
-        {{ i18n(`label__history__${watched ? 'remove' : 'add' }`) }}
+        {{ i18n(`label__history__${watched ? 'remove' : 'add'}`) }}
       </PanelSelectProgress>
     </NFlex>
 
