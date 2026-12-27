@@ -50,10 +50,11 @@
     "test:package": "vitest run --root test package/",
     "test:build": "vitest run --root test build/",
     "test:watch": "vitest --mode testing",
-    "lint": "pnpm run lint:eslint && pnpm run lint:oxfmt",
+    "lint": "pnpm run lint:eslint && pnpm run lint:oxlint && pnpm run lint:oxfmt",
     "lint:eslint": "eslint .",
+    "lint:oxlint": "oxlint --type-aware --type-check --deny-warnings scripts test commitlint.config.ts oxfmt.config.ts oxlint.config.ts stylelint.config.ts",
     "lint:oxfmt": "oxfmt --check .",
-    "lint:fix": "pnpm run lint:eslint --fix && pnpm run format",
+    "lint:fix": "pnpm run lint:eslint --fix && pnpm run lint:oxlint --fix && pnpm run format",
     "format": "oxfmt --write .",
     "lint:commitlint": "commitlint --strict",
     "lint:staged": "lint-staged --concurrent false",
@@ -123,6 +124,7 @@
     "magic-string": "^0.30.3",
     "npm-run-all2": "9.1.0",
     "oxfmt": "0.83.0",
+    "oxlint": "1.99.0",
     "postcss-html": "2.0.1",
     "postcss-less": "9.0.0",
     "postcss-scss": "4.0.9",
@@ -139,6 +141,7 @@
     "stylelint-group-selectors": "1.0.10",
     "stylelint-order": "9.0.0",
     "stylelint-scss": "7.6.0",
+    "tsrs": "7.1.0",
     "typescript": "6.0.3",
     "typescript-native": "npm:typescript@7.1.2",
     "vite": "5.4.21",
@@ -154,6 +157,7 @@
   "lint-staged": {
     "*.{css,scss,less,vue,svelte,html}": "stylelint --fix --max-warnings 0",
     "*.{js,jsx,ts,tsx,vue,svelte,json,md}": "eslint --fix",
+    "{scripts/**/*.ts,test/**/*.ts,commitlint.config.ts,oxfmt.config.ts,oxlint.config.ts,stylelint.config.ts}": "oxlint --type-aware --type-check --deny-warnings --fix",
     "*.{js,mjs,cjs,jsx,ts,mts,cts,tsx,vue,css,scss,less,html,json,jsonc,yml,yaml,md}": "oxfmt --write --no-error-on-unmatched-pattern"
   }
 }

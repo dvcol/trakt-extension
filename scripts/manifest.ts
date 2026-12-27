@@ -2,6 +2,7 @@ import { Config as SimklConfig } from '@dvcol/simkl-http-client/config';
 import { Config as TmdbConfig } from '@dvcol/tmdb-http-client/config';
 import { Config as TraktConfig } from '@dvcol/trakt-http-client/config';
 
+// oxlint-disable-next-line import/no-relative-parent-imports -- The package manifest supplies the published title and version.
 import pkg from '../package.json';
 
 import { isDev, port } from './utils';
@@ -25,15 +26,13 @@ const Endpoints = {
     Data: SimklConfig.Data,
     Domain: SimklConfig.Website,
   },
-  dev: `http://localhost`,
 } as const;
 
-export const getExtensionPages = (_dev: boolean, _port: number) => {
-  if (_dev) return `script-src 'self' http://localhost:${_port}; object-src 'self' http://localhost:${_port}`;
-  return "script-src 'self'; object-src 'self'";
-};
+const devOrigin = `http://localhost:${port}`;
+const extensionPages = isDev ? `script-src 'self' ${devOrigin}; object-src 'self' ${devOrigin}` : "script-src 'self'; object-src 'self'";
 
-export const getHostPermissions = (_dev: boolean, _port: number) => {
+/** Only unpacked development builds may load scripts from the local Vite server. */
+function getHostPermissions(): Manifest.Permission[] {
   const permissions: Manifest.Permission[] = [
     `${Endpoints.Trakt.Domain}/*`,
     `${Endpoints.Trakt.SubDomain}/*`,
@@ -45,16 +44,17 @@ export const getHostPermissions = (_dev: boolean, _port: number) => {
     `${Endpoints.Simkl.Data}/*`,
     `${Endpoints.Simkl.Domain}/*`,
   ];
-  if (_dev) permissions.push(`${Endpoints.dev}:${_port}/*`);
+  if (isDev) permissions.push(`${devOrigin}/*`);
   return permissions;
-};
-export type WebManifest = Manifest.WebExtensionManifest & {
+}
+
+type WebManifest = Manifest.WebExtensionManifest & {
   side_panel: Record<string, string>;
 };
 
-export const extensionIcon = 'icons/icon-512.png';
+const extensionIcon = 'icons/icon-512.png';
 
-export const manifest: WebManifest = {
+const manifest: WebManifest = {
   manifest_version: 3,
   name: pkg.title || pkg.name,
   version: pkg.version,
@@ -95,9 +95,10 @@ export const manifest: WebManifest = {
       ],
     },
   ],
-  host_permissions: getHostPermissions(isDev, port),
+  host_permissions: getHostPermissions(),
   content_security_policy: {
-    // Adds localhost for vite hot reload
-    extension_pages: getExtensionPages(isDev, port),
+    extension_pages: extensionPages,
   },
 };
+
+export { devOrigin, extensionIcon, manifest };

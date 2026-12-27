@@ -1,14 +1,19 @@
-import { dirname, resolve } from 'path';
+import path from 'node:path';
+import { env } from 'node:process';
+import { fileURLToPath } from 'node:url';
 
-import { fileURLToPath } from 'url';
+const defaultPort = 3303;
+const isDev = env.NODE_ENV === 'development';
+// oxlint-disable-next-line unicorn/prefer-number-coercion -- Keep decimal parsing. Number also accepts hexadecimal ports.
+const port = Number.parseInt(env.PORT ?? '', 10) || defaultPort;
+const base = env.VITE_BASE === undefined || env.VITE_BASE === '' ? './' : env.VITE_BASE;
 
-export const enum environment {
-  dev = 'development',
-  prod = 'production',
+// Vite bundles the config in a temporary location but preserves each module's original URL.
+const root = fileURLToPath(new URL('../', import.meta.url));
+
+/** Resolve paths from the repository root for both Vite and the preparation command. */
+function resolveParent(...segments: string[]): string {
+  return path.resolve(root, ...segments);
 }
 
-export const getDirName = () => dirname(fileURLToPath(import.meta.url));
-export const isDev = process.env.NODE_ENV === environment.dev;
-export const port = parseInt(process.env.PORT || '', 10) || 3303;
-export const base = process.env.VITE_BASE || './';
-export const resolveParent = (...args: string[]) => resolve(getDirName(), '..', ...args);
+export { base, isDev, port, resolveParent };
