@@ -2,7 +2,7 @@ import { TraktClient } from '@dvcol/trakt-http-client';
 import { createPinia, disposePinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { deferred, expectedOutcome } from './fixtures';
+import { deferred, expectedOutcome, inspectRequest } from './fixtures';
 
 import type { Pinia } from 'pinia';
 
@@ -69,7 +69,7 @@ describe('web startup', () => {
     vi.setSystemTime(new Date('2026-12-27T12:00:00Z'));
     vi.stubGlobal('fetch', transport);
     transport.mockImplementation(async (resource, options) => {
-      const request = new Request(resource, options);
+      const request = inspectRequest(resource, options);
       const route = `${request.method} ${new URL(request.url).pathname}`;
       if (route === 'GET /3/configuration') return Response.json({ images: {} });
       if (route === 'GET /sync/last_activities') return Response.json({ all: '2026-03-01T04:05:06Z' });

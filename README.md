@@ -1,8 +1,8 @@
 
 <h1 align="center">Welcome to Side Trakt 👋</h1>
 <p>
-  <img src="https://img.shields.io/badge/pnpm-%3E%3D9.0.0-blue.svg" />
-  <img src="https://img.shields.io/badge/node-%3E%3D20.0.0-blue.svg" />
+  <img src="https://img.shields.io/badge/pnpm-12.31.0-blue.svg" />
+  <img src="https://img.shields.io/badge/node-26.15.1-blue.svg" />
   <a href="https://github.com/dvcol/trakt-extension#readme" target="_blank">
     <img alt="Documentation" src="https://img.shields.io/badge/documentation-yes-brightgreen.svg" />
   </a>
@@ -24,13 +24,12 @@
 > Please consider supporting the development of [trakt.tv](https://trakt.tv/vip) and/or [tmdb](https://www.themoviedb.org/) as they are integral to this extension's functionality.
 ## Prerequisites
 
-- pnpm >=9.0.0
-- node >=20.0.0
+Use Node.js 26.15.1 from [`.node-version`](.node-version) and pnpm 12.31.0 from [`package.json`](package.json) for development and CI. The published library keeps its existing Node.js support range.
 
 ## Install
 
 ```sh
-pnpm install
+pnpm install --frozen-lockfile
 ```
 
 ## Usage
