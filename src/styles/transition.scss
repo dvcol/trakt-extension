@@ -27,8 +27,8 @@
 
   .scale-enter-from,
   .scale-leave-to {
-    transform: scale($scale);
     opacity: $opacity;
+    transform: scale($scale);
   }
 }
 

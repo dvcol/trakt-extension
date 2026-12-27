@@ -137,8 +137,8 @@ const i18n = useI18n('panel', 'alias');
   .alias-prefix {
     min-width: var(--prefix-min-width, 4rem);
     margin-right: 0.5rem;
-    color: var(--white-50);
     font-weight: 600;
+    color: var(--white-50);
   }
 }
 </style>

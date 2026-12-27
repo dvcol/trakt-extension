@@ -59,14 +59,14 @@
   --bg-blur-hover: var(--bg-blur-20);
   --bg-black-source: 0 0 0;
   --bg-black: rgb(var(--bg-black-source));
-  --bg-black-20: rgba(var(--bg-black-source) / 20%);
-  --bg-black-30: rgba(var(--bg-black-source) / 30%);
-  --bg-black-40: rgba(var(--bg-black-source) / 40%);
-  --bg-black-50: rgba(var(--bg-black-source) / 50%);
-  --bg-black-60: rgba(var(--bg-black-source) / 60%);
-  --bg-black-70: rgba(var(--bg-black-source) / 70%);
-  --bg-black-80: rgba(var(--bg-black-source) / 80%);
-  --bg-black-90: rgba(var(--bg-black-source) / 90%);
+  --bg-black-20: rgb(var(--bg-black-source) / 20%);
+  --bg-black-30: rgb(var(--bg-black-source) / 30%);
+  --bg-black-40: rgb(var(--bg-black-source) / 40%);
+  --bg-black-50: rgb(var(--bg-black-source) / 50%);
+  --bg-black-60: rgb(var(--bg-black-source) / 60%);
+  --bg-black-70: rgb(var(--bg-black-source) / 70%);
+  --bg-black-80: rgb(var(--bg-black-source) / 80%);
+  --bg-black-90: rgb(var(--bg-black-source) / 90%);
   --bg-gradient-60-90: linear-gradient(
     to right,
     var(--bg-color-60) 5%,
@@ -74,27 +74,27 @@
   );
   --bg-black-soft-source: 24 24 24;
   --bg-black-soft: rgb(var(--bg-black-soft-source));
-  --bg-black-soft-70: rgba(var(--bg-black-soft-source) / 70%);
-  --bg-black-soft-80: rgba(var(--bg-black-soft-source) / 80%);
-  --bg-black-soft-90: rgba(var(--bg-black-soft-source) / 90%);
+  --bg-black-soft-70: rgb(var(--bg-black-soft-source) / 70%);
+  --bg-black-soft-80: rgb(var(--bg-black-soft-source) / 80%);
+  --bg-black-soft-90: rgb(var(--bg-black-soft-source) / 90%);
   --bg-black-softer-source: 34 34 34;
   --bg-black-softer: rgb(var(--bg-black-softer-source));
-  --bg-black-softer-50: rgba(var(--bg-black-softer-source) / 50%);
-  --bg-black-softer-55: rgba(var(--bg-black-softer-source) / 55%);
-  --bg-black-softer-60: rgba(var(--bg-black-softer-source) / 60%);
-  --bg-black-softer-80: rgba(var(--bg-black-softer-source) / 80%);
-  --bg-black-softer-90: rgba(var(--bg-black-softer-source) / 90%);
+  --bg-black-softer-50: rgb(var(--bg-black-softer-source) / 50%);
+  --bg-black-softer-55: rgb(var(--bg-black-softer-source) / 55%);
+  --bg-black-softer-60: rgb(var(--bg-black-softer-source) / 60%);
+  --bg-black-softer-80: rgb(var(--bg-black-softer-source) / 80%);
+  --bg-black-softer-90: rgb(var(--bg-black-softer-source) / 90%);
   --bg-black-softest: rgb(40 40 40);
   --bg-red-source: 255 222 223;
-  --bg-red: rgba(var(--bg-red-source));
-  --bg-red-20: rgba(var(--bg-red-source) / 20%);
-  --bg-red-30: rgba(var(--bg-red-source) / 30%);
-  --bg-red-60: rgba(var(--bg-red-source) / 60%);
-  --bg-red-70: rgba(var(--bg-red-source) / 70%);
-  --bg-red-80: rgba(var(--bg-red-source) / 80%);
-  --bg-red-90: rgba(var(--bg-red-source) / 90%);
+  --bg-red: rgb(var(--bg-red-source));
+  --bg-red-20: rgb(var(--bg-red-source) / 20%);
+  --bg-red-30: rgb(var(--bg-red-source) / 30%);
+  --bg-red-60: rgb(var(--bg-red-source) / 60%);
+  --bg-red-70: rgb(var(--bg-red-source) / 70%);
+  --bg-red-80: rgb(var(--bg-red-source) / 80%);
+  --bg-red-90: rgb(var(--bg-red-source) / 90%);
   --bg-color-primary: rgb(24 42 36);
-  --bg-color-primary-80: rgba(24 42 36 / 80%);
+  --bg-color-primary-80: rgb(24 42 36 / 80%);
   --bg-color-success: var(--bg-color-primary);
   --bg-color-success-80: var(--bg-color-primary-80);
   --bg-color-info: rgb(22 35 42);
@@ -109,28 +109,28 @@
   --white: rgb(var(--white-source));
   --white-soft: #f8f8f8;
   --white-mute: #f2f2f2;
-  --white-10: rgba(var(--white-source) / 10%);
-  --white-15: rgba(var(--white-source) / 15%);
-  --white-20: rgba(var(--white-source) / 20%);
-  --white-30: rgba(var(--white-source) / 30%);
-  --white-50: rgba(var(--white-source) / 50%);
-  --white-70: rgba(var(--white-source) / 70%);
-  --white-80: rgba(var(--white-source) / 80%);
+  --white-10: rgb(var(--white-source) / 10%);
+  --white-15: rgb(var(--white-source) / 15%);
+  --white-20: rgb(var(--white-source) / 20%);
+  --white-30: rgb(var(--white-source) / 30%);
+  --white-50: rgb(var(--white-source) / 50%);
+  --white-70: rgb(var(--white-source) / 70%);
+  --white-80: rgb(var(--white-source) / 80%);
   --black: #181818;
   --code-grey: rgb(228 228 228 / 20%);
   --border-grey: rgb(70 70 70);
-  --border-white: rgba(var(--white-source) / 20%);
+  --border-white: rgb(var(--white-source) / 20%);
   --color-primary: #63e2b7;
   --color-primary-lighter: #7fe7c4;
   --color-primary-disabled: #548272;
   --color-primary-dark: color-mix(in srgb, var(--color-primary) 40%, black 60%);
   --color-primary-darker: #2ccd7a;
-  --color-primary-focus: rgba(99 226 183 / 10%);
+  --color-primary-focus: rgb(99 226 183 / 10%);
   --color-info: #70c0e8;
   --color-info-dark: color-mix(in srgb, var(--color-info) 40%, black 60%);
   --color-info-darker: #38a8df;
-  --color-disabled: rgba(var(--white-source) / 6%);
-  --text-color-disabled: rgba(var(--white-source) / 38%);
+  --color-disabled: rgb(var(--white-source) / 6%);
+  --text-color-disabled: rgb(var(--white-source) / 38%);
   --color-warning: #f2c97d;
   --color-warning-lighter: #f5d599;
   --color-warning-dark: color-mix(in srgb, var(--color-warning) 40%, black 60%);
@@ -147,12 +147,12 @@
   /* trakt.tv background brand color */
   --bg-trakt-red-source: 237 28 36;
   --bg-trakt-red: rgb(var(--bg-trakt-red-source));
-  --bg-trakt-red-50: rgba(var(--bg-trakt-red-source) / 50%);
-  --bg-trakt-red-60: rgba(var(--bg-trakt-red-source) / 60%);
+  --bg-trakt-red-50: rgb(var(--bg-trakt-red-source) / 50%);
+  --bg-trakt-red-60: rgb(var(--bg-trakt-red-source) / 60%);
   --bg-trakt-red-dark-source: 128 0 10;
   --bg-trakt-red-dark: rgb(var(--bg-trakt-red-dark-source));
-  --bg-trakt-red-dark-50: rgba(var(--bg-trakt-red-dark-source) / 50%);
-  --bg-trakt-red-dark-60: rgba(var(--bg-trakt-red-dark-source) / 60%);
+  --bg-trakt-red-dark-50: rgb(var(--bg-trakt-red-dark-source) / 50%);
+  --bg-trakt-red-dark-60: rgb(var(--bg-trakt-red-dark-source) / 60%);
 
   /* trakt.tv background new brand color */
   --trakt-purple: #d46cff;
@@ -162,12 +162,12 @@
   /* trakt.tv background new brand color */
   --bg-trakt-purple-source: 212 108 255;
   --bg-trakt-purple: rgb(var(--bg-trakt-purple-source));
-  --bg-trakt-purple-50: rgba(var(--bg-trakt-purple-source) / 50%);
-  --bg-trakt-purple-60: rgba(var(--bg-trakt-purple-source) / 60%);
+  --bg-trakt-purple-50: rgb(var(--bg-trakt-purple-source) / 50%);
+  --bg-trakt-purple-60: rgb(var(--bg-trakt-purple-source) / 60%);
   --bg-trakt-purple-darker-source: 134 11 180;
   --bg-trakt-purple-darker: rgb(var(--bg-trakt-purple-darker-source));
-  --bg-trakt-purple-darker-50: rgba(var(--bg-trakt-purple-darker-source) / 50%);
-  --bg-trakt-purple-darker-60: rgba(var(--bg-trakt-purple-darker-source) / 60%);
+  --bg-trakt-purple-darker-50: rgb(var(--bg-trakt-purple-darker-source) / 50%);
+  --bg-trakt-purple-darker-60: rgb(var(--bg-trakt-purple-darker-source) / 60%);
 
   /* trakt.tv brand color */
   --trakt-color: var(--trakt-red);
@@ -177,12 +177,12 @@
   /* trakt.tv background brand color */
   --bg-trakt-color-source: var(--bg-trakt-red-source);
   --bg-trakt-color: rgb(var(--bg-trakt-color-source));
-  --bg-trakt-color-50: rgba(var(--bg-trakt-color-source) / 50%);
-  --bg-trakt-color-60: rgba(var(--bg-trakt-color-source) / 60%);
+  --bg-trakt-color-50: rgb(var(--bg-trakt-color-source) / 50%);
+  --bg-trakt-color-60: rgb(var(--bg-trakt-color-source) / 60%);
   --bg-trakt-color-dark-source: var(--bg-trakt-red-dark-source);
   --bg-trakt-color-dark: rgb(var(--bg-trakt-color-dark-source));
-  --bg-trakt-color-dark-50: rgba(var(--bg-trakt-color-dark-source) / 50%);
-  --bg-trakt-color-dark-60: rgba(var(--bg-trakt-color-dark-source) / 60%);
+  --bg-trakt-color-dark-50: rgb(var(--bg-trakt-color-dark-source) / 50%);
+  --bg-trakt-color-dark-60: rgb(var(--bg-trakt-color-dark-source) / 60%);
 
   /* Transforms */
   --n-bezier: cubic-bezier(0.4, 0, 0.2, 1);
@@ -212,8 +212,8 @@
 
   /* Bow shadows */
   --image-box-shadow: 0 0 20px 9px var(--white-10);
-  --image-box-shadow-hover: 0 0 20px 9px rgba(var(--white-source) / 18%);
-  --card-box-shadow: 0 1px 2px -2px rgba(var(--bg-black-source) / 24%), 0 3px 6px 0 rgba(var(--bg-black-source) / 18%), 0 5px 12px 4px rgba(var(--bg-black-source) / 12%);
+  --image-box-shadow-hover: 0 0 20px 9px rgb(var(--white-source) / 18%);
+  --card-box-shadow: 0 1px 2px -2px rgb(var(--bg-black-source) / 24%), 0 3px 6px 0 rgb(var(--bg-black-source) / 18%), 0 5px 12px 4px rgb(var(--bg-black-source) / 12%);
   --inset-box-shadow: inset 0 0 20px 6px var(--bg-color-40);
   --light-box-shadow: 2px 2px 2px 0 var(--bg-color-50), -1px -1px 1px 0 var(--bg-color-30);
 

@@ -449,8 +449,8 @@ const onClick = (e: MouseEvent | KeyboardEvent) =>
     left: -3.75rem;
     width: 3.5rem;
     min-height: 5rem;
-    color: var(--n-text-color);
     font-size: 14px;
+    color: var(--n-text-color);
     border-top: 1px solid var(--border-grey);
     transition:
       color 0.2s var(--n-bezier),
@@ -479,8 +479,8 @@ const onClick = (e: MouseEvent | KeyboardEvent) =>
     }
 
     .day {
-      font-weight: bold;
       font-size: 1.5rem;
+      font-weight: bold;
     }
 
     .year {

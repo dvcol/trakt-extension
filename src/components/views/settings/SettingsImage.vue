@@ -116,9 +116,9 @@ const container = ref();
 
   .description {
     margin: 0 0 0 0.25rem;
-    color: var(--white-70);
-    font-weight: 600;
     font-size: 1rem;
+    font-weight: 600;
+    color: var(--white-70);
     white-space: pre-line;
   }
 }

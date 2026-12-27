@@ -206,9 +206,9 @@ onMounted(() => fetchLists());
 .panel-buttons {
   display: flex;
   flex-wrap: wrap;
-  gap: 1.25rem;
   align-items: center;
   justify-content: space-around;
+  gap: 1.25rem;
   width: 100%;
   margin: 0.75rem 1rem 1.25rem;
 

@@ -137,8 +137,8 @@ const i18n = useI18n('common', 'tooltip', 'progress');
   font-size: 0.8rem;
 
   .metric {
-    color: var(--white);
     font-weight: bolder;
+    color: var(--white);
     font-variant-numeric: tabular-nums;
   }
 }

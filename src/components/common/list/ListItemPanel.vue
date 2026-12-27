@@ -374,22 +374,22 @@ const onTagClick = (url?: string) => {
 
   .title {
     margin-top: 0.1rem;
-    color: var(--trakt-color);
-    font-weight: var(--n-title-font-weight);
     font-size: var(--n-title-font-size);
+    font-weight: var(--n-title-font-weight);
+    color: var(--trakt-color);
     transition: color 0.3s var(--n-bezier);
     font-variant-numeric: tabular-nums;
   }
 
   .content {
-    color: var(--n-content-text-color);
     font-size: var(--n-content-font-size);
+    color: var(--n-content-text-color);
     transition: color 0.3s var(--n-bezier);
   }
 
   .meta {
-    color: var(--n-meta-text-color);
     font-size: 12px;
+    color: var(--n-meta-text-color);
     transition: color 0.3s var(--n-bezier);
   }
 
