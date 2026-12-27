@@ -18,10 +18,14 @@ export function deferred<Value>() {
 
 export const MOVIE = { title: 'Moonrise', year: 2026, ids: { trakt: 42, slug: 'moonrise-2026', imdb: 'tt0000042', tmdb: 420 } };
 
+/** Node 26 rejects jsdom signals. Omit only the signal when inspecting a mocked fetch call. */
+export function inspectRequest(resource: RequestInfo | URL, options?: RequestInit) {
+  return new Request(resource, { ...options, signal: undefined });
+}
+
 /** Identify the synthetic principal that reached the transport, even when requests share a URL. */
-export function requestProfile([resource, options]: Parameters<typeof fetch>) {
-  const request = new Request(resource, options);
-  const authorization = request.headers.get('authorization');
+export function requestProfile(call: Parameters<typeof fetch>) {
+  const authorization = inspectRequest(...call).headers.get('authorization');
   if (authorization === 'Bearer first') return 'first';
   if (authorization === 'Bearer second') return 'second';
   throw new Error('Missing or unexpected fixture authorization');
