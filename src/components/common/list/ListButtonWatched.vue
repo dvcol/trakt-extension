@@ -131,7 +131,7 @@ watch(disabled, () => {
     :icon-props="{ component: played ? IconRestore : IconPlay, ...iconProps }"
     :title="
       i18n(played ? 'watched' : 'mark_watched', 'common', 'tooltip') +
-      (datePlayed ? `: ${ datePlayed }` : '')
+      (datePlayed ? `: ${datePlayed}` : '')
     "
     @on-click="onClick"
   >

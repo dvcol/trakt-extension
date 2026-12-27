@@ -295,8 +295,8 @@ const containerRef = ref<HTMLDivElement>();
 
       <NUl class="keywords-list">
         <NLi v-for="keyword of keywords" :key="keyword" class="item">
-          <span class="keyword">{{ i18n(`template_keywords_${ keyword }`) }}</span> -
-          <span>{{ i18n(`template_keywords_${ keyword }_description`) }}</span>
+          <span class="keyword">{{ i18n(`template_keywords_${keyword}`) }}</span> -
+          <span>{{ i18n(`template_keywords_${keyword}_description`) }}</span>
         </NLi>
       </NUl>
 
@@ -413,7 +413,7 @@ const containerRef = ref<HTMLDivElement>();
             <NFormItem
               class="flex-auto"
               :label="i18n('label_name')"
-              :path="`[${ link.id }].label`"
+              :path="`[${link.id}].label`"
               :rule="{
                 required: true,
                 message: i18n('validation_unique_name'),
@@ -426,7 +426,7 @@ const containerRef = ref<HTMLDivElement>();
             <NFormItem
               class="flex-auto"
               :label="i18n('label_short')"
-              :path="`[${ link.id }].short`"
+              :path="`[${link.id}].short`"
             >
               <NInput
                 v-model:value="form[link.id].short"
@@ -439,7 +439,7 @@ const containerRef = ref<HTMLDivElement>();
           <NFormItem
             :label="i18n('label_template')"
             class="form-row"
-            :path="`[${ link.id }].url`"
+            :path="`[${link.id}].url`"
             :rule="{
               required: true,
               message: i18n('validation_template_required'),
@@ -452,7 +452,7 @@ const containerRef = ref<HTMLDivElement>();
           <NFormItem
             :label="i18n('label_label')"
             class="form-row"
-            :path="`[${ link.id }].title`"
+            :path="`[${link.id}].title`"
           >
             <NInput
               v-model:value="form[link.id].title"
@@ -465,7 +465,7 @@ const containerRef = ref<HTMLDivElement>();
             <NFormItem
               class="flex-auto"
               :label="i18n('label_scopes')"
-              :path="`[${ link.id }].scopes`"
+              :path="`[${link.id}].scopes`"
             >
               <NSelect
                 v-model:value="form[link.id].scopes"
@@ -485,7 +485,7 @@ const containerRef = ref<HTMLDivElement>();
             <NFormItem
               class="form-select"
               :label="i18n('label_view')"
-              :path="`[${ link.id }].view`"
+              :path="`[${link.id}].view`"
             >
               <NSelect
                 v-model:value="form[link.id].view"
@@ -500,7 +500,7 @@ const containerRef = ref<HTMLDivElement>();
             <NFormItem
               class="flex-auto"
               :label="i18n('label_genres')"
-              :path="`[${ link.id }].genres`"
+              :path="`[${link.id}].genres`"
             >
               <NSelect
                 v-model:value="form[link.id].genres"
@@ -517,7 +517,7 @@ const containerRef = ref<HTMLDivElement>();
             <NFormItem
               class="form-select"
               :label="i18n('label_genre_mode')"
-              :path="`[${ link.id }].genreMode`"
+              :path="`[${link.id}].genreMode`"
             >
               <NSelect
                 v-model:value="form[link.id].genreMode"
@@ -532,7 +532,7 @@ const containerRef = ref<HTMLDivElement>();
             <NFormItem
               class="form-select"
               :label="i18n('label_color')"
-              :path="`[${ link.id }].type`"
+              :path="`[${link.id}].type`"
             >
               <NSelect
                 v-model:value="form[link.id].type"
@@ -547,7 +547,7 @@ const containerRef = ref<HTMLDivElement>();
             <NFormItem
               class="flex-auto"
               :label="i18n('label_icon')"
-              :path="`[${ link.id }].iconType`"
+              :path="`[${link.id}].iconType`"
             >
               <NSelect
                 v-model:value="form[link.id].iconType"
@@ -562,7 +562,7 @@ const containerRef = ref<HTMLDivElement>();
             <NFormItem
               class="form-toggle"
               :label="i18n('label_icon_only')"
-              :path="`[${ link.id }].iconOnly`"
+              :path="`[${link.id}].iconOnly`"
             >
               <NSwitch v-model:value="form[link.id].iconOnly" class="flex-auto">
                 <template #checked>{{ i18n('on', 'common', 'button') }}</template>
@@ -573,7 +573,7 @@ const containerRef = ref<HTMLDivElement>();
             <NFormItem
               class="form-toggle"
               :label="i18n('label_bordered')"
-              :path="`[${ link.id }].bordered`"
+              :path="`[${link.id}].bordered`"
             >
               <NSwitch v-model:value="form[link.id].bordered" class="flex-auto">
                 <template #checked>{{ i18n('on', 'common', 'button') }}</template>

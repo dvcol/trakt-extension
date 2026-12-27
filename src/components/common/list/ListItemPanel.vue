@@ -103,21 +103,20 @@ const date = computed(() => {
   return shortTime(item.value.date.current);
 });
 
-const tags = computed(
-  () =>
-    item.value.tags?.map(tag => {
-      const _tag = { ...tag };
+const tags = computed(() =>
+  item.value.tags?.map(tag => {
+    const _tag = { ...tag };
 
-      if (tag.i18n && typeof tag.i18n === 'boolean') _tag.label = i18n(tag.label);
-      else if (tag.i18n) _tag.label = i18n(tag.label, ...tag.i18n);
+    if (tag.i18n && typeof tag.i18n === 'boolean') _tag.label = i18n(tag.label);
+    else if (tag.i18n) _tag.label = i18n(tag.label, ...tag.i18n);
 
-      if (!tag.icon && tag.iconType) {
-        const { icon, iconProps } = getCustomLinkIcon(tag.iconType);
-        _tag.icon = icon;
-        _tag.iconProps = iconProps;
-      }
-      return _tag;
-    }),
+    if (!tag.icon && tag.iconType) {
+      const { icon, iconProps } = getCustomLinkIcon(tag.iconType);
+      _tag.icon = icon;
+      _tag.iconProps = iconProps;
+    }
+    return _tag;
+  }),
 );
 
 const {
@@ -276,7 +275,7 @@ const onTagClick = (url?: string) => {
             :bordered="false"
             :title="
               i18n('collected', 'common', 'tooltip') +
-              (collectedDate ? `: ${ collectedDate }` : '')
+              (collectedDate ? `: ${collectedDate}` : '')
             "
           >
             <template #icon>
@@ -299,7 +298,7 @@ const onTagClick = (url?: string) => {
             type="primary"
             :bordered="false"
             :title="
-              i18n('watched', 'common', 'tooltip') + (playedDate ? `: ${ playedDate }` : '')
+              i18n('watched', 'common', 'tooltip') + (playedDate ? `: ${playedDate}` : '')
             "
           >
             <template #icon>

@@ -126,18 +126,8 @@ const toRgb = (color?: string, alpha?: string) => {
   height: var(--full-height);
   overflow: hidden;
   font-family:
-    Inter,
-    -apple-system,
-    BlinkMacSystemFont,
-    'Segoe UI',
-    Roboto,
-    Oxygen,
-    Ubuntu,
-    Cantarell,
-    'Fira Sans',
-    'Droid Sans',
-    'Helvetica Neue',
-    sans-serif;
+    Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu,
+    Cantarell, 'Fira Sans', 'Droid Sans', 'Helvetica Neue', sans-serif;
   font-weight: normal;
   color: var(--color-text);
   transition:
@@ -157,12 +147,9 @@ const toRgb = (color?: string, alpha?: string) => {
 
 .notification-container.n-notification-container.n-notification-container {
   @include layout.navbar-transition(
-    #{top layout.$navbar-transition,
-    right layout.$navbar-transition},
-    #{top layout.$navbar-transition-visible,
-    right layout.$navbar-transition-visible},
-    #{layout.$navbar-transition-delay,
-    layout.$navbar-transition-delay-visible}
+    #{top layout.$navbar-transition, right layout.$navbar-transition},
+    #{top layout.$navbar-transition-visible, right layout.$navbar-transition-visible},
+    #{layout.$navbar-transition-delay, layout.$navbar-transition-delay-visible}
   );
 
   top: layout.$safe-navbar-height;
@@ -196,12 +183,9 @@ const toRgb = (color?: string, alpha?: string) => {
 
 .message-container.n-message-container.n-message-container {
   @include layout.navbar-transition(
-    #{top layout.$navbar-transition,
-    right layout.$navbar-transition},
-    #{top layout.$navbar-transition-visible,
-    right layout.$navbar-transition-visible},
-    #{layout.$navbar-transition-delay,
-    layout.$navbar-transition-delay-visible}
+    #{top layout.$navbar-transition, right layout.$navbar-transition},
+    #{top layout.$navbar-transition-visible, right layout.$navbar-transition-visible},
+    #{layout.$navbar-transition-delay, layout.$navbar-transition-delay-visible}
   );
 
   top: calc(#{layout.$safe-navbar-height} + 12px);

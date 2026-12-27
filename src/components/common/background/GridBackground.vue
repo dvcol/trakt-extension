@@ -25,13 +25,13 @@ onBeforeUnmount(() => window.removeEventListener('resize', handleResize));
   <div
     ref="container"
     class="background-container"
-    :style="`--grid-size: ${ props.size }px`"
+    :style="`--grid-size: ${props.size}px`"
   >
     <Transition name="fade" mode="in-out">
       <div v-if="container" class="grid-container">
         <div
           v-for="(_, i) in Array(numberOfSquares).fill(1)"
-          :key="`row-${ i }`"
+          :key="`row-${i}`"
           class="grid-item"
         ></div>
       </div>
