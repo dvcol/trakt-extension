@@ -42,6 +42,8 @@
     "serve:web": "VITE_SOURCEMAP=true VITE_WEB=true VITE_BASE=/trakt-extension/ run-s build vite:preview",
     "analyse": "vite-bundle-visualizer",
     "test:unit": "vitest run --coverage --mode testing",
+    "test:regression": "vitest run --mode testing --maxWorkers=1 --minWorkers=1 regression/",
+    "test:regression:target": "cross-env TRAKT_REGRESSION_TARGET=1 pnpm run test:regression",
     "test:watch": "vitest --mode testing",
     "lint": "eslint .",
     "lint:fix": "pnpm run lint --fix",

@@ -47,6 +47,8 @@ See [package.json](https://github.com/dvcol/trakt-extension/blob/main/package.js
 pnpm test:unit
 ```
 
+Run `pnpm run test:regression` to compare behavior with 1.36.5. Use `pnpm run test:regression:target` to see which reported bugs still reproduce. The target run exits with failures while those bugs remain open. See the [regression baseline](docs/regression-baseline.md) for the reference results and upgrade procedure.
+
 ## Author
 
 * Github: [@dvcol](https://github.com/dvcol)
