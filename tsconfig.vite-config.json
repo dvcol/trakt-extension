@@ -6,6 +6,6 @@
     "composite": true,
     "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.vite-config.tsbuildinfo",
     "resolveJsonModule": true,
-    "types": ["node", "vitest"]
+    "types": ["node", "vitest/config"]
   }
 }
