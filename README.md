@@ -48,6 +48,8 @@ pnpm test:unit
 
 Run `pnpm run test:regression` to compare behavior with 1.36.5. Use `pnpm run test:regression:target` to see which reported bugs still reproduce. The target run exits with failures while those bugs remain open. See the [regression baseline](docs/regression-baseline.md) for the reference results and upgrade procedure.
 
+Run `pnpm run build:web` followed by `pnpm run test:package` to check the packed library in an isolated TypeScript consumer. The check covers Bundler and NodeNext resolution with and without Chrome types. Run it before building the extension, which clears `dist`.
+
 ## Author
 
 * Github: [@dvcol](https://github.com/dvcol)

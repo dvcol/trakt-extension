@@ -1,8 +1,5 @@
-// @ts-expect-error chrome issue
-import type { chrome } from 'chrome';
-
+import type { DefineComponent, WebComponents } from './web/define-component.js';
 import type { Component } from 'vue';
-import type { DefineComponent, WebComponents } from '~/web/define-component';
 
 export const baseUrl = 'trakt-extension' as const;
 
@@ -17,7 +14,6 @@ export type { TraktExtension, DefineComponent, WebComponents };
 
 declare global {
   interface Window {
-    chrome: typeof chrome;
     trakt: Record<string, unknown>;
   }
 }
