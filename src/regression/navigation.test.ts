@@ -1,0 +1,172 @@
+import { shallowMount } from '@vue/test-utils';
+import { createPinia, disposePinia, setActivePinia } from 'pinia';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createApp, effectScope, nextTick, ref } from 'vue';
+import { createMemoryHistory, createRouter as createMemoryRouter } from 'vue-router';
+
+import { expectedOutcome } from './fixtures';
+
+import type { Pinia } from 'pinia';
+
+import SearchNavbar from '~/components/views/search/SearchNavbar.vue';
+import { ContextMenusHooks } from '~/models/context/context-menu-hooks.model';
+import { ContextMenuId } from '~/models/context/context-menu.model';
+import { RouterStorageKey } from '~/models/router.model';
+import { createRouter } from '~/router/create-router';
+import { useSearchStore } from '~/stores/data/search.store';
+import { useRouterStore } from '~/stores/router.store';
+import { storage } from '~/utils/browser/browser-storage.utils';
+
+const { openPopup, send } = vi.hoisted(() => ({ openPopup: vi.fn(), send: vi.fn() }));
+vi.mock('@dvcol/web-extension-utils/chrome/action', () => ({ openPopup }));
+vi.mock('@dvcol/web-extension-utils/chrome/context', () => ({ context: undefined }));
+vi.mock('@dvcol/web-extension-utils/chrome/runtime', () => ({ runtime: {}, chromeRuntimeId: 'fixture' }));
+vi.mock('@dvcol/web-extension-utils/chrome/side-panel', () => ({ openPanel: vi.fn() }));
+vi.mock('@dvcol/web-extension-utils/chrome/tabs', () => ({ createTab: vi.fn() }));
+vi.mock('@dvcol/web-extension-utils/chrome/message', () => ({ sendMessageEvent: send, onMessageEvent: vi.fn() }));
+vi.mock('~/router/routes', () => ({ routes: ['calendar', 'history', 'search'].map(name => ({ name, path: `/${name}`, component: {} })) }));
+vi.mock('~/stores/app-state.store', () => ({ useAppStateStoreRefs: () => ({ waitAppReady: ref(Promise.resolve(true)) }) }));
+vi.mock('~/stores/settings/auth.store', () => ({
+  useAuthSettingsStoreRefs: () => ({ waitAuthReady: ref(Promise.resolve(true)), isAuthenticated: ref(true) }),
+}));
+vi.mock('~/stores/settings/extension.store', () => ({
+  useExtensionSettingsStoreRefs: () => ({ restoreRoute: ref(true), restorePanel: ref(true), defaultTab: ref('search') }),
+  useExtensionSettingsStore: () => ({ initExtensionSettingsStore: vi.fn().mockResolvedValue(undefined) }),
+}));
+vi.mock('~/services/trakt.service', () => ({ TraktService: { search: vi.fn() } }));
+vi.mock('~/services/logger.service', () => ({ Logger: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+vi.mock('~/services/error.service', () => ({ ErrorService: { registerDictionary: vi.fn() } }));
+vi.mock('~/services/notification.service', () => ({ NotificationService: { error: vi.fn() } }));
+vi.mock('~/settings/external.links', () => ({ ResolveExternalLinks: { trakt: { query: () => '' } } }));
+vi.mock('~/utils/i18n.utils', () => ({ useI18n: () => (key: string) => key }));
+
+const SELECTION = { selectionText: 'sample movie', menuItemId: 1, editable: false, pageUrl: 'https://example.test/' };
+const SEARCH = { name: 'search', query: { search: SELECTION.selectionText } };
+
+describe('navigation and Chrome selections', () => {
+  let pinia: Pinia;
+
+  beforeEach(() => {
+    pinia = createPinia();
+    setActivePinia(pinia);
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    disposePinia(pinia);
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    localStorage.clear();
+    send.mockReset();
+    openPopup.mockReset();
+  });
+
+  it.each(['/', '/calendar'])('#226 retains an explicit destination when launching at %s', async path => {
+    expect.assertions(2);
+    const previous = window.location.href;
+    const { state } = window.history;
+    const scope = effectScope();
+    const app = createApp({ name: 'NavigationTest', setup: () => () => null });
+    await storage.local.set(RouterStorageKey.LastRoute, { name: 'history' });
+    window.history.replaceState(null, '', `/#${path}`);
+    const router = scope.run(() => createRouter({ baseUrl: '/' }))!;
+    try {
+      expect(router.options.history.location).toBe(path);
+      app.use(router).mount(document.createElement('div'));
+      await router.isReady();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(router.currentRoute.value.path).toBe(expectedOutcome({ baseline: '/history', target: path === '/' ? '/history' : path }));
+    } finally {
+      app.unmount();
+      router.options.history.destroy();
+      scope.stop();
+      window.history.replaceState(state, '', previous);
+    }
+  });
+
+  it.each(['movieId', 'search'])('#227 restores the last route after only the %s changed', async field => {
+    expect.assertions(2);
+    const router = createMemoryRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { name: 'history-movie', path: '/history/movie/:movieId', component: {} },
+        { name: 'search', path: '/search', component: {} },
+      ],
+    });
+    const route = (value: string) =>
+      router.resolve(field === 'movieId' ? { name: 'history-movie', params: { movieId: value } } : { name: 'search', query: { search: value } });
+    const saved = useRouterStore();
+    await router.push(route('42'));
+    await saved.setLastRoute(router.currentRoute.value);
+    await router.push(route('99'));
+    await saved.setLastRoute(router.currentRoute.value);
+    disposePinia(pinia);
+    pinia = createPinia();
+    setActivePinia(pinia);
+    const restored = await useRouterStore().restoreLastRoute();
+    expect(restored?.name).toBe(route('99').name);
+    expect(restored?.fullPath).toBe(expectedOutcome({ baseline: route('42').fullPath, target: route('99').fullPath }));
+  });
+
+  it.each([true, false])('#228 opens the popup with receiver availability set to %s', async receiver => {
+    expect.assertions(2);
+    const missingReceiver = new Error('Could not establish connection. Receiving end does not exist.');
+    send.mockImplementationOnce(() => (receiver ? Promise.resolve() : Promise.reject(missingReceiver)));
+    let completed = true;
+    try {
+      await ContextMenusHooks[ContextMenuId.OpenInSideTrakt](SELECTION);
+    } catch (error) {
+      if (error !== missingReceiver) throw error;
+      completed = false;
+    }
+    await expect(storage.local.get(RouterStorageKey.LastRoute)).resolves.toStrictEqual(SEARCH);
+    expect({ completed, opened: openPopup.mock.calls.length }).toStrictEqual(
+      expectedOutcome({ baseline: { completed: receiver, opened: receiver ? 1 : 0 }, target: { completed: true, opened: 1 } }),
+    );
+  });
+
+  it.each(['before', 'after'])('#228 applies a search selection routed %s the toolbar mounts', async timing => {
+    expect.assertions(2);
+    const router = createMemoryRouter({
+      history: createMemoryHistory(),
+      routes: [{ name: 'search', path: '/search', component: {} }],
+    });
+    await router.push(timing === 'before' ? SEARCH : { name: 'search' });
+    await router.isReady();
+    const store = useSearchStore();
+    const wrapper = shallowMount(SearchNavbar, { global: { plugins: [router] } });
+    try {
+      if (timing === 'after') await router.push(SEARCH);
+      await nextTick();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(router.currentRoute.value.query.search).toBe(SELECTION.selectionText);
+      const applied = { text: SELECTION.selectionText, saved: true };
+      expect({ text: store.search, saved: store.history.has(SELECTION.selectionText) }).toStrictEqual(
+        expectedOutcome({ baseline: timing === 'before' ? { text: '', saved: false } : applied, target: applied }),
+      );
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('#229 adds selected text to search history without replacing the saved route', async () => {
+    expect.assertions(1);
+    const original = { name: 'calendar' };
+    await storage.local.set(RouterStorageKey.LastRoute, original);
+    const addSelection = async (selectionText: string) => {
+      await ContextMenusHooks[ContextMenuId.AddToSearchHistory]({ ...SELECTION, selectionText });
+      await vi.advanceTimersByTimeAsync(5000);
+    };
+    await addSelection('first movie');
+    await addSelection('other movie');
+    const route = await storage.local.get(RouterStorageKey.LastRoute);
+    const history = await storage.local.get('data.search.history');
+    expect({ route, history }).toStrictEqual(
+      expectedOutcome({
+        baseline: { route: { name: 'search', query: { search: 'other movie' } }, history: undefined },
+        target: { route: original, history: ['other movie', 'first movie'] },
+      }),
+    );
+  });
+});

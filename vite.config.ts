@@ -176,6 +176,7 @@ export default defineConfig(() => ({
   base: process.env.VITE_BASE || './',
   server: {
     port,
+    ws: process.env.VITEST ? false : undefined,
     open: true,
     host: true,
     hmr: {
