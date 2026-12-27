@@ -21,7 +21,7 @@ const { toggleContextMenu } = useContextMenuStore();
     <SettingsFormItem
       v-for="[id, state] of enabledContextMenus"
       :key="id"
-      :label="i18n(`label_menu__${ id }`)"
+      :label="i18n(`label_menu__${id}`)"
     >
       <NSwitch
         :value="state"

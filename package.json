@@ -46,8 +46,11 @@
     "test:regression:target": "cross-env TRAKT_REGRESSION_TARGET=1 pnpm run test:regression",
     "test:package": "vitest run --root test/package",
     "test:watch": "vitest --mode testing",
-    "lint": "eslint .",
-    "lint:fix": "pnpm run lint --fix",
+    "lint": "pnpm run lint:eslint && pnpm run lint:oxfmt",
+    "lint:eslint": "eslint .",
+    "lint:oxfmt": "oxfmt --check .",
+    "lint:fix": "pnpm run lint:eslint --fix && pnpm run format",
+    "format": "oxfmt --write .",
     "lint:commitlint": "commitlint --strict",
     "lint:staged": "lint-staged --concurrent false",
     "style": "stylelint \"**/*.{vue,css,scss,less,html}\" --ignore-path .gitignore --max-warnings 0",
@@ -116,6 +119,7 @@
     "lint-staged": "17.7.1",
     "magic-string": "^0.30.3",
     "npm-run-all2": "^6.0.0",
+    "oxfmt": "0.83.0",
     "postcss-html": "2.0.1",
     "postcss-less": "9.0.0",
     "postcss-scss": "4.0.9",
@@ -146,6 +150,7 @@
   },
   "lint-staged": {
     "*.{css,scss,less,vue,svelte,html}": "stylelint --fix --max-warnings 0",
-    "*.{js,jsx,ts,tsx,vue,svelte,json,md}": "eslint --fix"
+    "*.{js,jsx,ts,tsx,vue,svelte,json,md}": "eslint --fix",
+    "*.{js,mjs,cjs,jsx,ts,mts,cts,tsx,vue,css,scss,less,html,json,jsonc,yml,yaml,md}": "oxfmt --write --no-error-on-unmatched-pattern"
   }
 }

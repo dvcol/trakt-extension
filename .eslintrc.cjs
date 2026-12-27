@@ -5,6 +5,9 @@ module.exports = {
   // to apply jest linting even-though we use vitest
   settings: { jest: { version: 27 } },
   rules: {
+    // Oxfmt checks the same formatting options after style and lint fixes.
+    'prettier/prettier': 'off',
+    'vue/template-curly-spacing': ['warn', 'never'],
     'import/no-extraneous-dependencies': ['error', { devDependencies: ['/!(src)/**', '**/*.test.*', '**/*.spec.*', '**/*.config.*'] }],
     'vue/no-undef-components': [
       'error',
@@ -22,21 +25,6 @@ module.exports = {
       rules: {
         'vitest/no-hooks': 'off',
         'vitest/max-expects': ['warn', { max: 10 }],
-      },
-    },
-    {
-      files: ['*.vue'],
-      rules: {
-        'prettier/prettier': [
-          'warn',
-          {
-            printWidth: 90,
-            singleQuote: true,
-            trailingComma: 'all',
-            arrowParens: 'avoid',
-            bracketSpacing: true,
-          },
-        ],
       },
     },
   ],

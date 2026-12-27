@@ -1,7 +1,4 @@
-@mixin fade(
-  $from: 0,
-  $transition: 0.2s ease
-) {
+@mixin fade($from: 0, $transition: 0.2s ease) {
   .fade-enter-active,
   .fade-leave-active {
     transition: opacity $transition;
@@ -14,11 +11,7 @@
   }
 }
 
-@mixin scale(
-  $scale: 0.95,
-  $opacity: 0,
-  $transition: 0.25s ease
-) {
+@mixin scale($scale: 0.95, $opacity: 0, $transition: 0.25s ease) {
   .scale-enter-active,
   .scale-leave-active {
     transition: all $transition;
@@ -32,17 +25,14 @@
   }
 }
 
-
-@mixin height(
-  $height: 100%,
-  $opacity: 1,
-  $transition: 0.25s ease
-) {
+@mixin height($height: 100%, $opacity: 1, $transition: 0.25s ease) {
   .height-enter-active,
   .height-leave-active {
     max-height: $height;
     opacity: $opacity;
-    transition: max-height $transition, opacity $transition;
+    transition:
+      max-height $transition,
+      opacity $transition;
     will-change: transform, opacity;
   }
 

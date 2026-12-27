@@ -249,8 +249,8 @@ onMounted(() => {
 
   if (shouldFetchLists.value) {
     fetchAll(
-      myLists.value.filter(
-        _active => loadLists.value?.find(_list => _list.id === _active.id),
+      myLists.value.filter(_active =>
+        loadLists.value?.find(_list => _list.id === _active.id),
       ),
       {
         limit: loadListsPageSize.value,

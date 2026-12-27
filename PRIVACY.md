@@ -7,6 +7,6 @@ To do so it stores login, password, url, cache data, and watch history in the ch
 
 ## Permission Details
 
-| Scope                              | explanation                                                                                                                                                                                                                                                                                        |
-|------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Storage                            | Used to allow storing credentials and settings between browser shutdown.                                                                                                                                                                                                                           |
+| Scope   | explanation                                                              |
+| ------- | ------------------------------------------------------------------------ |
+| Storage | Used to allow storing credentials and settings between browser shutdown. |

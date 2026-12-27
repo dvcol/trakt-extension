@@ -176,8 +176,9 @@ const searchOptions = computed<SearchOption<TraktSearchType>[]>(() =>
 
 const selectedIcon = computed(() => {
   if (selectedValues.value.length > 1) return IconChevronUp;
-  const _icon = searchOptions.value.find(o => o.value && types.value.includes(o.value))
-    ?.icon;
+  const _icon = searchOptions.value.find(
+    o => o.value && types.value.includes(o.value),
+  )?.icon;
   return _icon ?? IconChevronUp;
 });
 

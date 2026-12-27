@@ -111,7 +111,7 @@ onMounted(() => {
           prefix="bar"
           :style="{
             minWidth,
-            '--progress': `${ _progress }%`,
+            '--progress': `${_progress}%`,
             '--interval': `${interval}ms`,
           }"
         >

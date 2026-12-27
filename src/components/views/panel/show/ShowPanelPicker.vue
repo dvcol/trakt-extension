@@ -128,7 +128,7 @@ const i18n = useI18n('panel', 'picker');
         <template v-if="episodeLinks?.length">
           <ButtonLink
             v-for="{ link, number, finished, collected, aired } in episodeLinks"
-            :key="`episode-${ number }`"
+            :key="`episode-${number}`"
             v-slot="{ isActive }"
             :link="{ to: link }"
             :button="{ type: finished ? 'primary' : collected ? 'info' : undefined }"
