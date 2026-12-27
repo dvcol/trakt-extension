@@ -33,4 +33,6 @@ const config = defineStylelintConfig({
 });
 
 // Stylelint 18 moved the one-declaration rule into the stylistic plugin.
-export default { ...config, plugins: [config.plugins ?? [], '@stylistic/stylelint-plugin'].flat() } satisfies Config;
+const stylelint: Config = { ...config, plugins: [config.plugins ?? [], '@stylistic/stylelint-plugin'].flat() };
+
+export default stylelint;

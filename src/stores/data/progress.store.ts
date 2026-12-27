@@ -1,6 +1,6 @@
 import { CacheRetention } from '@dvcol/common-utils/common/cache';
 import { defineStore, storeToRefs } from 'pinia';
-import { ref } from 'vue';
+import { ref, type Ref } from 'vue';
 
 import type { TraktEpisode, TraktShow } from '@dvcol/trakt-http-client/models';
 
@@ -99,7 +99,7 @@ export const fetchProgressData = async (): Promise<ProgressListItem[]> => {
 export const useProgressStore = defineStore('data.progress', () => {
   const firstLoad = ref(true);
   const loading = ref(true);
-  const progress = ref<ProgressListItem[]>([]);
+  const progress: Ref<ProgressListItem[]> = ref([]);
   const loggedOut = ref(false);
 
   const clearState = () => {

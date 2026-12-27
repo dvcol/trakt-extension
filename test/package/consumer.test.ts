@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { copyFile, mkdir, mkdtemp, readFile, rm, symlink } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -11,10 +11,17 @@ import manifest from '../../package.json';
 const run = promisify(execFile);
 
 async function checkTypes(cwd: string, types: string[]) {
-  const args = ['--strict', '--noEmit', '--target', 'es2022', 'consumer.mts', ...types];
+  const args = ['--strict', '--noEmit', '--verbatimModuleSyntax', '--target', 'es2022', 'consumer.mts', ...types];
+
+  /** Select the compiler explicitly because both packages install a binary named tsc. */
+  const checkCompiler = async (name: 'typescript' | 'typescript-native') => {
+    const compiler = resolve('node_modules', name, 'bin/tsc');
+    await run(process.execPath, [compiler, ...args, '--module', 'ESNext', '--moduleResolution', 'Bundler'], { cwd });
+    await run(process.execPath, [compiler, ...args, '--module', 'NodeNext', '--moduleResolution', 'NodeNext'], { cwd });
+  };
   try {
-    await run('tsc', [...args, '--module', 'ESNext', '--moduleResolution', 'Bundler'], { cwd });
-    await run('tsc', [...args, '--module', 'NodeNext', '--moduleResolution', 'NodeNext'], { cwd });
+    await checkCompiler('typescript');
+    await checkCompiler('typescript-native');
   } catch (error) {
     // TypeScript prints diagnostics on stdout, which execFile excludes from the error message.
     if (error instanceof Error && 'stdout' in error && typeof error.stdout === 'string' && error.stdout) {
@@ -37,12 +44,14 @@ async function unpack(cwd: string) {
 
 describe('packed Side Trakt library', () => {
   it('loads the library and checks public types with and without Chrome declarations (#245)', async () => {
-    expect.assertions(2);
+    expect.assertions(3);
     const cwd = await mkdtemp(join(tmpdir(), 'trakt-consumer-'));
     try {
       const packed = await unpack(cwd);
       expect(packed).toMatchObject({ name: manifest.name, version: manifest.version, dependencies: { vue: manifest.dependencies.vue } });
       expect([undefined, `refs/tags/v${manifest.version}`]).toContain(process.env.RELEASE_REF);
+      const files = await readdir(join(cwd, 'node_modules', manifest.name, 'dist/lib'), { recursive: true });
+      expect(files.sort()).toStrictEqual(['index.d.ts', 'index.js', 'web', join('web', 'define-component.d.ts')]);
 
       // Link only the locked packages needed for each consumer to avoid installing the app's development dependencies.
       await copyFile('test/package/consumer.mts', join(cwd, 'consumer.mts'));

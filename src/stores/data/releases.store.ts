@@ -10,7 +10,7 @@ import {
 } from '@dvcol/tmdb-http-client/models';
 import { defineStore, storeToRefs } from 'pinia';
 
-import { computed, reactive, ref } from 'vue';
+import { computed, reactive, ref, type Ref } from 'vue';
 
 import { ListScrollItemType } from '~/models/list-scroll.model';
 import { ErrorService } from '~/services/error.service';
@@ -67,7 +67,7 @@ const parseData = ({
 export const useReleasesStore = defineStore(ReleasesStoreConstants.Store, () => {
   const firstLoad = ref(true);
   const loading = ref(true);
-  const releases = ref<CalendarItem[]>([]);
+  const releases: Ref<CalendarItem[]> = ref([]);
 
   const weeks = ref(1);
   const days = computed(() => weeks.value * 7 * 2);
