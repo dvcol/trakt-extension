@@ -1,11 +1,10 @@
 import { Config as SimklConfig } from '@dvcol/simkl-http-client/config';
 import { Config as TmdbConfig } from '@dvcol/tmdb-http-client/config';
 import { Config as TraktConfig } from '@dvcol/trakt-http-client/config';
-import fs from 'fs-extra';
 
 import pkg from '../package.json';
 
-import { getDirName, isDev, port, resolveParent } from './utils';
+import { isDev, port } from './utils';
 
 import type { Manifest } from 'webextension-polyfill';
 
@@ -53,6 +52,8 @@ export type WebManifest = Manifest.WebExtensionManifest & {
   side_panel: Record<string, string>;
 };
 
+export const extensionIcon = 'icons/icon-512.png';
+
 export const manifest: WebManifest = {
   manifest_version: 3,
   name: pkg.title || pkg.name,
@@ -60,9 +61,9 @@ export const manifest: WebManifest = {
   description: pkg.description,
   default_locale: 'en',
   icons: {
-    16: 'icons/icon-512.png',
-    48: 'icons/icon-512.png',
-    128: 'icons/icon-512.png',
+    16: extensionIcon,
+    48: extensionIcon,
+    128: extensionIcon,
   },
   options_ui: {
     page: 'views/options/index.html',
@@ -70,7 +71,7 @@ export const manifest: WebManifest = {
   },
   action: {
     default_title: pkg.title || pkg.name,
-    default_icon: 'icons/icon-512.png',
+    default_icon: extensionIcon,
     default_popup: 'views/popup/index.html',
   },
   side_panel: {
@@ -100,11 +101,3 @@ export const manifest: WebManifest = {
     extension_pages: getExtensionPages(isDev, port),
   },
 };
-
-export async function writeManifest() {
-  fs.ensureDirSync(resolveParent('dist'));
-  fs.writeJSONSync(resolveParent('dist/manifest.json'), manifest, {
-    spaces: 2,
-  });
-  console.info(`Writing manifest.json to '${getDirName()}/dist/manifest.json'`);
-}

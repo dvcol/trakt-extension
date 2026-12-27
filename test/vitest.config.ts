@@ -1,4 +1,4 @@
 import { defineConfig } from 'vitest/config';
 
-// Keep the app's jsdom setup and extension globals out of the package consumer.
+// Both command-line integration suites run without the app's jsdom setup or extension globals.
 export default defineConfig({ server: { ws: false }, test: { environment: 'node' } });
