@@ -1,9 +1,10 @@
 {
-  "extends": ["@tsconfig/node20/tsconfig.json", "@vue/tsconfig/tsconfig.json"],
+  "extends": ["@tsconfig/node26/tsconfig.json", "@vue/tsconfig/tsconfig.json"],
   "include": ["vite.config.*", "scripts/**/*", "package.json"],
   "compilerOptions": {
     "strict": true,
     "composite": true,
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.vite-config.tsbuildinfo",
     "resolveJsonModule": true,
     "types": ["node", "vitest"]
   }

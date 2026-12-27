@@ -26,6 +26,8 @@
 
 Use Node.js 26.15.1 from [`.node-version`](.node-version) and pnpm 12.31.0 from [`package.json`](package.json) for development and CI. The published library keeps its existing Node.js support range.
 
+Run `pnpm run type:check` to check the Vue projects and build tools. Vue and ESLint still depend on the TypeScript 6 compiler API. The build scripts use the `typescript-native` alias for TypeScript 7. Both packages provide a binary named `tsc`, so the scripts select each compiler explicitly.
+
 ## Install
 
 ```sh
@@ -48,7 +50,7 @@ pnpm test:unit
 
 Run `pnpm run test:regression` to compare behavior with 1.36.5. Use `pnpm run test:regression:target` to see which reported bugs still reproduce. The target run exits with failures while those bugs remain open. See the [regression baseline](docs/regression-baseline.md) for the reference results and upgrade procedure.
 
-Run `pnpm run build:web` followed by `pnpm run test:package` to check the packed library in an isolated TypeScript consumer. The check covers Bundler and NodeNext resolution with and without Chrome types. Run it before building the extension, which clears `dist`.
+Run `pnpm run build:web` followed by `pnpm run test:package` to check the packed library in an isolated TypeScript consumer. The check covers TypeScript 6 and 7 with Bundler and NodeNext resolution, with and without Chrome types. Run it before building the extension, which clears `dist`.
 
 ## Author
 

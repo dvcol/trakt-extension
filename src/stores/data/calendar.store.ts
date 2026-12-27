@@ -1,7 +1,7 @@
 import { DateUtils } from '@dvcol/common-utils/common/date';
 import { TraktApiExtended, type TraktCalendarMovie, type TraktCalendarQuery, type TraktCalendarShow } from '@dvcol/trakt-http-client/models';
 import { defineStore, storeToRefs } from 'pinia';
-import { computed, reactive, ref } from 'vue';
+import { computed, reactive, ref, type Ref } from 'vue';
 
 import { ListScrollItemType } from '~/models/list-scroll.model';
 import { ErrorService } from '~/services/error.service';
@@ -45,7 +45,7 @@ export const fetchCalendarData = async (query: TraktCalendarQuery): Promise<Cale
 export const useCalendarStore = defineStore(CalendarStoreConstants.Store, () => {
   const firstLoad = ref(true);
   const loading = ref(true);
-  const calendar = ref<CalendarItem[]>([]);
+  const calendar: Ref<CalendarItem[]> = ref([]);
   const extended = ref(false);
 
   const weeks = ref(1);

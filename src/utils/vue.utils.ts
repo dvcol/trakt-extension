@@ -1,6 +1,4 @@
-import { onActivated, onDeactivated, ref, type Ref, type UnwrapRef, watch, type WatchOptions } from 'vue';
-
-import { debounce } from '~/utils/debounce.utils';
+import { onActivated, onDeactivated, ref, type Ref, watch } from 'vue';
 
 export const promisifyComputed = async <T>(computed: Ref<T>, until: (next?: T, old?: T) => boolean = next => next !== undefined): Promise<T> => {
   let unwatch: () => void;
@@ -42,16 +40,6 @@ export const clearAssign = <T extends Record<string, unknown>>(proxy: T, values?
   clearProxy(proxy);
   if (values) Object.assign(proxy, values);
   return proxy;
-};
-
-export const useDebounceRef = <T>(outerRef: Ref<T>, delay = 100, options?: WatchOptions) => {
-  const innerRef = ref<T>(outerRef.value);
-  const setValue = debounce((value: UnwrapRef<T>) => {
-    innerRef.value = value;
-  }, delay);
-
-  const unSubscribe = watch(outerRef, setValue, options);
-  return { value: innerRef, unSubscribe, setValue };
 };
 
 export const useWatchActivated = (_sub: ReturnType<typeof watch>) => {
