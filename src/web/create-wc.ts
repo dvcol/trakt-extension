@@ -1,6 +1,6 @@
 import { defineCustomElement, getCurrentInstance, h } from 'vue';
 
-import type { DevToolsHook, DevToolsHooks } from '@vue/devtools';
+import type { DevToolsHook, DevToolsHooks } from '@vue/devtools-kit';
 import type { Component, ComponentInternalInstance } from 'vue';
 import type { InitVueAppOption } from '~/web/init-vue-app';
 
