@@ -143,8 +143,8 @@ defineProps({
   flex: 0 0 auto;
   align-self: baseline;
   min-width: var(--prefix-min-width, 4rem);
-  color: var(--white-50);
   font-weight: 600;
+  color: var(--white-50);
   transition: color 0.3s var(--n-bezier);
 }
 

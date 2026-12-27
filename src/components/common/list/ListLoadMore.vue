@@ -99,8 +99,8 @@ const showButton = computed(() => page.value < pageCount.value);
   }
 
   .number {
-    color: var(--color-primary-disabled);
     font-weight: bold;
+    color: var(--color-primary-disabled);
   }
 }
 

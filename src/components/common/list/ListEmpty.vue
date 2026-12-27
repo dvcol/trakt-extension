@@ -55,8 +55,8 @@ const emit = defineEmits<{
   transition: color 0.3s var(--n-bezier);
 
   .page {
-    color: var(--color-primary-disabled);
     font-weight: bold;
+    color: var(--color-primary-disabled);
   }
 }
 </style>

@@ -121,8 +121,8 @@ const percentageLabel = computed(() => {
 }
 
 .metric {
-  color: var(--white);
   font-weight: bolder;
+  color: var(--white);
   font-variant-numeric: tabular-nums;
 }
 </style>

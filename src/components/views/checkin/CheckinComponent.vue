@@ -282,8 +282,8 @@ const onClick = (e: MouseEvent | KeyboardEvent) => {
     .top,
     .bottom {
       display: flex;
-      gap: 0.25rem;
       align-items: center;
+      gap: 0.25rem;
       white-space: nowrap;
       transition: gap 0.5s var(--n-bezier);
     }

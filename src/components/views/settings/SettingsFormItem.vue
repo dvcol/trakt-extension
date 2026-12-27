@@ -55,9 +55,9 @@ defineProps({
 }
 
 .from-label {
-  color: var(--white-70);
-  font-weight: 600;
   font-size: 1rem;
+  font-weight: 600;
+  color: var(--white-70);
   transition: color 0.3s var(--n-bezier);
 }
 

@@ -151,8 +151,8 @@ const i18n = useI18n('panel', 'picker');
   .prefix {
     min-width: 3.75rem;
     margin: 1px 0.25rem auto 0;
-    color: var(--white-50);
     font-weight: 600;
+    color: var(--white-50);
     text-decoration: none;
     transition: color 0.3s var(--n-bezier);
 

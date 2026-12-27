@@ -698,8 +698,8 @@ const containerRef = ref<HTMLDivElement>();
       margin: 1rem;
 
       .keyword {
-        color: var(--white-mute);
         font-weight: 600;
+        color: var(--white-mute);
         transition: color 0.3s var(--n-bezier);
       }
     }
@@ -711,8 +711,8 @@ const containerRef = ref<HTMLDivElement>();
         display: flex;
         justify-content: center;
         margin: 1rem;
-        color: var(--white);
         font-weight: 400;
+        color: var(--white);
 
         span {
           padding: 0.25ch 1ch;

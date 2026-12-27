@@ -115,7 +115,7 @@ const toRgb = (color?: string, alpha?: string) => {
 <style lang="scss">
 /* stylelint-disable selector-class-pattern -- library class name */
 
-@use '~/styles/base.scss';
+@use '~/styles/base';
 @use '~/styles/mixin' as mixin;
 @use '~/styles/layout' as layout;
 
@@ -125,8 +125,6 @@ const toRgb = (color?: string, alpha?: string) => {
   flex-direction: column;
   height: var(--full-height);
   overflow: hidden;
-  color: var(--color-text);
-  font-weight: normal;
   font-family:
     Inter,
     -apple-system,
@@ -140,6 +138,8 @@ const toRgb = (color?: string, alpha?: string) => {
     'Droid Sans',
     'Helvetica Neue',
     sans-serif;
+  font-weight: normal;
+  color: var(--color-text);
   transition:
     color 0.5s,
     background-color 0.5s;
