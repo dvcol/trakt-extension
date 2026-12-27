@@ -2,8 +2,8 @@ registry: https://registry.npmjs.org/
 strictPeerDependencies: true
 minimumReleaseAgeStrict: true
 allowBuilds:
-  # The extension imports only DevTools types.
-  electron: false
+  # Sass uses the platform binary. The install hook only builds from source.
+  '@parcel/watcher': false
   # The platform package supplies the esbuild binary.
   esbuild: false
   # Vue Demi ships with Vue 3 selected.

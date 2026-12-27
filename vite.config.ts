@@ -219,7 +219,7 @@ export default defineConfig(() => ({
   test: {
     globals: true,
     environment: 'jsdom',
-    // Node 26 exposes localStorage without a backing file. Let jsdom own both stores in Vitest 2.
+    // Node 26 exposes localStorage without a backing file. Let jsdom own both stores in test workers.
     poolOptions: { forks: { execArgv: ['--no-experimental-webstorage'] } },
     coverage: {
       reportsDirectory: './coverage',
