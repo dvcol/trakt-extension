@@ -163,6 +163,8 @@ const getPlugins = (_isDev: boolean, _isWeb: boolean): PluginOption[] => {
 export default defineConfig(() => ({
   root: resolveParent('src'),
   envDir: resolveParent('env'),
+  // Keep the third-party notices that Vite 6 emitted in each bundle.
+  esbuild: { legalComments: 'inline' },
   resolve: {
     alias: {
       '~': fileURLToPath(new URL('./src', import.meta.url)),
@@ -193,6 +195,8 @@ export default defineConfig(() => ({
     host: true,
   },
   build: {
+    // Preserve the Vite 6 output targets for existing PWA and extension users.
+    target: ['es2020', 'edge88', 'firefox78', 'chrome87', 'safari14'],
     outDir: resolveParent('dist'),
     sourcemap: isDev || sourcemap ? 'inline' : false,
     minify: false,
@@ -220,11 +224,14 @@ export default defineConfig(() => ({
     globals: true,
     environment: 'jsdom',
     // Node 26 exposes localStorage without a backing file. Let jsdom own both stores in test workers.
-    poolOptions: { forks: { execArgv: ['--no-experimental-webstorage'] } },
+    execArgv: ['--no-experimental-webstorage'],
     coverage: {
+      // Include untested application modules after Vitest 4 removed coverage.all.
+      include: ['**/*.{ts,vue}'],
+      exclude: ['**/*.d.ts', '**/*.{spec,test}.ts', '**/__tests__/**'],
       reportsDirectory: './coverage',
     },
-    setupFiles: ['./vitest.setup.ts'],
+    setupFiles: [resolveParent('vitest.setup.ts')],
   },
   optimizeDeps: {
     exclude: ['path', 'fast-glob'],
