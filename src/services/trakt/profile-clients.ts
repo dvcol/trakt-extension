@@ -1,0 +1,75 @@
+import { CacheRetention } from '@dvcol/common-utils/common/cache';
+import { SimklClient } from '@dvcol/simkl-http-client';
+import { TraktClient } from '@dvcol/trakt-http-client';
+
+import { profileCache } from './profile-cache';
+
+import type { SimklApiResponse } from '@dvcol/simkl-http-client/models';
+import type { TraktApiResponse } from '@dvcol/trakt-http-client/models';
+import type { SettingsAuth } from '~/models/trakt-service.model';
+import type { TraktChromeCacheStore } from '~/utils/cache.utils';
+
+import { simklClientSettings } from '~/settings/simkl.api';
+import { simklUsedApi } from '~/settings/simkl.used.api';
+import { traktUsedApi } from '~/settings/trakt-used.api';
+import { traktClientSettings } from '~/settings/trakt.api';
+import { getCachedProgressEndpoint } from '~/utils/trakt-service.utils';
+
+type ProfileCaches = { trakt: TraktChromeCacheStore<TraktApiResponse>; simkl: TraktChromeCacheStore<SimklApiResponse> };
+
+/** Each bound endpoint, including cached progress, belongs to one profile for its entire lifetime. */
+export class ProfileClients {
+  private readonly lifetime = new AbortController();
+  readonly signal = this.lifetime.signal;
+  readonly account: string;
+  readonly caches: ProfileCaches;
+  readonly trakt: TraktClient;
+  private companion = new AbortController();
+  simkl: SimklClient;
+  readonly progress: ReturnType<typeof getCachedProgressEndpoint>;
+
+  constructor(account: string, previous?: ProfileCaches) {
+    this.account = account;
+    this.caches = {
+      trakt: profileCache('trakt', this, previous?.trakt.retention ?? CacheRetention.Week),
+      simkl: companionCache(this, previous?.simkl.retention ?? CacheRetention.Week),
+    };
+    this.trakt = new TraktClient({ ...traktClientSettings, cacheStore: this.caches.trakt }, {}, traktUsedApi);
+    this.simkl = new SimklClient({ ...simklClientSettings, cacheStore: this.caches.simkl }, {}, simklUsedApi);
+    this.progress = getCachedProgressEndpoint(this.caches.trakt);
+  }
+
+  get auth(): SettingsAuth {
+    return { trakt: this.trakt.auth, simkl: this.simkl.auth };
+  }
+
+  get companionSignal() {
+    return this.companion.signal;
+  }
+
+  changeCompanion(auth: SettingsAuth['simkl']) {
+    this.companion.abort();
+    this.companion = new AbortController();
+    this.caches.simkl = companionCache(this, this.caches.simkl.retention ?? CacheRetention.Week);
+    this.simkl = new SimklClient({ ...simklClientSettings, cacheStore: this.caches.simkl }, auth ?? {}, simklUsedApi);
+  }
+
+  close() {
+    this.companion.abort();
+    this.lifetime.abort();
+  }
+}
+
+function companionCache(profile: ProfileClients, retention: number) {
+  return profileCache<SimklApiResponse>(
+    'simkl',
+    {
+      account: profile.account,
+      signal: profile.companionSignal,
+      get auth() {
+        return profile.auth;
+      },
+    },
+    retention,
+  );
+}

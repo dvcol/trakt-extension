@@ -8,6 +8,7 @@ import type { SettingsAuth, UserSetting } from '~/models/trakt-service.model';
 import { isLoginAuthResponseSuccess } from '~/models/login/login-auth-response';
 import { Logger } from '~/services/logger.service';
 import { authPrefix, changeAuth, type Grant, restoreAuth, sameGrant, SignInRequired } from '~/services/trakt/grant-store';
+import { clearProfileCache } from '~/services/trakt/profile-cache';
 import { commitLogin, readAccounts, readSelection, selectProfile } from '~/services/trakt/profile-store';
 import { TraktService } from '~/services/trakt.service';
 import { useRouterStore, useRouterStoreRefs } from '~/stores/router.store';
@@ -127,6 +128,7 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
     loading.value = true;
     restoring.value = true;
     try {
+      TraktService.changeUser(owner);
       await TraktService.importAuthentication();
       if (!current()) return;
       const denied = rejected?.account === owner ? rejected.grant : undefined;
@@ -156,7 +158,6 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
   const activate = (account: string, signal?: AbortSignal) => {
     restoring.value = true;
     user.value = account;
-    TraktService.changeUser(account);
     return importAuth(signal);
   };
 
@@ -219,7 +220,12 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
         return;
       }
       updateSnapshot(account, saved);
+      if (!replacing && changes.simkl !== undefined) {
+        if (account === user.value && current()) TraktService.changeCompanion(saved?.simkl);
+        await clearProfileCache('simkl', account);
+      }
       if (replacing && current()) {
+        TraktService.changeUser(account);
         await TraktService.importAuthentication(saved);
         if (current()) {
           rejected = undefined;
