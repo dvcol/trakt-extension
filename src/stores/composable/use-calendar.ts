@@ -1,8 +1,8 @@
 import { DateUtils } from '@dvcol/common-utils/common/date';
-import { computed, nextTick, type Ref, ref, watch } from 'vue';
+import { computed, getCurrentInstance, getCurrentScope, nextTick, onActivated, onDeactivated, onScopeDispose, type Ref, ref, watch } from 'vue';
 
 import type { CalendarEvent } from '~/models/calendar.model';
-import type { ListScrollItem, ListScrollItemTag, VirtualListRef, VirtualListScrollToOptions } from '~/models/list-scroll.model';
+import type { ListScrollItem, ListScrollItemTag, VirtualListRef } from '~/models/list-scroll.model';
 
 import IconChevronDown from '~/components/icons/IconChevronDown.vue';
 import IconChevronUp from '~/components/icons/IconChevronUp.vue';
@@ -10,7 +10,6 @@ import { dayKey } from '~/models/calendar-day.model';
 import { calendarRows } from '~/models/calendar-occurrence.model';
 import { ListScrollItemType } from '~/models/list-scroll.model';
 import { Logger } from '~/services/logger.service';
-import { defaultDebounceLoadingDelay } from '~/utils/store.utils';
 
 type CalendarRow = {
   id: ListScrollItem['id'];
@@ -99,61 +98,137 @@ export const useCalendar = ({
   list,
   centerItem,
   fetchData,
-  itemSize = 145,
-  placeholders = 1,
 }: {
   list: Ref<ListScrollItem[]>;
   centerItem: Ref<ListScrollItem | undefined>;
-  fetchData: (mode?: 'start' | 'end' | 'reload') => Promise<unknown>;
-  itemSize?: number;
-  placeholders?: number;
+  fetchData: (mode?: 'start' | 'end' | 'reload') => Promise<boolean | void>;
 }) => {
-  const listRef = ref<{ list: VirtualListRef }>();
-  const scrollTo = (options?: VirtualListScrollToOptions, index = centerItem.value?.index) => {
-    if (index === undefined) return;
-    if (!listRef.value?.list) return;
+  const listRef = ref<{ list?: VirtualListRef }>();
+  const surface = () => listRef.value?.list;
+  let revision = 0;
+  let active = true;
+  let pendingCenter: ListScrollItem[] | undefined;
 
-    listRef.value?.list.scrollTo({
-      top: index * itemSize,
-      debounce: true,
-      ...options,
+  let lastTop = 0;
+  const capture = (target: VirtualListRef, rows: ListScrollItem[], size = target.$props.itemSize) => {
+    const viewport = target.getScrollContainer?.();
+    const top = Math.max(0, viewport?.isConnected === false ? lastTop : (viewport?.scrollTop ?? 0));
+    const index = Math.min(rows.length - 1, Math.floor(top / size));
+    const row = rows[index];
+    if (!row || row.loading) return;
+    return { target, row, index, fraction: top / size - index, size };
+  };
+
+  let saved: ReturnType<typeof capture>;
+  const restore = (position: typeof saved, nearest = false) => {
+    if (!active || !position || position.target !== surface()) return;
+    const { row, target, fraction, size } = position;
+    const index = nearest ? anchorIndex(list.value, row) : list.value.findIndex(item => item.key === row.key);
+    if (index < 0 || (index === position.index && target.$props.itemSize === size)) return;
+    const top = (index + fraction) * target.$props.itemSize;
+    if (top !== target.getScrollContainer?.()?.scrollTop) target.scrollTo({ top });
+  };
+
+  const recenter = (behavior: ScrollBehavior = 'auto') => {
+    const target = surface();
+    const index = centerItem.value?.index;
+    if (!active || !target || index === undefined) return;
+    target.scrollTo({ top: index * target.$props.itemSize, behavior });
+  };
+
+  // A transition from the empty view can mount the list after the read has finished.
+  const centerWhenReady = () => {
+    if (!active || !surface() || !pendingCenter) return;
+    if (pendingCenter === list.value) recenter();
+    pendingCenter = undefined;
+  };
+
+  const restoreView = () => {
+    if (!active) return;
+    if (pendingCenter) centerWhenReady();
+    else restore(saved);
+    saved = undefined;
+  };
+
+  if (getCurrentScope()) {
+    watch(
+      surface,
+      (target, _, cleanup) => {
+        // A detached KeepAlive subtree can report zero even though the user scrolled.
+        const viewport = target?.getScrollContainer?.();
+        lastTop = viewport?.scrollTop ?? 0;
+        const remember = () => {
+          if (active && viewport) lastTop = viewport.scrollTop;
+        };
+        viewport?.addEventListener?.('scroll', remember, { passive: true });
+        cleanup(() => viewport?.removeEventListener?.('scroll', remember));
+        centerWhenReady();
+      },
+      { flush: 'post' },
+    );
+
+    const itemSize = () => surface()?.$props.itemSize;
+    // Read before the shorter list clamps scrollTop, then restore after layout.
+    watch(
+      itemSize,
+      (size, previous) => {
+        const target = surface();
+        if (active && target && size && previous) saved = capture(target, list.value, previous);
+      },
+      { flush: 'sync' },
+    );
+    watch(itemSize, restoreView, { flush: 'post' });
+    onScopeDispose(() => {
+      revision += 1;
+      active = false;
+      pendingCenter = undefined;
+      saved = undefined;
     });
+  }
+  if (getCurrentInstance()) {
+    onDeactivated(() => {
+      const target = surface();
+      if (target) saved = capture(target, list.value);
+      active = false;
+    });
+    onActivated(async () => {
+      if (active) return;
+      active = true;
+      // vueuc restores its own pixel offset on activation. Apply the row adjustment last.
+      await nextTick();
+      restoreView();
+    });
+  }
+
+  const begin = () => {
+    revision += 1;
+    pendingCenter = undefined;
+    return revision;
   };
 
   const reload = async () => {
-    const promise = fetchData();
-    // watch for loading changes and recenter
-    const unsub = watch(list, async () => scrollTo());
-    await promise;
-    scrollTo();
-    unsub();
+    const request = begin();
+    saved = undefined;
+    if ((await fetchData()) === false) return;
+    await nextTick();
+    if (request !== revision || !centerItem.value) return;
+    pendingCenter = list.value;
+    centerWhenReady();
   };
 
-  const onClick = () => scrollTo({ behavior: 'smooth' });
+  const onClick = () => recenter('smooth');
 
   const onScrollTop = async () => {
-    const first = list.value[0];
-    if (!first) return;
-    const fetching = fetchData('start');
-
-    // offset the scroll by 1 item if a placeholder is added
-    let placeholder = 0;
-    const timeout = setTimeout(() => {
-      listRef.value?.list.scrollTo({ top: itemSize, debounce: true });
-      placeholder = placeholders;
-    }, defaultDebounceLoadingDelay); // default debounceLoading delay
-
-    await fetching;
-
-    clearTimeout(timeout);
-    const currentScrollTop = listRef.value?.list?.$el?.firstElementChild?.scrollTop ?? 0;
+    const before = list.value;
+    const target = surface();
+    if (!before.length || !target) return;
+    const request = begin();
+    if ((await fetchData('start')) === false) return;
     await nextTick();
-    const index = anchorIndex(list.value, first);
-    if (index < 0) return;
-    listRef.value?.list.scrollTo({
-      top: Math.max(0, currentScrollTop + (index - placeholder) * itemSize),
-      debounce: true,
-    });
+    if (!active || request !== revision || target !== surface()) return;
+
+    // The viewer may have moved or resized the list during the read.
+    restore(capture(target, before), true);
   };
 
   const onScrollBottom = async () => {

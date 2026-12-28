@@ -34,7 +34,7 @@ const { listRef, onClick, onScrollTop, onScrollBottom, reload } = useCalendar({
 const { getImageSettings } = useExtensionSettingsStore();
 const imageSettings = getImageSettings(Route.Calendar);
 
-useCalendarRoute({
+const { run } = useCalendarRoute({
   center,
   rows: filteredCalendar,
   loading,
@@ -64,8 +64,8 @@ const { onItemClick } = usePanelItem();
       @on-item-click="onItemClick"
       @on-scroll-into-view="e => onScrollIntoOutOfView(false, e.ref)"
       @on-scroll-out-of-view="e => onScrollIntoOutOfView(true, e.ref)"
-      @on-scroll-top="onScrollTop"
-      @on-scroll-bottom="onScrollBottom"
+      @on-scroll-top="run(onScrollTop)"
+      @on-scroll-bottom="run(onScrollBottom)"
     >
       <template #buttons="{ open, item, loading: itemLoading }">
         <ListButtons

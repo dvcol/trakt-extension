@@ -2,7 +2,7 @@ import { shallowMount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent, effectScope, h, isRef, nextTick, ref, shallowRef } from 'vue';
 
-import { expectedOutcome, MOVIE } from './fixtures';
+import { MOVIE } from './fixtures';
 
 import type { PropType } from 'vue';
 
@@ -103,9 +103,7 @@ describe('calendar positioning', () => {
       expect(itemSize).toBe(width <= 350 ? 130 : 145);
       calendar.onClick();
       await calendar.onScrollTop();
-      expect(scrollTo.mock.calls.map(([options]) => options.top)).toStrictEqual(
-        expectedOutcome({ baseline: [9135, 2030], target: [63 * itemSize, 14 * itemSize] }),
-      );
+      expect(scrollTo.mock.calls.map(([options]) => options.top)).toStrictEqual([63 * itemSize, 14 * itemSize]);
     } finally {
       wrapper.unmount();
     }
@@ -168,9 +166,7 @@ describe('calendar positioning', () => {
       list.value = [...list.value];
       await nextTick();
       await vi.advanceTimersByTimeAsync(2000);
-      expect(scrollTo.mock.calls.map(([options]) => options.top)).toStrictEqual(
-        expectedOutcome({ baseline: operation === 'reload' ? [9135] : [145], target: [] }),
-      );
+      expect(scrollTo.mock.calls.map(([options]) => options.top)).toStrictEqual([]);
     } finally {
       scope.stop();
       wrapper.unmount();

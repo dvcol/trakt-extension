@@ -37,7 +37,13 @@ const { listRef, onClick, onScrollTop, onScrollBottom, reload } = useCalendar({
   fetchData: fetchReleases,
 });
 
-useCalendarRoute({ center, rows: releases, loading, reload, refresh: fetchReleases });
+const { run } = useCalendarRoute({
+  center,
+  rows: releases,
+  loading,
+  reload,
+  refresh: fetchReleases,
+});
 
 const { onItemClick } = usePanelItem();
 
@@ -75,8 +81,8 @@ const onMovieClick = async ({
       @on-item-click="onMovieClick"
       @on-scroll-into-view="e => onScrollIntoOutOfView(false, e.ref)"
       @on-scroll-out-of-view="e => onScrollIntoOutOfView(true, e.ref)"
-      @on-scroll-top="onScrollTop"
-      @on-scroll-bottom="onScrollBottom"
+      @on-scroll-top="run(onScrollTop)"
+      @on-scroll-bottom="run(onScrollBottom)"
     />
     <FloatingButton
       :show="!footerOpen && scrolledOut"
