@@ -1,9 +1,11 @@
-import { chromeRuntimeId } from '@dvcol/web-extension-utils/chrome/runtime';
 import { watch } from 'vue';
 
-import { createRouter as createVueRouter, createWebHashHistory, START_LOCATION } from 'vue-router';
+import { createRouter as createVueRouter, createWebHashHistory, isNavigationFailure, NavigationFailureType, START_LOCATION } from 'vue-router';
 
-import type { RouteLocationRaw, Router } from 'vue-router';
+import { loginDestination, resumeLogin, routeAvailable, routeKey } from './launch';
+import { savedRoute, type SavedRoute } from './saved-route';
+
+import type { RouteLocationNormalized, Router } from 'vue-router';
 import type { DefineOption } from '~/web/define-component';
 
 import { Route } from '~/models/router.model';
@@ -34,112 +36,153 @@ export const createRouter = ({ baseName = '', baseUrl = import.meta.env.BASE_URL
   const { restoreRoute, restorePanel, defaultTab } = useExtensionSettingsStoreRefs();
   const { initExtensionSettingsStore } = useExtensionSettingsStore();
 
-  const { setBaseName, setBaseUrl } = useRouterStore();
+  const { setBaseName, setBaseUrl, routeParam, restoreLastRoute, setLastRoute } = useRouterStore();
 
   setBaseName(baseName);
   setBaseUrl(baseUrl);
 
   const _routes = routes.map(r => ({ ...r, path: `${baseName}${r.path}` }));
-  const _redirects = [
-    {
-      name: 'root',
-      path: `${baseName}/`,
-      redirect: { name: defaultTab.value },
-    },
-    {
-      name: 'root-eager',
-      path: `${baseName}/:pathMatch(.*)`,
-      redirect: { name: defaultTab.value },
-    },
+  // Resolve startup inside the navigation guard, before loading a screen or changing history.
+  const entry = { render: () => null };
+  const entryRoutes = [
+    { name: 'root', path: `${baseName}/`, alias: baseName ? ['/'] : [], component: entry },
+    { name: 'root-eager', path: `${baseName}/:pathMatch(.*)`, component: entry },
   ];
 
   // Each manifest entry has its own HTML file. Let hash history read the current document after callback cleanup.
   const extensionPage = view?.web === false && /^\/views\/(?:options|popup|panel)\/index\.html$/u.test(window.location.pathname);
   const router = createVueRouter({
     history: createWebHashHistory(extensionPage ? undefined : baseUrl),
-    routes: [..._redirects, ..._routes],
+    routes: [...entryRoutes, ..._routes],
   });
   signal?.addEventListener('abort', () => router.options.history.destroy(), { once: true });
 
-  watch(defaultTab, _default => {
-    _redirects.forEach(r => {
-      router.removeRoute(r.name);
-      router.addRoute({
-        ...r,
-        redirect: { name: _default },
-      });
-    });
-  });
-
+  const callback = resumeLogin(router, !!routeParam?.code && !routeParam.simkl);
+  const keyFor = (account: string) => routeKey(account, { view, baseUrl, baseName });
+  const fallback = () => {
+    const target = savedRoute({ name: defaultTab.value });
+    if (target && routeAvailable(target.name) && router.hasRoute(target.name)) return target;
+    return { name: Route.Calendar };
+  };
   const { waitAppReady, startupFailure } = useAppStateStoreRefs();
-  const { isAuthenticated, waitAuthReady, recovery } = useAuthSettingsStoreRefs();
+  const { isAuthenticated, waitAuthReady, recovery, user } = useAuthSettingsStoreRefs();
+  const loginRoute = (path: string) => ({ name: Route.Login, query: { redirect: loginDestination(router, path) } });
   // A foreground request can lose its session while the current route stays mounted.
   const stopRecovery = watch(recovery, reason => {
     const from = router.currentRoute.value;
     if (!reason || !from.name || from.name === Route.Login || signal?.aborted || startupFailure.value) return;
-    router.replace({ name: Route.Login, query: { redirect: from.fullPath } }).catch(() => {
+    router.replace(loginRoute(from.fullPath)).catch(() => {
       if (!signal?.aborted) console.warn('Could not show session recovery.');
     });
   });
   signal?.addEventListener('abort', stopRecovery, { once: true });
-  router.beforeResolve(async to => {
+  let pendingRoot = false;
+  let latest: RouteLocationNormalized | undefined;
+  let restored: { root: RouteLocationNormalized; owner: string; base?: string; destination: SavedRoute } | undefined;
+  let restoringPath: string | undefined;
+  const owners = new WeakMap<RouteLocationNormalized, string>();
+
+  router.beforeEach(async (to, from) => {
+    latest = to;
+    if (to.name === 'root' && from === START_LOCATION) pendingRoot = true;
     if (signal?.aborted) return false;
-    if (!chromeRuntimeId && to.name === Route.Progress) return defaultTab.value;
-
-    if (!to.path.startsWith(baseName)) return;
-
+    if (!to.path.startsWith(baseName) && to.name !== 'root') return false;
     if (!(await waitForGate(waitAuthReady.value, signal))) return false;
     if (!(await waitForGate(waitAppReady.value, signal))) return false;
+    if (startupFailure.value || signal?.aborted || latest !== to) return false;
 
-    if (startupFailure.value) return false;
+    const owner = user.value;
+    owners.set(to, owner);
+    if (to.name === 'root-eager') return fallback();
+    if (to.name === 'root') {
+      if (from !== START_LOCATION) return fallback();
+      if (callback) return callback;
+      if (!isAuthenticated.value) return { name: Route.Login };
+      try {
+        await waitForGate(initExtensionSettingsStore(signal), signal);
+      } catch {
+        if (signal?.aborted || latest !== to || startupFailure.value) return false;
+        console.warn('Could not restore navigation preferences.');
+        return fallback();
+      }
+      if (signal?.aborted || latest !== to || startupFailure.value) return false;
+      if (!restoreRoute.value || owner !== user.value || !isAuthenticated.value) return fallback();
+      const saved = await restoreLastRoute(signal, keyFor(owner));
+      if (signal?.aborted || latest !== to) return false;
+      if (!restoreRoute.value || owner !== user.value || !isAuthenticated.value) return fallback();
+      if (!saved || !routeAvailable(saved.name) || !router.hasRoute(saved.name)) return fallback();
+      const { base } = router.resolve(saved).meta;
+      restored = { root: to, owner, destination: saved };
+      if (typeof base !== 'string') return saved;
+      restored.base = base;
+      return { name: base, query: saved.query };
+    }
 
+    if (typeof to.name === 'string' && !routeAvailable(to.name)) return fallback();
     if (!isAuthenticated.value && to.name !== Route.Login) {
-      // redirect the user to the login page
-      return { name: Route.Login, query: { redirect: to.name?.toString() } };
+      return loginRoute(to.fullPath);
     }
   });
 
-  const { restoreLastRoute, setLastRoute } = useRouterStore();
+  // A lazy component can take longer to load than a profile switch or session expiry.
+  router.beforeResolve((to, from) => {
+    if (signal?.aborted || startupFailure.value || latest !== to) return false;
+    if (restored && restored.root === to.redirectedFrom && (!restoreRoute.value || restored.owner !== user.value)) {
+      restored = undefined;
+      return fallback();
+    }
+    if (owners.get(to) !== user.value) return from === START_LOCATION ? fallback() : false;
+    if (to.fullPath === restoringPath && to.meta.panel) {
+      if (!restoreRoute.value) return fallback();
+      if (!restorePanel.value) return false;
+    }
+    if (!isAuthenticated.value && to.name !== Route.Login) return loginRoute(to.fullPath);
+  });
 
-  // Restoring a panel also opens its parent for Back. Neither step is a new choice.
-  let restoringPath: string | undefined;
-  async function restoreDestination(destination: RouteLocationRaw) {
+  async function openAutomatic(destination: SavedRoute, replace = false) {
     restoringPath = router.resolve(destination).fullPath;
     try {
-      return await router.push(destination);
+      await router.push({ ...destination, replace });
+    } catch {
+      if (!signal?.aborted) console.warn('Could not resume navigation.');
     } finally {
       restoringPath = undefined;
     }
   }
 
   router.afterEach(async (to, from, failure) => {
-    if (signal?.aborted || startupFailure.value || failure) return;
-    if (to.fullPath === restoringPath || (from === START_LOCATION && to.redirectedFrom)) return;
+    if (signal?.aborted || startupFailure.value) return;
+    if (failure) {
+      // A rejected user choice can displace an unresolved bare launch before any page is mounted.
+      if (pendingRoot && from === START_LOCATION && latest === to && isNavigationFailure(failure, NavigationFailureType.aborted)) {
+        if (to.redirectedFrom?.name === 'root' && to.name !== fallback().name) {
+          pendingRoot = false;
+          await openAutomatic(fallback(), true);
+        } else if (!to.redirectedFrom && to.name !== 'root') {
+          await router.replace({ name: 'root' }).catch(() => console.warn('Could not resume navigation.'));
+        }
+      }
+      return;
+    }
+    pendingRoot = false;
+    if (!isAuthenticated.value || to.name === Route.Login) return;
+    const owner = owners.get(to);
+    if (!owner || owner !== user.value) return;
+    // Only completed direct choices can replace a saved destination. Filter automatic redirects as well.
+    if (to.redirectedFrom) {
+      const panel = restored;
+      restored = undefined;
+      if (panel && panel.root === to.redirectedFrom && panel.base === to.name && panel.owner === owner && restoreRoute.value && restorePanel.value) {
+        await openAutomatic(panel.destination);
+      }
+      return;
+    }
+    if (to.fullPath === restoringPath) return;
     try {
-      await setLastRoute(to);
+      await setLastRoute(to, keyFor(owner));
     } catch {
       console.warn('Could not save the last route.');
     }
-  });
-
-  const restoreNavigation = async () => {
-    const saved = await restoreLastRoute(signal);
-    if (signal?.aborted) return;
-    await initExtensionSettingsStore(signal);
-    if (signal?.aborted) return;
-    if (!saved || !restoreRoute.value || !router.hasRoute(saved.name)) {
-      await restoreDestination({ name: defaultTab.value });
-    } else {
-      const { base } = router.resolve(saved).meta;
-      if (typeof base === 'string') {
-        await restoreDestination({ name: base, query: saved.query });
-        if (signal?.aborted || !restorePanel.value) return;
-      }
-      await restoreDestination(saved);
-    }
-  };
-  restoreNavigation().catch(() => {
-    if (!signal?.aborted) console.warn('Could not restore the last route.');
   });
 
   return router;
