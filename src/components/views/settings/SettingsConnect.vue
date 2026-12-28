@@ -12,13 +12,14 @@ import SettingsFormItem from '~/components/views/settings/SettingsFormItem.vue';
 import { Logger } from '~/services/logger.service';
 import { TraktService } from '~/services/trakt.service';
 import { ResolveExternalLinks } from '~/settings/external.links';
-import { openLink } from '~/stores/composable/use-links';
+import { useOpenLink } from '~/stores/composable/use-links';
 import { useSimklStore, useSimklStoreRefs } from '~/stores/data/simkl.store';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { defaultUser } from '~/stores/settings/user.store';
 import { useI18n } from '~/utils/i18n.utils';
 import { useWatchActivated } from '~/utils/vue.utils';
 
+const openLink = useOpenLink();
 const i18n = useI18n('settings', 'connect');
 
 const { userSetting, userSettingLoading, simklEnabled } = useSimklStoreRefs();

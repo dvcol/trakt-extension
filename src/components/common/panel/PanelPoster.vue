@@ -8,9 +8,10 @@ import type { PosterItem } from '~/models/poster.model';
 import type { ImageQuery, ImageStoreTypes } from '~/stores/data/image.store';
 
 import PosterComponent from '~/components/common/poster/PosterComponent.vue';
-import { openLink } from '~/stores/composable/use-links';
+import { useOpenLink } from '~/stores/composable/use-links';
 import { useI18n } from '~/utils/i18n.utils';
 
+const openLink = useOpenLink();
 const i18n = useI18n('common', 'tooltip');
 
 const props = defineProps({
@@ -90,7 +91,7 @@ const route = useRoute();
     <NFlex
       :key="key"
       class="poster-container"
-      :class="{ landscape: !portait, link }"
+      :class="{ landscape: !portait, link: !!link }"
       :title="label"
       @click="openLink(link)"
     >

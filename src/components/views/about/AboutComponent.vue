@@ -10,10 +10,11 @@ import IconGithub from '~/components/icons/IconGithub.vue';
 import IconStar from '~/components/icons/IconStar.vue';
 import { ExternaLinks, ResolveExternalLinks } from '~/settings/external.links';
 import { useAppStateStoreRefs } from '~/stores/app-state.store';
-import { openLink } from '~/stores/composable/use-links';
+import { useOpenLink } from '~/stores/composable/use-links';
 import { useWatchingStoreRefs } from '~/stores/data/watching.store';
 import { useI18n } from '~/utils/i18n.utils';
 
+const openLink = useOpenLink();
 const i18n = useI18n('about');
 
 const version = import.meta.env.PKG_VERSION;

@@ -1,20 +1,15 @@
 import { createTab, tabs } from '@dvcol/web-extension-utils/chrome/tabs';
 
-import { useLinksStoreRefs } from '~/stores/settings/links.store';
+import { useLinksStore } from '~/stores/settings/links.store';
 
-const { openLinkInActiveTab, openLinkInBackground } = useLinksStoreRefs();
+type OpenLinkOptions = { active?: boolean; current?: boolean };
 
-/**
- * Open an external link
- * @param url - URL to open
- * @param active - Whether to make the new tab active
- * @param current - Whether to open the link in the current active tab
- */
-export const openLink = (
-  url?: string,
-  { active = !openLinkInBackground.value, current = openLinkInActiveTab.value }: { active?: boolean; current?: boolean } = {},
-) => {
-  if (!url) return;
-  if (current && tabs?.update) return tabs.update({ url });
-  return createTab({ url, active });
-};
+/** Bind to the owning view at setup, then read its current preferences on each click. */
+export function useOpenLink() {
+  const links = useLinksStore();
+  return (url?: string, { active = !links.openLinkInBackground, current = links.openLinkInActiveTab }: OpenLinkOptions = {}) => {
+    if (!url) return;
+    if (current && tabs?.update) return tabs.update({ url });
+    return createTab({ url, active });
+  };
+}

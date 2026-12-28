@@ -1,10 +1,14 @@
 <script lang="ts" setup>
 import { NH2 } from 'naive-ui';
-import { type Component, type PropType, toRefs, useAttrs } from 'vue';
 
-import { openLink } from '~/stores/composable/use-links';
+import type { Component, PropType } from 'vue';
+import type { AnchorLinkUrl } from '~/models/list-scroll.model';
 
+import { useOpenLink } from '~/stores/composable/use-links';
+
+const openLink = useOpenLink();
 const props = defineProps({
+  href: { type: String, required: false },
   component: {
     type: Object as PropType<Component>,
     required: false,
@@ -19,37 +23,35 @@ const props = defineProps({
     required: false,
   },
   onClick: {
-    type: Function as PropType<
-      (e: MouseEvent, link: { url?: string; label?: string }) => void
-    >,
+    type: Function as PropType<AnchorLinkUrl['onClick']>,
     required: false,
   },
 });
 
-const { onClick, label } = toRefs(props);
-
-const attrs = useAttrs() as Record<keyof HTMLAnchorElement, string> | undefined;
-
 const onTitleClick = (e: MouseEvent) => {
-  if (onClick?.value) return onClick.value(e, { url: attrs?.href, label: label?.value });
+  if (props.onClick) return props.onClick(e, { url: props.href, label: props.label });
   e.preventDefault();
   e.stopPropagation();
-  openLink(attrs?.href);
+  openLink(props.href);
 };
 </script>
 
 <template>
-  <a
-    v-if="$attrs?.href || onClick"
+  <component
+    :is="href ? 'a' : 'button'"
+    v-if="href || onClick"
+    :href="href || undefined"
+    :type="href ? undefined : 'button'"
     class="anchor-link"
     :title="label"
     @click="onTitleClick"
+    @keydown.enter.stop
   >
     <component :is="component" v-if="!text && component" class="content hover-link">
       <slot />
     </component>
     <slot v-else />
-  </a>
+  </component>
   <template v-else>
     <component :is="component" v-if="!text && component" class="content">
       <slot />
@@ -61,14 +63,26 @@ const onTitleClick = (e: MouseEvent) => {
 <style lang="scss" scoped>
 @use '~/styles/z-index' as layers;
 
+button.anchor-link {
+  padding: 0;
+  font: inherit;
+  text-align: inherit;
+  background: none;
+  border: none;
+}
+
 .anchor-link {
   z-index: layers.$in-front;
   color: inherit;
   text-decoration: none;
-  outline: none;
   cursor: pointer;
   transition: color 0.3s var(--n-bezier);
   will-change: color;
+
+  &:focus-visible {
+    outline: 2px solid currentcolor;
+    outline-offset: -2px;
+  }
 
   .hover-link {
     transition:

@@ -33,13 +33,14 @@ import LoginCard from '~/components/views/login/LoginCard.vue';
 import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
 import { TraktService } from '~/services/trakt.service';
-import { openLink } from '~/stores/composable/use-links';
+import { useOpenLink } from '~/stores/composable/use-links';
 import {
   useAuthSettingsStore,
   useAuthSettingsStoreRefs,
 } from '~/stores/settings/auth.store';
 import { useI18n } from '~/utils/i18n.utils';
 
+const openLink = useOpenLink();
 const i18n = useI18n('login');
 
 const route = useRoute();
