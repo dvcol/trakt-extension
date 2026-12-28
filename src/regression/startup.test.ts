@@ -10,8 +10,11 @@ import { TraktService } from '~/services/trakt.service';
 import { useAppStateStore } from '~/stores/app-state.store';
 import { useActivityStore } from '~/stores/data/activity.store';
 import { useWatchingStore } from '~/stores/data/watching.store';
+import { useRouterStore } from '~/stores/router.store';
 import { useAuthSettingsStore } from '~/stores/settings/auth.store';
+import { useBadgeStore } from '~/stores/settings/badge.store';
 import { useLogStore } from '~/stores/settings/log.store';
+import { sendMessage } from '~/utils/browser/browser-message.utils';
 import { storage } from '~/utils/browser/browser-storage.utils';
 import { initServices } from '~/web/init-services';
 
@@ -96,6 +99,82 @@ describe('web startup', () => {
       unexpectedRequests.clear();
       throw new Error(`Unexpected startup requests ${requests.join(', ')}`);
     }
+  });
+
+  it('#259 stops before subscribing or starting the next profile after removal', async () => {
+    expect.assertions(4);
+    const startup = new AbortController();
+    const settings = deferred<undefined>();
+    const read = vi.spyOn(storage.sync, 'get').mockReturnValueOnce(settings.promise);
+    const subscribe = vi.spyOn(storage.sync, 'listen');
+    const booting = initServices({ web: true }, startup.signal);
+    expect(read).toHaveBeenCalledWith('settings.logs');
+
+    startup.abort();
+    const replacement = createPinia();
+    setActivePinia(replacement);
+    try {
+      const restore = vi.spyOn(useAuthSettingsStore(), 'initAuthStore');
+      settings.resolve(undefined);
+      await expect(booting).resolves.toBeUndefined();
+      expect(subscribe).not.toHaveBeenCalled();
+      expect(restore).not.toHaveBeenCalled();
+    } finally {
+      disposePinia(replacement);
+      setActivePinia(pinia);
+    }
+  });
+
+  it('#259 skips account selection when removal interrupts credential restore', async () => {
+    expect.assertions(3);
+    const startup = new AbortController();
+    const credentials = deferred<Record<string, never>>();
+    const read = vi.spyOn(storage.sync, 'getAll').mockReturnValueOnce(credentials.promise);
+    const listen = vi.spyOn(TraktService, 'listen');
+    const restoring = useAuthSettingsStore().initAuthStore(startup.signal);
+    expect(read).toHaveBeenCalledWith('settings.auth.');
+
+    startup.abort();
+    credentials.resolve({});
+    await restoring;
+    expect(listen).not.toHaveBeenCalled();
+    await expect(readiness()).resolves.toStrictEqual({ authReady: false, appReady: false, authenticated: false });
+  });
+
+  it('#259 cancels a Simkl callback waiting for the selected profile', async () => {
+    expect.assertions(3);
+    const startup = new AbortController();
+    const selected = deferred<string>();
+    const reading = deferred<void>();
+    const read = vi.spyOn(storage.sync, 'get').mockImplementationOnce(() => {
+      reading.resolve();
+      return selected.promise;
+    });
+    const changeUser = vi.spyOn(TraktService, 'changeUser');
+    const login = vi.spyOn(TraktService.simkl, 'login');
+    useRouterStore().setRouteParam({ code: 'fixture', simkl: '1' });
+    const restoring = useAuthSettingsStore().initAuthStore(startup.signal);
+    await reading.promise;
+    expect(read).toHaveBeenCalledWith('settings.last-user');
+    startup.abort();
+    selected.resolve('viewer');
+    await restoring;
+    expect(changeUser).not.toHaveBeenCalled();
+    expect(login).not.toHaveBeenCalled();
+  });
+
+  it('#259 skips badge updates after removal during settings restore', async () => {
+    expect.assertions(2);
+    const startup = new AbortController();
+    const settings = deferred<undefined>();
+    const read = vi.spyOn(storage.sync, 'get').mockReturnValueOnce(settings.promise);
+    vi.mocked(sendMessage).mockClear();
+    const restoring = useBadgeStore().initBadgeStore(startup.signal);
+    expect(read).toHaveBeenCalledWith('settings.badge');
+    startup.abort();
+    settings.resolve(undefined);
+    await restoring;
+    expect(sendMessage).not.toHaveBeenCalled();
   });
 
   it('#186 leaves both route gates recoverable after a failed offline refresh', async () => {

@@ -55,10 +55,11 @@ async function checkConsumer(cwd: string): Promise<void> {
 
 describe('packed Side Trakt library', () => {
   it('loads the library and checks public types with and without Chrome declarations (#245)', async () => {
-    expect.assertions(3);
+    expect.assertions(4);
     await withWorkspace('trakt-consumer-', async cwd => {
       const packed = await unpack(cwd);
-      expect(packed).toMatchObject({ name: manifest.name, version: manifest.version, dependencies: { vue: manifest.dependencies.vue } });
+      expect(packed).toMatchObject({ name: manifest.name, version: manifest.version });
+      expect(packed).toHaveProperty('dependencies', { vue: manifest.dependencies.vue });
       expect([undefined, `refs/tags/v${manifest.version}`]).toContain(env.RELEASE_REF);
       const files = await readdir(path.join(cwd, 'node_modules', manifest.name, 'dist/lib'), { recursive: true });
       expect(files.toSorted()).toStrictEqual(['index.d.ts', 'index.js', 'web', path.join('web', 'define-component.d.ts')]);

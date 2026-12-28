@@ -169,8 +169,9 @@ export const useMovieStore = defineStore(MovieStoreConstants.Store, () => {
   const getMovieCollected = (id: string | number) => computed(() => moviesCollected[id.toString()]);
   const getMovieWatched = (id: string | number) => computed(() => moviesWatched[id.toString()]);
 
-  const initMovieStore = async () => {
+  const initMovieStore = async (signal?: AbortSignal) => {
     await restoreState();
+    if (signal?.aborted) return;
 
     watch(user, () => clearProgressState());
 

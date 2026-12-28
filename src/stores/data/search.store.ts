@@ -189,8 +189,9 @@ export const useSearchStore = defineStore(SearchStoreConstants.Store, () => {
     }
   };
 
-  const initSearchStore = async () => {
+  const initSearchStore = async (signal?: AbortSignal) => {
     await restoreState();
+    if (signal?.aborted) return;
 
     watch(search, async () => {
       if (!search.value || search.value.length < minSearchLength) return;
