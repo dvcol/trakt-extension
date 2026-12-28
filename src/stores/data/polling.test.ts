@@ -20,6 +20,13 @@ vi.mock('~/utils/i18n.utils', () => ({ useI18n: () => () => 'label' }));
 
 const first = { all: '2026-12-27T12:00:00Z' };
 const second = { all: '2026-12-28T12:00:00Z' };
+const currentMovie = {
+  type: 'movie',
+  movie: { title: 'Moonrise', ids: { trakt: 42 } },
+  action: 'checkin',
+  started_at: first.all,
+  expires_at: '2026-12-27T12:00:01Z',
+} as const;
 
 describe('foreground activity and watching', () => {
   let pinia: Pinia;
@@ -38,6 +45,7 @@ describe('foreground activity and watching', () => {
     isAuthenticated.value = true;
     hidden = false;
     vi.useFakeTimers();
+    vi.setSystemTime(new Date(first.all));
     vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
     pinia = createPinia();
     setActivePinia(pinia);
@@ -181,7 +189,6 @@ describe('foreground activity and watching', () => {
 
   it.each(['movie', 'episode'] as const)('matches a playing %s across History and lists using its typed Trakt ID', async type => {
     expect.assertions(5);
-    vi.setSystemTime(new Date(first.all));
     const movie = { title: 'Moonrise', ids: { trakt: 42 } };
     const show = { title: 'North', ids: { trakt: 42 } };
     const episode = { title: 'Pilot', season: 1, number: 1, ids: { trakt: 42 } };
@@ -207,7 +214,6 @@ describe('foreground activity and watching', () => {
 
   it('does not infer active media from a matching record, parent show or placeholder', async () => {
     expect.assertions(6);
-    vi.setSystemTime(new Date(first.all));
     const show = { title: 'North', ids: { trakt: 42 } };
     const episode = { title: 'Pilot', season: 1, number: 1, ids: { trakt: 42 } };
     watching.mockResolvedValueOnce({ type: 'episode', show, episode, action: 'scrobble', started_at: first.all, expires_at: second.all });
@@ -222,10 +228,172 @@ describe('foreground activity and watching', () => {
     expect(isWatchingListItem({ ...row, loading: true })).toBeFalsy();
   });
 
+  describe('watching deadline', () => {
+    const row = { id: 501, movie: currentMovie.movie };
+
+    it('expires the bar and row together without a poll or network', async () => {
+      expect.assertions(7);
+      const store = useWatchingStore();
+      const [item] = computeNewArray([row]);
+      watching.mockResolvedValueOnce(currentMovie);
+      await start();
+      window.dispatchEvent(new Event('offline'));
+      await vi.advanceTimersByTimeAsync(998);
+      expect(store.isWatching).toBeTruthy();
+      expect(store.isWatchingListItem(item)).toBeTruthy();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(store.watching).toBeUndefined();
+      expect(store.isWatching).toBeFalsy();
+      expect(store.isWatchingListItem(item)).toBeFalsy();
+      expect(watching).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it.each(['visibilitychange', 'pageshow', 'focus'])('rechecks wall time on %s after suspension and reconciles on reconnect', async event => {
+      expect.assertions(5);
+      const store = useWatchingStore();
+      watching.mockResolvedValueOnce(currentMovie).mockResolvedValueOnce({ ...currentMovie, expires_at: second.all });
+      await start();
+      window.dispatchEvent(new Event('offline'));
+      hidden = true;
+      document.dispatchEvent(new Event('visibilitychange'));
+      vi.setSystemTime(Date.parse(first.all) + 3600000);
+      hidden = false;
+      const target = event === 'visibilitychange' ? document : window;
+      target.dispatchEvent(new Event(event));
+      expect(store.watching).toBeUndefined();
+      expect(store.isWatching).toBeFalsy();
+      expect(watching).toHaveBeenCalledTimes(1);
+      window.dispatchEvent(new Event('online'));
+      await vi.advanceTimersByTimeAsync(1);
+      expect(watching).toHaveBeenCalledTimes(2);
+      expect(store.watching?.expires_at).toBe(second.all);
+    });
+
+    it.each(['focus', 'pageshow'])('resumes foreground polling on %s without another visibilitychange', async event => {
+      expect.assertions(6);
+      const store = useWatchingStore();
+      watching.mockResolvedValueOnce(currentMovie).mockResolvedValue({ ...currentMovie, expires_at: second.all });
+      await start();
+      visible(false);
+      vi.setSystemTime(Date.parse(first.all) + 3600000);
+      hidden = false;
+      window.dispatchEvent(new Event(event));
+      expect(store.isWatching).toBeFalsy();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(watching).toHaveBeenCalledTimes(2);
+      expect(store.watching?.expires_at).toBe(second.all);
+      window.dispatchEvent(new Event('focus'));
+      window.dispatchEvent(new Event('pageshow'));
+      await vi.advanceTimersByTimeAsync(1);
+      expect(watching).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(watching).toHaveBeenCalledTimes(3);
+      store.destroyWatchingStore();
+      window.dispatchEvent(new Event(event));
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(watching).toHaveBeenCalledTimes(3);
+    });
+
+    it.each([
+      { event: 'visibilitychange', wake: 'direct', events: [false] },
+      { event: 'focus', wake: 'direct', events: [false] },
+      { event: 'pageshow', wake: 'direct', events: [false] },
+      { event: 'focus', wake: 'visible before network', events: [false, true] },
+      { event: 'pageshow', wake: 'visible before network', events: [false, true] },
+      { event: 'focus', wake: 'no visibility events', events: [] },
+      { event: 'pageshow', wake: 'no visibility events', events: [] },
+    ])('detects a missed reconnect on $event with $wake', async ({ event, events }) => {
+      expect.assertions(5);
+      const network = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+      watching.mockResolvedValueOnce(currentMovie).mockResolvedValue({ ...currentMovie, expires_at: second.all });
+      await start();
+      network.mockReturnValue(false);
+      window.dispatchEvent(new Event('offline'));
+      events.forEach(visible);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(useWatchingStore().isWatching).toBeFalsy();
+      expect([activity.mock.calls.length, watching.mock.calls.length]).toStrictEqual([1, 1]);
+      network.mockReturnValue(true);
+      hidden = false;
+      const target = event === 'visibilitychange' ? document : window;
+      target.dispatchEvent(new Event(event));
+      await vi.advanceTimersByTimeAsync(1);
+      expect([activity.mock.calls.length, watching.mock.calls.length]).toStrictEqual([2, 2]);
+      expect(useWatchingStore().isWatching).toBeTruthy();
+      window.dispatchEvent(new Event('online'));
+      await vi.advanceTimersByTimeAsync(1);
+      expect([activity.mock.calls.length, watching.mock.calls.length]).toStrictEqual([2, 2]);
+    });
+
+    it('keeps a replacement past the previous deadline and respects a shortened expiry', async () => {
+      expect.assertions(4);
+      const store = useWatchingStore();
+      store.watching = currentMovie;
+      store.watching = { ...currentMovie, expires_at: second.all };
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(store.watching?.expires_at).toBe(second.all);
+      store.watching.expires_at = '2026-12-27T12:00:03Z';
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(store.watching).toBeUndefined();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('does not reinstate a viewing when a slow poll returns after expiry', async () => {
+      expect.assertions(5);
+      const store = useWatchingStore();
+      const held = Promise.withResolvers<typeof currentMovie>();
+      watching.mockResolvedValueOnce(currentMovie).mockReturnValueOnce(held.promise);
+      await start();
+      visible(true);
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(store.isWatching).toBeFalsy();
+      held.resolve({ ...currentMovie });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(store.watching).toBeUndefined();
+      expect(store.isWatching).toBeFalsy();
+      expect(watching).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(2);
+    });
+
+    it('does not wrap long deadlines or leave listeners after disposal', async () => {
+      expect.assertions(5);
+      const store = useWatchingStore();
+      const duration = 30 * 24 * 3600000;
+      store.watching = { ...currentMovie, expires_at: new Date(Date.parse(first.all) + duration).toISOString() };
+      await vi.advanceTimersByTimeAsync(duration - 1);
+      expect(store.isWatching).toBeTruthy();
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(store.watching).toBeUndefined();
+      store.watching = { ...currentMovie, expires_at: new Date(Date.now() + 5000).toISOString() };
+      store.$dispose();
+      expect(vi.getTimerCount()).toBe(0);
+      window.dispatchEvent(new Event('focus'));
+      visible(true);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('clears the deadline on user change before the new profile responds', async () => {
+      expect.assertions(4);
+      const store = useWatchingStore();
+      watching.mockResolvedValueOnce(currentMovie);
+      await store.initWatchingStore();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(store.isWatching).toBeTruthy();
+      user.value = 'second';
+      expect(store.isWatching).toBeFalsy();
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(store.watching).toBeUndefined();
+    });
+  });
+
   it('#235 clears the prior check-in on logout and rejects its late reply', async () => {
     expect.assertions(4);
     const held = Promise.withResolvers<{ type: string }>();
-    watching.mockResolvedValueOnce({ type: 'movie' }).mockReturnValueOnce(held.promise);
+    watching.mockResolvedValueOnce(currentMovie).mockReturnValueOnce(held.promise);
     await start();
     const store = useWatchingStore();
     expect(store.watching?.type).toBe('movie');

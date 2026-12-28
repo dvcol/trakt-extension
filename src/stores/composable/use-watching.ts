@@ -59,10 +59,12 @@ export const useWatchingProgress = (watching: Ref<Watching | undefined>) => {
       };
 
       document.addEventListener('visibilitychange', sync);
+      window.addEventListener('focus', sync);
       window.addEventListener('pageshow', sync);
       onCleanup(() => {
         clearInterval(interval);
         document.removeEventListener('visibilitychange', sync);
+        window.removeEventListener('focus', sync);
         window.removeEventListener('pageshow', sync);
       });
       sync();
