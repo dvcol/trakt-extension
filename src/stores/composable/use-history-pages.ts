@@ -4,9 +4,10 @@ import type { TraktHistoryGetQuery } from '@dvcol/trakt-http-client/models';
 
 import type { StorePagination } from '~/models/pagination.model';
 
-import { type HistoryPlay, HistoryInvalidated, validHistoryPage } from '~/models/history-page.model';
+import { type HistoryPlay, validHistoryPage } from '~/models/history-page.model';
 import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
+import { SnapshotInvalidated } from '~/services/trakt/profile-snapshots';
 import { TraktService } from '~/services/trakt.service';
 import { useActivityStore } from '~/stores/data/activity.store';
 import { readWithDeadline } from '~/utils/read-deadline';
@@ -96,7 +97,7 @@ export function useHistoryPages(user: Ref<string>, placeholders: Ref<HistoryPlay
         activity.evicted.history = false;
         return append;
       } catch (error) {
-        if (controller.signal.aborted || error instanceof HistoryInvalidated) return;
+        if (controller.signal.aborted || error instanceof SnapshotInvalidated) return;
         retryPage = page || 1;
         failed.value = true;
         Logger.error('Failed to fetch history');

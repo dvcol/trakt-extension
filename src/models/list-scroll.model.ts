@@ -1,18 +1,11 @@
 import type { BaseCacheOption } from '@dvcol/base-http-client';
-import type {
-  BaseTraktProgress,
-  BaseTraktProgressEpisode,
-  BaseTraktProgressSeason,
-  TraktApiIds,
-  TraktList,
-  TraktPerson,
-  TraktSeason,
-} from '@dvcol/trakt-http-client/models';
+import type { TraktApiIds, TraktList, TraktPerson, TraktSeason } from '@dvcol/trakt-http-client/models';
 import type { NVirtualList, VirtualListInst } from 'naive-ui';
 import type { Ref } from 'vue';
 import type { CustomLink } from '~/models/link.model';
 import type { MovieSummary, ShowSummary, EpisodeSummary } from '~/models/media-summary.model';
 import type { PosterItem } from '~/models/poster.model';
+import type { ProgressSeason, ProgressEpisode } from '~/models/progress-snapshot.model';
 import type { ProgressItem } from '~/models/progress.model';
 import type { TagLink } from '~/models/tag.model';
 
@@ -46,11 +39,11 @@ export type ListScrollItemTag = {
   i18n?: boolean | string[];
 } & (TagLink & Partial<CustomLink>);
 
-export type EpisodeProgress = BaseTraktProgressEpisode & {
+export type EpisodeProgress = ProgressEpisode & {
   date?: Date;
 };
 
-export type SeasonProgress = BaseTraktProgressSeason & {
+export type SeasonProgress = Omit<ProgressSeason, 'episodes'> & {
   episodes: EpisodeProgress[];
   date?: Date;
   percentage: number;
@@ -68,7 +61,9 @@ export const ShowProgressType = {
 
 export type ShowProgressTypes = (typeof ShowProgressType)[keyof typeof ShowProgressType];
 
-export type ShowProgress = BaseTraktProgress & {
+export type ShowProgress = {
+  aired: number;
+  completed: number;
   id: string | number;
   type: ShowProgressTypes;
   date?: Date;

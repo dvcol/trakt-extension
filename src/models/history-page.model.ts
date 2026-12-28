@@ -45,6 +45,4 @@ function parseHistoryPage(value: unknown, query: TraktHistoryGetQuery) {
   if (parsed.success && validHistoryPage(parsed.data, query)) return parsed.data;
 }
 
-class HistoryInvalidated extends Error {}
-
-export { parseHistoryPage, validHistoryPage, HistoryInvalidated, type HistoryPage, type HistoryPlay };
+export { parseHistoryPage, validHistoryPage, type HistoryPage, type HistoryPlay };

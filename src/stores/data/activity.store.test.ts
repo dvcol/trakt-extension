@@ -12,7 +12,7 @@ const { activity, read, write, evict, fetchSettings } = vi.hoisted(() => ({
   fetchSettings: vi.fn(),
   evict: {
     progress: { all: vi.fn(), show: vi.fn(), movie: vi.fn() },
-    collection: { show: vi.fn(), movie: vi.fn() },
+    collection: { all: vi.fn(), show: vi.fn(), movie: vi.fn() },
     history: vi.fn(),
     calendar: vi.fn(),
     watchlist: vi.fn(),
@@ -135,11 +135,13 @@ describe('#261 activity snapshots across client versions', () => {
       favorites: { updated_at: after },
       lists: { updated_at: after },
     });
-    const counts = [evict.progress.all, evict.collection.show, evict.watchlist, evict.favorites, evict.lists, evict.settings, evict.ratings].map(
+    const counts = [evict.progress.all, evict.collection.all, evict.watchlist, evict.favorites, evict.lists, evict.settings, evict.ratings].map(
       action => action.mock.calls.length,
     );
     expect(counts).toStrictEqual([1, 1, 1, 1, 1, 1, 1]);
-    expect([evict.collection.movie, evict.progress.movie, evict.progress.show].map(action => action.mock.calls.length)).toStrictEqual([0, 0, 0]);
+    expect(
+      [evict.collection.show, evict.collection.movie, evict.progress.movie, evict.progress.show].map(action => action.mock.calls.length),
+    ).toStrictEqual([0, 0, 0, 0]);
     expect(evict.history).toHaveBeenCalledTimes(1);
     expect(evict.calendar).toHaveBeenCalledTimes(1);
     expect(evict.stats).toHaveBeenCalledTimes(1);

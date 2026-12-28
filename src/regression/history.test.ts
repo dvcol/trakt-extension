@@ -205,7 +205,7 @@ describe('history and progress', () => {
         held.resolve(snapshot);
         await first;
       }
-      expect(lookup()?.movie.ids.trakt).toBe(expectedOutcome({ baseline: 42, target: undefined }));
+      expect(lookup()?.movie.ids.trakt).toBeUndefined();
     });
 
     it('#233 removes a movie absent from a successful full replacement', async () => {
@@ -215,7 +215,7 @@ describe('history and progress', () => {
       await load();
       expect(lookup()?.movie.ids.trakt).toBe(42);
       await load();
-      expect(lookup()?.movie.ids.trakt).toBe(expectedOutcome({ baseline: 42, target: undefined }));
+      expect(lookup()?.movie.ids.trakt).toBeUndefined();
     });
 
     it('#233 retains confirmed state if a forced refresh fails', async () => {
@@ -224,7 +224,7 @@ describe('history and progress', () => {
       service.mockResolvedValueOnce(snapshot).mockRejectedValueOnce(new Error('offline'));
       await load();
       await expect(load(true)).rejects.toThrow('offline');
-      expect(lookup()?.movie.ids.trakt).toBe(expectedOutcome({ baseline: undefined, target: 42 }));
+      expect(lookup()?.movie.ids.trakt).toBe(42);
     });
   });
   it.each(['watched', 'collection'] as const)('#232 ignores late show %s from a previous profile', async kind => {
@@ -247,7 +247,7 @@ describe('history and progress', () => {
       held.resolve(episodeProgress(kind, 1));
       await first;
     }
-    expect(lookup(42)?.seasons).toHaveLength(expectedOutcome({ baseline: 1, target: 0 }));
+    expect(lookup(42)?.seasons).toHaveLength(0);
   });
 
   /** Build a real list item from a show and episode before displaying its progress. */
