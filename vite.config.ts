@@ -146,7 +146,8 @@ const getPlugins = (_isDev: boolean, _isWeb: boolean): PluginOption[] => {
           ],
         },
         workbox: {
-          sourcemap: true,
+          // Worker maps include absolute paths and random build directories. Match the app's opt-in maps.
+          sourcemap,
           // Public files are already copied into dist. Include each URL only once.
           globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,json,mp4}'],
           // Our assets keep stable filenames. Override the plugin's default exemption for assets/.
@@ -211,6 +212,8 @@ export default defineConfig(() => ({
         assetFileNames: asset => {
           const format = '[name][extname]';
           if (asset.names.some(name => name.endsWith('.css'))) return `styles/${format}`;
+          // Both icon sets reuse basenames. A numeric suffix depends on which asset finishes first.
+          if (asset.names.some(name => name.endsWith('.png'))) return 'assets/[name]-[hash][extname]';
           return `assets/[name][extname]`;
         },
       },

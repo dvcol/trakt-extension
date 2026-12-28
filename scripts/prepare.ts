@@ -1,3 +1,4 @@
+import { glob } from 'node:fs/promises';
 import { styleText } from 'node:util';
 
 import { mergeJson } from '@dvcol/web-extension-utils/node/file';
@@ -34,7 +35,10 @@ async function prepareMessages(): Promise<void> {
   const destination = resolveParent('dist/_locales/en/messages.json');
   const output = `${destination}.${process.pid}.tmp`;
   try {
-    const { merged } = await mergeJson({ cwd: resolveParent(), pattern: 'src/i18n/en/**/*.json', output });
+    // Filesystem traversal order must not change catalog bytes between release attempts.
+    const cwd = resolveParent();
+    const files = await Array.fromAsync(glob('src/i18n/en/**/*.json', { cwd }));
+    const { merged } = await mergeJson({ cwd, filesToMerge: files.toSorted(), output });
     validateMessages(merged);
     await fs.rename(output, destination);
   } finally {

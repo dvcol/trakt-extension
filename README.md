@@ -68,6 +68,16 @@ The [build workflow](.github/workflows/build.yml) uses [shared setup](https://gi
 
 `pnpm exec turbo run test:package` builds the web app and checks the PWA before testing the packed library. `pnpm run test:package` checks an existing web build. `pnpm exec turbo run ci:extension` builds and verifies the Chrome ZIP. Run these tasks separately because both builds clear `dist`. Pull requests use the test configuration without deployment secrets.
 
+### Release and retry
+
+Run [Release](.github/workflows/release.yml) from `main`. Leave the tag empty for a new version. The [shared checks](https://github.com/dvcol/ci-tools/blob/v2.0.0/.github/workflows/package.yml) run first. The [shared version calculator](https://github.com/dvcol/ci-tools/blob/v2.0.0/version.ts) skips delivery when there are no releasable commits. The workflow rechecks the versioned packages before using the existing `CI_TOKEN` to push the release commit and its annotated tag together.
+
+The GitHub ZIP and npm archive come from that commit. Chrome receives an upload only. The store step needs `CHROME_WEB_STORE_PUBLISHER_ID` and the existing `CHROME_WEB_STORE_CLIENT_ID`, `CHROME_WEB_STORE_CLIENT_SECRET` and `CHROME_WEB_STORE_REFRESH_TOKEN` secrets. npm uses `NPM_TOKEN`. Use the separate skip options to omit either destination.
+
+After an interruption, supply the existing `vX.Y.Z` tag and skip any completed store upload. The workflow verifies the tag against main history and checks the published files before retrying. It refuses to overwrite different bytes. Tags created before this workflow require their original release artifacts. Pages uses the saved web build only while its commit is still current on `main`.
+
+Run `pnpm run test:build` with Git, Bash, jq, OpenSSL and sha256sum available to exercise release selection and interrupted transfers offline.
+
 ## Author
 
 - Github: [@dvcol](https://github.com/dvcol)

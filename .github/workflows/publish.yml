@@ -1,131 +1,168 @@
-name: ☁️ Publish - npm Publish and Github Release
+name: 📦 Package and distribute a verified release
 
 on:
   workflow_call:
     inputs:
-      commit-hash:
-        description: Commit to checkout
-        required: false
+      commit:
         type: string
-      tag-name:
-        description: Tag name
-        required: false
+        required: true
+      tag:
         type: string
+        required: true
       skip-npm:
-        description: Skip npm publish
-        required: false
         type: boolean
+      skip-store:
+        type: boolean
+    outputs:
+      pages:
+        description: Immutable Pages artifact for this release
+        value: ${{ jobs.package.outputs.pages }}
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag }}
+  COMMIT: ${{ inputs.commit }}
+  HUSKY: '0'
+  TSRS_FAST: '0'
 
 jobs:
-  publish-npm:
-    name: ☁️ Publish npm
+  package:
+    name: 📦 Package release
     runs-on: ubuntu-latest
-
+    environment:
+      name: trakt-extension
+      deployment: false
+    env:
+      RELEASE_REF: refs/tags/${{ inputs.tag }}
+    outputs:
+      files: ${{ steps.files.outputs.artifact-id }}
+      pages: ${{ steps.pages.outputs.name }}
     steps:
-      - name: ⛙ Checkout branch ${{ github.ref }}
-        uses: actions/checkout@v4
+      - name: ⛙ Checkout release
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ inputs.commit }}
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: 🚧 Build
-        uses: ./.github/actions/build
+      - name: 🔎 Check the exact tag and commit
+        run: bash .github/scripts/release-source.sh "$TAG" "$COMMIT"
+
+      - name: 🧱 Install
+        uses: dvcol/ci-tools/actions/setup@a4b009a05ee794c64931cf7fbd276b9f9f560e62 # v2.0.0
+
+      - name: 🚧 Build web and library
+        env: &production
+          VITE_TRAKT_PRODUCTION_ID: ${{ secrets.VITE_TRAKT_PRODUCTION_ID }}
+          VITE_TRAKT_PRODUCTION_SECRET: ${{ secrets.VITE_TRAKT_PRODUCTION_SECRET }}
+          VITE_TRAKT_STAGING_ID: ${{ secrets.VITE_TRAKT_STAGING_ID }}
+          VITE_TRAKT_STAGING_SECRET: ${{ secrets.VITE_TRAKT_STAGING_SECRET }}
+          VITE_TMDB_API_KEY: ${{ secrets.VITE_TMDB_API_KEY }}
+          VITE_TMDB_READ_TOKEN: ${{ secrets.VITE_TMDB_READ_TOKEN }}
+          VITE_TVDB_API_KEY: ${{ secrets.VITE_TVDB_API_KEY }}
+          VITE_SIMKL_CLIENT_ID: ${{ secrets.VITE_SIMKL_CLIENT_ID }}
+          VITE_SIMKL_CLIENT_SECRET: ${{ secrets.VITE_SIMKL_CLIENT_SECRET }}
+        run: |
+          : "${VITE_TRAKT_PRODUCTION_ID:?Missing production Trakt ID}"
+          : "${VITE_TRAKT_PRODUCTION_SECRET:?Missing production Trakt secret}"
+          pnpm run build:web
+
+      - name: 🧪 Check the web app, package and release notes
+        id: pages
+        run: |
+          pnpm run test:pwa
+          pnpm run test:package
+          jq -e --arg tag "$TAG" '"v" + .version == $tag' dist/manifest.json
+          mkdir "$RUNNER_TEMP/release"
+          pnpm pack --out "$RUNNER_TEMP/release/library.tgz"
+          pnpm --silent run release:changelog > "$RUNNER_TEMP/release/notes.md"
+          head -n 1 "$RUNNER_TEMP/release/notes.md" | grep -F "[${TAG#v}]"
+          printf 'name=pages-%s-%s\n' "$COMMIT" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+      # The extension build clears dist. Save this exact web tree before starting it.
+      - name: 📦 Save Pages artifact
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
-          script: 'build:web'
-
-          trakt_production_id: ${{ secrets.VITE_TRAKT_PRODUCTION_ID }}
-          trakt_production_secret: ${{ secrets.VITE_TRAKT_PRODUCTION_SECRET }}
-
-          trakt_staging_id: ${{ secrets.VITE_TRAKT_STAGING_ID }}
-          trakt_staging_secret: ${{ secrets.VITE_TRAKT_STAGING_SECRET }}
-
-          tmdb_api_key: ${{ secrets.VITE_TMDB_API_KEY }}
-          tmdb_read_token: ${{ secrets.VITE_TMDB_READ_TOKEN }}
-
-          tvdb_api_key: ${{ secrets.VITE_TVDB_API_KEY }}
-
-          simkl_client_id: ${{ secrets.VITE_SIMKL_CLIENT_ID }}
-          simkl_client_secret: ${{ secrets.VITE_SIMKL_CLIENT_SECRET }}
-
-      - name: 💾 Restore build artefacts
-        uses: actions/cache/save@v4
-        id: cache
-        with:
+          name: ${{ steps.pages.outputs.name }}
           path: dist
-          key: ${{ github.ref }}-${{ github.run_id }}-build
 
-      - name: ☁️ Publish to npm
-        if: ${{ inputs.skip-npm != true }}
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: 🚧 Build extension
+        env: *production
+        run: pnpm run build
+
+      - name: 🧪 Check the packaged extension
         run: |
-          # =================  ☁️ Publish to npm =================
-          pnpm publish
-
-  publish-store:
-    name: 🚀 Publish extension
-    runs-on: ubuntu-latest
-    if: ${{ github.event.workflow_run.conclusion != 'failure' }}
-
-    steps:
-      - name: ⛙ Checkout branch ${{ github.ref }}
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.commit-hash || 'main' }}
-          fetch-depth: 0
-
-      - name: 🚧 Build
-        uses: ./.github/actions/build
-        with:
-          script: build
-
-          trakt_production_id: ${{ secrets.VITE_TRAKT_PRODUCTION_ID }}
-          trakt_production_secret: ${{ secrets.VITE_TRAKT_PRODUCTION_SECRET }}
-
-          trakt_staging_id: ${{ secrets.VITE_TRAKT_STAGING_ID }}
-          trakt_staging_secret: ${{ secrets.VITE_TRAKT_STAGING_SECRET }}
-
-          tmdb_api_key: ${{ secrets.VITE_TMDB_API_KEY }}
-          tmdb_read_token: ${{ secrets.VITE_TMDB_READ_TOKEN }}
-
-          tvdb_api_key: ${{ secrets.VITE_TVDB_API_KEY }}
-
-          simkl_client_id: ${{ secrets.VITE_SIMKL_CLIENT_ID }}
-          simkl_client_secret: ${{ secrets.VITE_SIMKL_CLIENT_SECRET }}
-
-      - name: 🗃️ Package and check the extension
-        run: |
+          # Keep ZIP timestamps stable across same-tag retries.
+          export TZ=UTC
+          stamp=$(git show -s --format=%cd --date=format-local:%Y%m%d%H%M.%S HEAD)
+          find dist -type f -exec touch -t "$stamp" {} +
           pnpm run pack:extension
           pnpm run test:extension
+          cp dist/trakt-extension.zip "$RUNNER_TEMP/release/"
+          printf '%s %s\n' "$TAG" "$COMMIT" > "$RUNNER_TEMP/release/source"
 
-      - name: 📝 Generate Release changelog
-        run: pnpm --silent run release:changelog > RELEASE.md
-
-      - name: 🏷️ Fetch latest tag
-        if: ${{ inputs.tag-name == '' }}
-        id: latest-tag
-        run: |
-          # =================  🏷️ Fetch tags  =================
-
-          tag_name=$(git describe --abbrev=0 --match 'v*')
-          printf 'Tag found: %s\n' "$tag_name"
-          echo "TAG_NAME=$tag_name" >> "$GITHUB_OUTPUT"
-
-      - name: 📦 Push Release to github
-        uses: softprops/action-gh-release@v2
+      - name: 📦 Save the checked release files
+        id: files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          tag_name: ${{ inputs.tag-name || steps.latest-tag.outputs.TAG_NAME }}
-          body_path: RELEASE.md
-          files: dist/trakt-extension.zip
+          name: release-${{ inputs.commit }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release
+          if-no-files-found: error
+          retention-days: 7
 
-      - name: 🚀 Publish to Chrome webstore
-        env:
-          CHROME_WEB_STORE_EXTENSION_ID: pdodapikbijcfickiofjkjgkkmlcnbba
-          CHROME_WEB_STORE_CLIENT_ID: ${{ secrets.CHROME_WEB_STORE_CLIENT_ID }}
-          CHROME_WEB_STORE_CLIENT_SECRET: ${{ secrets.CHROME_WEB_STORE_CLIENT_SECRET }}
-          CHROME_WEB_STORE_REFRESH_TOKEN: ${{ secrets.CHROME_WEB_STORE_REFRESH_TOKEN }}
+  deliver:
+    name: 🚀 Deliver release
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: ⛙ Checkout the same release
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 📦 Download only this build's release files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.package.outputs.files }}
+          merge-multiple: true
+          digest-mismatch: error
+          path: ${{ runner.temp }}/release
+
+      - name: 🔎 Verify the source and packed versions before any upload
         run: |
-          # =================  🚀 Publish to Chrome store  =================
+          bash .github/scripts/release-source.sh "$TAG" "$COMMIT"
+          cd "$RUNNER_TEMP/release"
+          test "$(cat source)" = "$TAG $COMMIT"
+          tar -xOzf library.tgz package/package.json | jq -e --arg tag "$TAG" '.name == "@dvcol/trakt-extension" and ("v" + .version == $tag)'
+          unzip -p trakt-extension.zip manifest.json | jq -e --arg tag "$TAG" '"v" + .version == $tag'
 
-          # Uploading zip to web store
-          npx -s chrome-webstore-upload-cli upload --source dist/trakt-extension.zip --extension-id "$CHROME_WEB_STORE_EXTENSION_ID" --client-id "$CHROME_WEB_STORE_CLIENT_ID" --client-secret "$CHROME_WEB_STORE_CLIENT_SECRET" --refresh-token "$CHROME_WEB_STORE_REFRESH_TOKEN"
+      - name: 🧱 Install locked Chrome uploader
+        if: ${{ !inputs.skip-store }}
+        uses: dvcol/ci-tools/actions/setup@a4b009a05ee794c64931cf7fbd276b9f9f560e62 # v2.0.0
+
+      - name: 📦 Attach ZIP to the verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/attach-extension.sh "$TAG" "$RUNNER_TEMP/release"
+
+      - name: ☁️ Publish the checked npm archive
+        if: ${{ !inputs.skip-npm }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: bash .github/scripts/publish-library.sh "$TAG" "$RUNNER_TEMP/release/library.tgz"
+
+      - name: 🚀 Upload to Chrome Web Store without publishing
+        if: ${{ !inputs.skip-store }}
+        env:
+          EXTENSION_ID: pdodapikbijcfickiofjkjgkkmlcnbba
+          PUBLISHER_ID: ${{ secrets.CHROME_WEB_STORE_PUBLISHER_ID }}
+          CLIENT_ID: ${{ secrets.CHROME_WEB_STORE_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.CHROME_WEB_STORE_CLIENT_SECRET }}
+          REFRESH_TOKEN: ${{ secrets.CHROME_WEB_STORE_REFRESH_TOKEN }}
+        run: pnpm exec chrome-webstore-upload upload --source "$RUNNER_TEMP/release/trakt-extension.zip"
