@@ -1,9 +1,11 @@
+import { CacheRetention } from '@dvcol/common-utils/common/cache';
 import { TraktApiResponseError } from '@dvcol/trakt-http-client/models';
 import { HttpError } from '@dvcol/trakt-v2';
 import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { authKey, SignInRequired } from './grant-store';
+import { ProfileClients } from './profile-clients';
 
 import { TraktService } from '~/services/trakt.service';
 import { useWatchingStore } from '~/stores/data/watching.store';
@@ -48,6 +50,7 @@ describe('opt-in Trakt reads', () => {
     vi.setSystemTime(new Date(before));
     vi.stubEnv('VITE_TRAKT_V2_ACTIVITY', 'true');
     vi.stubEnv('VITE_TRAKT_V2_WATCHING', 'false');
+    vi.stubEnv('VITE_TRAKT_V2_CALENDAR', 'false');
     vi.stubGlobal('fetch', transport);
     transport.mockRejectedValue(new Error('Unexpected request'));
     await storage.sync.set('settings.last-user', account);
@@ -382,6 +385,379 @@ describe('opt-in Trakt reads', () => {
     expect(transport).toHaveBeenCalledTimes(1);
     expect(JSON.parse(String(transport.mock.calls[0][1]?.body))).toStrictEqual({
       movies: [{ ids: { trakt: 11, slug: 'demo', imdb: 'tt1000011', tmdb: 111 } }],
+    });
+  });
+
+  describe('calendar', () => {
+    const query = { start_date: '2026-12-27', days: 7 };
+    const movie = { movie: { title: 'Moonrise', year: null, ids: { trakt: 42, tmdb: null } }, released: query.start_date };
+    const show = {
+      show: { title: 'Midnight Tales', ids: { trakt: 9 } },
+      episode: { title: null, number: 1, season: 0, ids: { trakt: 42 } },
+      first_aired: '2026-12-27T00:30:00Z',
+    };
+    beforeEach(() => {
+      vi.stubEnv('TZ', 'UTC');
+      vi.stubEnv('VITE_TRAKT_V2_ACTIVITY', 'false');
+      vi.stubEnv('VITE_TRAKT_V2_CALENDAR', 'true');
+    });
+
+    it.each([
+      { type: 'movies', variant: undefined, path: 'movies' },
+      { type: 'shows', variant: undefined, path: 'shows' },
+      { type: 'shows', variant: 'new', path: 'shows/new' },
+      { type: 'shows', variant: 'premieres', path: 'shows/premieres' },
+      { type: 'shows', variant: 'finales', path: 'shows/finales' },
+    ] as const)('sends one authenticated extended request to $path', async ({ type, variant, path }) => {
+      expect.assertions(5);
+      const data = type === 'movies' ? [movie] : [show];
+      transport.mockResolvedValueOnce(Response.json(data));
+      await expect(TraktService.calendar({ ...query, extended: 'full' }, type, variant)).resolves.toStrictEqual(data);
+      expect(transport).toHaveBeenCalledTimes(1);
+      const [input, init] = transport.mock.calls[0];
+      expect(String(input)).toBe(`https://api.trakt.tv/calendars/my/${path}/2026-12-27/7?extended=full`);
+      expect(init?.redirect).toBe('error');
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer first');
+    });
+
+    it.each(['disabled', 'legacy', 'staging'] as const)('keeps %s reads on v1', async mode => {
+      expect.assertions(2);
+      const configure = {
+        disabled: async () => vi.stubEnv('VITE_TRAKT_V2_CALENDAR', 'false'),
+        staging: async () => vi.spyOn(TraktService, 'isStaging', 'get').mockReturnValue(true),
+        legacy: async () =>
+          useAuthSettingsStore().setAuth({ trakt: { access_token: 'legacy', refresh_token: 'old', expires: Date.now() + 3600000 } }),
+      };
+      await configure[mode]();
+      transport.mockResolvedValueOnce(Response.json({}, { status: 503 }));
+      await expect(TraktService.calendar(query)).rejects.toBeInstanceOf(TraktApiResponseError);
+      expect(transport).toHaveBeenCalledTimes(1);
+    });
+
+    it('widens only the airing window and keeps captured arguments through dynamic loading', async () => {
+      expect.assertions(2);
+      vi.stubEnv('TZ', 'Europe/Paris');
+      transport.mockImplementation(async () => Response.json([]));
+      const range = { ...query };
+      const pending = Promise.all([TraktService.calendar(range), TraktService.calendar(range, 'movies')]);
+      range.days = 1;
+      await pending;
+      expect(transport.mock.calls.map(([url]) => new URL(String(url)).pathname).sort()).toStrictEqual([
+        '/calendars/my/movies/2026-12-27/7',
+        '/calendars/my/shows/2026-12-26/8',
+      ]);
+      expect(range.start_date).toBe(query.start_date);
+    });
+
+    it('coalesces reads, caches an empty page and isolates variants, date bounds and detail levels', async () => {
+      expect.assertions(4);
+      transport.mockImplementation(async () => Response.json([]));
+      await Promise.all([TraktService.calendar(query), TraktService.calendar({ ...query })]);
+      await expect(TraktService.calendar(query)).resolves.toStrictEqual([]);
+      expect(transport).toHaveBeenCalledTimes(1);
+      await TraktService.calendar({ ...query, extended: 'full' });
+      await TraktService.calendar(query, 'shows', 'new');
+      await TraktService.calendar({ ...query, days: 2 });
+      await TraktService.calendar({ ...query, start_date: '2026-12-29' });
+      await TraktService.calendar(query, 'movies');
+      expect(transport).toHaveBeenCalledTimes(6);
+      await TraktService.evict.calendar();
+      await TraktService.calendar(query);
+      expect(transport).toHaveBeenCalledTimes(7);
+    });
+
+    it('separates cached responses after switching away and back', async () => {
+      expect.assertions(5);
+      const auth = useAuthSettingsStore();
+      await auth.setAuth({ trakt: grant('other') }, 'other');
+      transport
+        .mockResolvedValueOnce(Response.json([show]))
+        .mockResolvedValueOnce(Response.json([]))
+        .mockResolvedValueOnce(Response.json([]));
+      await expect(TraktService.calendar(query)).resolves.toStrictEqual([show]);
+      await auth.setCurrentUser('other');
+      await expect(TraktService.calendar(query)).resolves.toStrictEqual([]);
+      await auth.setCurrentUser(account);
+      await expect(TraktService.calendar(query)).resolves.toStrictEqual([show]);
+      await TraktService.evict.trakt();
+      await expect(TraktService.calendar(query)).resolves.toStrictEqual([]);
+      expect(transport).toHaveBeenCalledTimes(3);
+    });
+
+    it('bounds cache freshness and respects a shorter profile retention', async () => {
+      expect.assertions(3);
+      transport.mockResolvedValueOnce(Response.json([show])).mockResolvedValueOnce(Response.json([]));
+      const normal = { trakt: CacheRetention.Week, simkl: CacheRetention.Week, tmdb: CacheRetention.Year };
+      TraktService.changeRetention({ ...normal, trakt: 8000 });
+      try {
+        await TraktService.calendar(query);
+        vi.setSystemTime(Date.now() + 7999);
+        await expect(TraktService.calendar(query)).resolves.toStrictEqual([show]);
+        vi.setSystemTime(Date.now() + 1);
+        await expect(TraktService.calendar(query)).resolves.toStrictEqual([]);
+        expect(transport).toHaveBeenCalledTimes(2);
+      } finally {
+        TraktService.changeRetention(normal);
+      }
+    });
+
+    it('continues live on an unavailable local cache', async () => {
+      expect.assertions(3);
+      vi.spyOn(storage.local, 'get').mockRejectedValue(new Error('offline cache'));
+      transport.mockResolvedValueOnce(Response.json([show])).mockResolvedValueOnce(Response.json([]));
+      await expect(TraktService.calendar(query)).resolves.toStrictEqual([show]);
+      await expect(TraktService.calendar(query)).resolves.toStrictEqual([]);
+      expect(transport).toHaveBeenCalledTimes(2);
+    });
+
+    it('discards a delayed response after eviction from another view', async () => {
+      expect.assertions(3);
+      const other = new ProfileClients(account);
+      const held = Promise.withResolvers<Response>();
+      const started = Promise.withResolvers<void>();
+      try {
+        await other.trakt.importAuthentication(grant(account));
+        transport
+          .mockImplementationOnce(() => {
+            started.resolve();
+            return held.promise;
+          })
+          .mockResolvedValueOnce(Response.json([show]));
+        const request = Promise.allSettled([TraktService.calendar(query)]);
+        await started.promise;
+        await other.calendar.clear();
+        const following = TraktService.calendar(query);
+        await vi.advanceTimersByTimeAsync(1);
+        held.resolve(Response.json([]));
+        await expect(request).resolves.toMatchObject([{ status: 'rejected', reason: { name: 'AbortError' } }]);
+        await expect(following).resolves.toStrictEqual([show]);
+        expect(transport).toHaveBeenCalledTimes(2);
+      } finally {
+        other.close();
+      }
+    });
+
+    it('uses the live result after the local cache stops responding', async () => {
+      expect.assertions(3);
+      const held = Promise.withResolvers<undefined>();
+      const started = Promise.withResolvers<void>();
+      vi.spyOn(storage.local, 'get').mockImplementationOnce(() => {
+        started.resolve();
+        return held.promise;
+      });
+      transport.mockResolvedValueOnce(Response.json([show]));
+      const request = TraktService.calendar(query);
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(1501);
+      try {
+        await expect(request).resolves.toStrictEqual([show]);
+        expect(transport).toHaveBeenCalledTimes(1);
+        const clear = Promise.allSettled([TraktService.evict.calendar()]);
+        await vi.advanceTimersByTimeAsync(1501);
+        await expect(clear).resolves.toMatchObject([{ status: 'rejected' }]);
+      } finally {
+        held.resolve(undefined);
+      }
+    });
+
+    it.each(['local', 'sync'] as const)('keeps the live result when %s storage fails while saving', async area => {
+      expect.assertions(3);
+      transport
+        .mockImplementationOnce(async () => {
+          vi.spyOn(storage[area], 'get').mockRejectedValueOnce(new Error('offline'));
+          return Response.json([show]);
+        })
+        .mockResolvedValueOnce(Response.json([]));
+      await expect(TraktService.calendar(query)).resolves.toStrictEqual([show]);
+      await expect(TraktService.calendar(query)).resolves.toStrictEqual([]);
+      expect(transport).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['timeout', 'ownership', 'remove'] as const)('bypasses stale pages after a failed clear due to %s', async mode => {
+      expect.assertions(5);
+      const other = new ProfileClients(account);
+      const held = Promise.withResolvers<never>();
+      try {
+        await other.trakt.importAuthentication(grant(account));
+        transport
+          .mockResolvedValueOnce(Response.json([show]))
+          .mockResolvedValueOnce(Response.json([]))
+          .mockResolvedValueOnce(Response.json([show]));
+        const read = () => other.calendar.read('shows', query, undefined, async () => (await transport('https://example.test/')).json());
+        await expect(read()).resolves.toStrictEqual([show]);
+        const failures = {
+          timeout: () => vi.spyOn(storage.local, 'removeAll').mockImplementationOnce(() => held.promise),
+          remove: () => vi.spyOn(storage.local, 'removeAll').mockRejectedValueOnce(new Error('unavailable storage')),
+          ownership: () => vi.spyOn(storage.sync, 'get').mockRejectedValueOnce(new Error('offline')),
+        };
+        failures[mode]();
+        const clear = Promise.allSettled([other.calendar.clear()]);
+        await vi.advanceTimersByTimeAsync(1501);
+        await expect(clear).resolves.toMatchObject([{ status: 'rejected' }]);
+        await expect(read()).resolves.toStrictEqual([]);
+        if (mode === 'timeout') held.reject(new Error('late failure'));
+        await other.calendar.clear();
+        await read();
+        await expect(read()).resolves.toStrictEqual([show]);
+        expect(transport).toHaveBeenCalledTimes(3);
+      } finally {
+        other.close();
+      }
+    });
+
+    it('keeps new requests when cleanup removes an older page', async () => {
+      expect.assertions(1);
+      const normal = { trakt: CacheRetention.Week, simkl: CacheRetention.Week, tmdb: CacheRetention.Year };
+      TraktService.changeRetention({ ...normal, trakt: 8000 });
+      const held = Promise.withResolvers<Response>();
+      const started = Promise.withResolvers<void>();
+      try {
+        transport.mockResolvedValueOnce(Response.json([show])).mockImplementationOnce(() => {
+          started.resolve();
+          return held.promise;
+        });
+        await TraktService.calendar(query);
+        vi.setSystemTime(Date.now() + 7000);
+        const pending = TraktService.calendar({ ...query, days: 2 });
+        await started.promise;
+        vi.setSystemTime(Date.now() + 1500);
+        await TraktService.evict.clean();
+        held.resolve(Response.json([show]));
+        await expect(pending).resolves.toStrictEqual([show]);
+      } finally {
+        held.resolve(Response.json([]));
+        TraktService.changeRetention(normal);
+      }
+    });
+
+    it.each(['local', 'other'] as const)('cancels cached pages on a clear in the %s view during the final profile check', async view => {
+      expect.assertions(1);
+      transport.mockResolvedValueOnce(Response.json([show]));
+      await TraktService.calendar(query);
+      const started = Promise.withResolvers<void>();
+      const held = Promise.withResolvers<void>();
+      const get = storage.sync.get.bind(storage.sync);
+      const local = storage.local.get.bind(storage.local);
+      let count = -1;
+      vi.spyOn(storage.local, 'get').mockImplementation(async id => {
+        if (String(id).includes('calendar:[')) count = 0;
+        return local(id);
+      });
+      vi.spyOn(storage.sync, 'get').mockImplementation(async id => {
+        if (count >= 0) count += 1;
+        if (count === 2) {
+          started.resolve();
+          await held.promise;
+        }
+        return get(id);
+      });
+      const other = new ProfileClients(account);
+      await other.trakt.importAuthentication(grant(account));
+      const page = Promise.allSettled([TraktService.calendar(query)]);
+      await started.promise;
+      try {
+        if (view === 'local') await TraktService.evict.calendar();
+        else await other.calendar.clear();
+      } finally {
+        other.close();
+        held.resolve();
+      }
+      await expect(page).resolves.toMatchObject([{ status: 'rejected', reason: { name: 'AbortError' } }]);
+    });
+
+    it('discards a cache hit if the persisted account disappears during revision validation', async () => {
+      expect.assertions(2);
+      transport.mockResolvedValueOnce(Response.json([show]));
+      await TraktService.calendar(query);
+      const local = storage.local.get.bind(storage.local);
+      let count = 0;
+      vi.spyOn(storage.local, 'get').mockImplementation(async id => {
+        if (String(id).endsWith('calendar:revision')) {
+          count += 1;
+          if (count === 2) await storage.sync.remove(key);
+        }
+        return local(id);
+      });
+      await expect(TraktService.calendar(query)).rejects.toMatchObject({ name: 'AbortError' });
+      expect(count).toBe(2);
+    });
+
+    it.each(['true', 'false'])('permits signed-out clears with calendar v2 set to %s', async enabled => {
+      expect.assertions(2);
+      vi.stubEnv('VITE_TRAKT_V2_CALENDAR', enabled);
+      await useAuthSettingsStore().setCurrentUser('default');
+      await expect(TraktService.evict.calendar()).resolves.toBeDefined();
+      await expect(TraktService.evict.trakt()).resolves.toBeDefined();
+    });
+
+    it('keeps revision metadata when the SDK purges pages under quota pressure', async () => {
+      expect.assertions(3);
+      const usage = vi.spyOn(storage.local, 'getBytesInUse').mockResolvedValue(0);
+      const other = new ProfileClients(account);
+      const load = vi.fn(async () => {
+        usage.mockResolvedValueOnce(Number.MAX_SAFE_INTEGER);
+        return [show];
+      });
+      try {
+        await other.trakt.importAuthentication(grant(account));
+        await expect(other.calendar.read('shows', query, undefined, load)).resolves.toStrictEqual([show]);
+        await expect(other.calendar.read('shows', query, undefined, load)).resolves.toStrictEqual([show]);
+        expect(load).toHaveBeenCalledTimes(1);
+      } finally {
+        other.close();
+      }
+    });
+
+    it('never persists invalid rows or interprets a malformed response as an empty page', async () => {
+      expect.assertions(4);
+      const mixed = [null, show];
+      transport
+        .mockResolvedValueOnce(Response.json(mixed))
+        .mockResolvedValueOnce(Response.json({}))
+        .mockResolvedValueOnce(Response.json([show]));
+      await expect(TraktService.calendar(query)).resolves.toStrictEqual(mixed);
+      await expect(TraktService.calendar(query)).rejects.toThrow('Invalid Trakt calendar response');
+      await expect(TraktService.calendar(query)).resolves.toStrictEqual([show]);
+      expect(transport).toHaveBeenCalledTimes(3);
+    });
+
+    it.each(['profile', 'eviction', 'timeout'] as const)('drops a held request on %s and permits another attempt', async mode => {
+      expect.assertions(4);
+      const started = Promise.withResolvers<AbortSignal | undefined | null>();
+      const held = Promise.withResolvers<Response>();
+      transport
+        .mockImplementationOnce((_input, init) => {
+          started.resolve(init?.signal);
+          return held.promise;
+        })
+        .mockResolvedValueOnce(Response.json([show]));
+      const request = Promise.allSettled([TraktService.calendar(query)]);
+      const signal = await started.promise;
+      const cancel = {
+        profile: async () => useAuthSettingsStore().setAuth({ trakt: grant('new') }),
+        eviction: async () => TraktService.evict.calendar(),
+        timeout: async () => vi.advanceTimersByTimeAsync(15001),
+      };
+      await cancel[mode]();
+      held.resolve(Response.json([]));
+      await expect(request).resolves.toMatchObject([{ status: 'rejected', reason: { name: 'AbortError' } }]);
+      expect(signal?.aborted).toBeTruthy();
+      await expect(TraktService.calendar(query)).resolves.toStrictEqual([show]);
+      expect(transport).toHaveBeenCalledTimes(2);
+    });
+
+    it('delegates exactly one retry to v2 and avoids a second v1 request on failure', async () => {
+      expect.assertions(5);
+      const renew = vi.spyOn(TraktService, 'renewGrant').mockResolvedValueOnce(grant('renewed'));
+      transport
+        .mockResolvedValueOnce(unauthorized())
+        .mockResolvedValueOnce(Response.json([show]))
+        .mockResolvedValueOnce(Response.json({}, { status: 503 }));
+      await expect(TraktService.calendar(query)).resolves.toStrictEqual([show]);
+      await expect(TraktService.calendar(query, 'movies')).rejects.toBeInstanceOf(HttpError);
+      expect(renew).toHaveBeenCalledTimes(1);
+      expect(transport).toHaveBeenCalledTimes(3);
+      expect(transport.mock.calls.every(([, init]) => init?.redirect === 'error')).toBeTruthy();
     });
   });
 
