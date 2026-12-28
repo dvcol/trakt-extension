@@ -1,6 +1,8 @@
 import { DateUtils } from '@dvcol/common-utils/common/date';
 import { computed, getCurrentInstance, getCurrentScope, nextTick, onActivated, onDeactivated, onScopeDispose, type Ref, ref, watch } from 'vue';
 
+import type { CalendarDirection } from './use-calendar-window';
+
 import type { CalendarEvent } from '~/models/calendar.model';
 import type { ListScrollItem, ListScrollItemTag, VirtualListRef } from '~/models/list-scroll.model';
 
@@ -98,10 +100,12 @@ export const useCalendar = ({
   list,
   centerItem,
   fetchData,
+  failed,
 }: {
   list: Ref<ListScrollItem[]>;
   centerItem: Ref<ListScrollItem | undefined>;
-  fetchData: (mode?: 'start' | 'end' | 'reload') => Promise<boolean | void>;
+  fetchData: (mode?: CalendarDirection) => Promise<boolean | void>;
+  failed?: Ref<CalendarDirection | undefined>;
 }) => {
   const listRef = ref<{ list?: VirtualListRef }>();
   const surface = () => listRef.value?.list;
@@ -120,6 +124,7 @@ export const useCalendar = ({
   };
 
   let saved: ReturnType<typeof capture>;
+  let replacing: { before: ListScrollItem[]; target: VirtualListRef; position?: typeof saved } | undefined;
   const restore = (position: typeof saved, nearest = false) => {
     if (!active || !position || position.target !== surface()) return;
     const { row, target, fraction, size } = position;
@@ -146,11 +151,22 @@ export const useCalendar = ({
   const restoreView = () => {
     if (!active) return;
     if (pendingCenter) centerWhenReady();
-    else restore(saved);
+    else restore(saved, true);
     saved = undefined;
   };
 
   if (getCurrentScope()) {
+    // Capture the last visible row before a shorter response clamps the old offset.
+    watch(
+      list,
+      (rows, previous) => {
+        if (!rows.length) saved = undefined;
+        if (active && replacing?.before === previous && replacing.target === surface()) {
+          replacing.position = capture(replacing.target, previous);
+        }
+      },
+      { flush: 'sync' },
+    );
     watch(
       surface,
       (target, _, cleanup) => {
@@ -181,6 +197,7 @@ export const useCalendar = ({
     onScopeDispose(() => {
       revision += 1;
       active = false;
+      replacing = undefined;
       pendingCenter = undefined;
       saved = undefined;
     });
@@ -218,21 +235,32 @@ export const useCalendar = ({
 
   const onClick = () => recenter('smooth');
 
-  const onScrollTop = async () => {
+  const loadAtPosition = async (direction: 'start' | 'reload') => {
     const before = list.value;
     const target = surface();
     if (!before.length || !target) return;
     const request = begin();
-    if ((await fetchData('start')) === false) return;
-    await nextTick();
-    if (!active || request !== revision || target !== surface()) return;
-
-    // The viewer may have moved or resized the list during the read.
-    restore(capture(target, before), true);
+    const update: NonNullable<typeof replacing> = { before, target };
+    replacing = update;
+    try {
+      if ((await fetchData(direction)) === false) return;
+      await nextTick();
+      if (!active || request !== revision || target !== surface()) return;
+      restore(update.position ?? capture(target, before), true);
+    } finally {
+      if (replacing === update) replacing = undefined;
+    }
   };
 
+  const onScrollTop = () => loadAtPosition('start');
   const onScrollBottom = async () => {
     await fetchData('end');
   };
-  return { listRef, onClick, onScrollTop, onScrollBottom, reload };
+  const refresh = () => (list.value.length && surface() ? loadAtPosition('reload') : reload());
+  const retry = async () => {
+    if (failed?.value === 'start') return onScrollTop();
+    if (failed?.value === 'end') return onScrollBottom();
+    if (failed?.value === 'reload') await refresh();
+  };
+  return { listRef, onClick, onScrollTop, onScrollBottom, reload, refresh, retry };
 };

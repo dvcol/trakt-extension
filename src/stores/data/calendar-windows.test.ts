@@ -1,7 +1,7 @@
 import { mount } from '@vue/test-utils';
 import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
-import { ref, h, reactive, KeepAlive, nextTick, computed, defineComponent } from 'vue';
+import { ref, h, reactive, KeepAlive, nextTick, computed, defineComponent, watch } from 'vue';
 
 import { useCalendarStore } from './calendar.store';
 import { useReleasesStore } from './releases.store';
@@ -9,6 +9,7 @@ import { useReleasesStore } from './releases.store';
 import CalendarComponent from '~/components/views/calendar/CalendarComponent.vue';
 import ReleasesComponent from '~/components/views/releases/ReleasesComponent.vue';
 
+import labels from '~/i18n/en/common/calendar.json';
 import { dayKey } from '~/models/calendar-day.model';
 
 const { calendar, releases, regions, notify, restore } = vi.hoisted(() => ({
@@ -55,7 +56,9 @@ vi.mock('~/stores/app-state.store', () => ({ useAppStateStoreRefs: () => ({ foot
 vi.mock('~/stores/settings/extension.store', () => ({ useExtensionSettingsStore: () => ({ getImageSettings: () => ({}) }) }));
 vi.mock('~/settings/external.links', () => ({ ResolveExternalLinks: { search: () => '' } }));
 vi.mock('~/stores/settings/links.store', () => ({ useLinksStore: () => ({ getLinks: () => [], getAlias: () => '' }) }));
-vi.mock('~/utils/i18n.utils', () => ({ useI18n: () => () => 'label' }));
+vi.mock('~/utils/i18n.utils', () => ({
+  useI18n: () => (key: string) => labels[`common__calendar__${key}` as keyof typeof labels]?.message ?? 'label',
+}));
 
 const movie = { movie: { title: 'Moonrise', ids: { trakt: 42 } }, released: '2026-12-27' };
 const film = { title: 'Classic', id: 42, release_date: '2026-12-27' };
@@ -92,6 +95,296 @@ describe('calendar windows', () => {
     vi.useRealTimers();
     vi.unstubAllEnvs();
     vi.resetAllMocks();
+  });
+
+  it.each([
+    ['shows', 1, true],
+    ['movies', 1, false],
+    ['both', 400, true],
+    ['shows', 400, false],
+    ['movies', 400, true],
+  ] as const)('offers a persistent retry for %s after %i ms then accepts populated=%s', async (feed, delay, populated) => {
+    expect.assertions(10);
+    const store = useCalendarStore();
+    const held = Promise.withResolvers<never[]>();
+    calendar.mockImplementation(async (_query, type) => (feed === 'both' || type === feed ? held.promise : []));
+    const wrapper = mount(CalendarComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(delay);
+      expect(wrapper.find('[role="status"]').exists()).toBe(delay > 250);
+      held.reject(new Error('offline'));
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(wrapper.get('[role="alert"]').text()).toContain('Couldn’t load these dates.');
+      expect(wrapper.get('button').text()).toBe('Try again');
+      expect({ rendered: wrapper.findComponent({ name: 'ListSurface' }).exists(), offsets: offsets() }).toStrictEqual({
+        rendered: false,
+        offsets: [],
+      });
+      const retry = Promise.withResolvers<(typeof movie)[]>();
+      calendar.mockImplementation(async (_query, type) => (type === 'movies' ? retry.promise : []));
+      const button = wrapper.get('button');
+      await button.trigger('click');
+      await button.trigger('click');
+      await vi.advanceTimersByTimeAsync(400);
+      expect(wrapper.get('[role="status"]').text()).toContain('Loading dates');
+      expect(calendar.mock.calls.slice(2)).toStrictEqual(
+        calendar.mock.calls.slice(0, 2).map(([interval, kind]) => [interval, kind, undefined, { force: true }]),
+      );
+      retry.resolve(populated ? [movie] : []);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(wrapper.find('[role="alert"], [role="status"]').exists()).toBeFalsy();
+      expect(store.calendar.some(row => row.id === 42)).toBe(populated);
+      expect(offsets()).toStrictEqual([7 * 145]);
+      wrapper.getComponent({ name: 'ListSurface' }).vm.$emit('onScrollBottom');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(store.calendar).toHaveLength(28);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it.each(['start', 'end'] as const)('retries the same failed Calendar %s while preserving other failures', async first => {
+    expect.assertions(8);
+    const store = useCalendarStore();
+    const wrapper = mount(CalendarComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      const before = store.calendar;
+      calendar.mockClear();
+      calendar.mockRejectedValue(new Error('offline'));
+      const other = first === 'start' ? 'end' : 'start';
+      const surface = wrapper.getComponent({ name: 'ListSurface' });
+      const fail = async (edge: string) => {
+        surface.vm.$emit(edge === 'start' ? 'onScrollTop' : 'onScrollBottom');
+        await vi.advanceTimersByTimeAsync(300);
+      };
+      await fail(first);
+      await fail(other);
+      expect(store.calendar).toBe(before);
+      expect(store.failed).toBe(other);
+      expect(wrapper.get('[role="alert"]').text()).toContain(other === 'start' ? 'earlier dates' : 'later dates');
+      calendar.mockResolvedValue([]);
+      await wrapper.get('button').trigger('click');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(calendar.mock.calls.slice(4)).toStrictEqual(
+        calendar.mock.calls.slice(2, 4).map(([interval, kind]) => [interval, kind, undefined, { force: true }]),
+      );
+      expect(store.failed).toBe(first);
+      await wrapper.get('button').trigger('click');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(calendar.mock.calls.slice(6)).toStrictEqual(
+        calendar.mock.calls.slice(0, 2).map(([interval, kind]) => [interval, kind, undefined, { force: true }]),
+      );
+      expect(wrapper.find('[role="alert"]').exists()).toBeFalsy();
+      expect(dates(store.calendar)).toStrictEqual(sequence('2026-12-06', 42));
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('keeps stale dates during the retry and anchors the same day when another airing arrives', async () => {
+    expect.assertions(6);
+    const store = useCalendarStore();
+    const wrapper = mount(CalendarComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      const before = store.calendar;
+      viewport.scrollTop = 9.5 * 145;
+      scrollTo.mockClear();
+      calendar.mockRejectedValueOnce(new Error('offline'));
+      await expect(store.fetchCalendar()).rejects.toThrow('offline');
+      await nextTick();
+      expect(wrapper.get('[role="alert"]').text()).toContain('Showing previous results');
+      const held = Promise.withResolvers<(typeof movie)[]>();
+      calendar.mockImplementation(async (_query, type) => (type === 'movies' ? held.promise : []));
+      await wrapper.get('button').trigger('click');
+      await vi.advanceTimersByTimeAsync(300);
+      expect(wrapper.get('[role="status"]').text()).toContain('Updating dates');
+      expect(store.calendar).toBe(before);
+      held.resolve([movie, { ...movie, movie: { title: 'Encore', ids: { trakt: 43 } } }]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(offsets()).toStrictEqual([10.5 * 145]);
+      expect(wrapper.find('[role="status"]').exists()).toBeFalsy();
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it.each(['regions', 'page'])('offers a Releases retry after an unavailable %s response', async failure => {
+    expect.assertions(6);
+    const store = useReleasesStore();
+    const request = failure === 'regions' ? regions : releases;
+    request.mockRejectedValueOnce(new Error('offline'));
+    const wrapper = mount(ReleasesComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(wrapper.get('[role="alert"]').text()).toContain('Couldn’t load these dates.');
+      expect(wrapper.findComponent({ name: 'ListSurface' }).exists()).toBeFalsy();
+      await wrapper.get('button').trigger('click');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(wrapper.find('[role="alert"]').exists()).toBeFalsy();
+      expect(store.releases.some(row => row.id === 42)).toBeTruthy();
+      expect(offsets()).toStrictEqual([7 * 145]);
+      expect(releases).toHaveBeenCalledTimes(failure === 'regions' ? 1 : 2);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('explains why retry is paused when filtering and clears the alert with the previous profile', async () => {
+    expect.assertions(5);
+    const store = useCalendarStore();
+    calendar.mockRejectedValue(new Error('offline'));
+    const wrapper = mount(CalendarComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      store.filter = 'missing';
+      await nextTick();
+      expect(wrapper.get('[role="alert"]').text()).toContain('Clear the filter');
+      expect(wrapper.find('button').exists()).toBeFalsy();
+      store.filter = '';
+      await nextTick();
+      expect(wrapper.get('button').text()).toBe('Try again');
+      calendar.mockResolvedValue([]);
+      user.value = 'second';
+      await vi.advanceTimersByTimeAsync(1);
+      expect(wrapper.find('[role="alert"]').exists()).toBeFalsy();
+      expect(store.calendar).toHaveLength(14);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('lets a saved region retry while the navbar is still fetching available regions', async () => {
+    expect.assertions(5);
+    const store = useReleasesStore();
+    await store.restoreState();
+    const held = Promise.withResolvers<(typeof france)[]>();
+    regions.mockReturnValueOnce(held.promise);
+    const pending = store.fetchRegions();
+    releases.mockRejectedValueOnce(new Error('offline'));
+    const wrapper = mount(ReleasesComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      expect(store.regionLoading).toBeTruthy();
+      expect(wrapper.get('button').attributes('disabled')).toBeUndefined();
+      await wrapper.get('button').trigger('click');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(releases).toHaveBeenCalledTimes(2);
+      expect(store.releases).toHaveLength(14);
+      held.resolve([japan]);
+      await pending;
+      expect(store.region).toBe('FR');
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('indicates required region lookup on entry and on retry after an invalid saved region', async () => {
+    expect.assertions(7);
+    const store = useReleasesStore();
+    restore.mockResolvedValueOnce({ weeks: 1, region: { iso_3166_1: '?' } });
+    await store.restoreState();
+    const first = Promise.withResolvers<never[]>();
+    const second = Promise.withResolvers<(typeof japan)[]>();
+    regions.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const wrapper = mount(ReleasesComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(500);
+      expect(wrapper.get('[role="status"]').text()).toContain('Loading dates');
+      expect(releases).not.toHaveBeenCalled();
+      first.resolve([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(wrapper.get('button').text()).toBe('Try again');
+      await wrapper.get('button').trigger('click');
+      await vi.advanceTimersByTimeAsync(500);
+      expect(wrapper.get('[role="status"]').text()).toContain('Loading dates');
+      expect(regions.mock.calls).toStrictEqual([[{ force: false }], [{ force: true }]]);
+      second.resolve([japan]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(releases.mock.calls[0][0].region).toBe('JP');
+      expect(store.loading).toBeFalsy();
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it.each(['calendar', 'releases'] as const)('captures the last visible %s day before a shorter retry clamps the viewport', async route => {
+    expect.assertions(4);
+    const events = useCalendarStore();
+    const films = useReleasesStore();
+    await films.restoreState();
+    const initial = Array.from({ length: 21 }, (_, index) => ({
+      ...movie,
+      released: '2026-12-20',
+      movie: { ...movie.movie, ids: { trakt: 100 + index } },
+    }));
+    calendar.mockImplementation(async (_q, type) => (type === 'movies' ? initial : []));
+    releases.mockResolvedValue(
+      page(
+        1,
+        1,
+        initial.map(entry => ({ ...film, id: entry.movie.ids.trakt, release_date: entry.released })),
+      ),
+    );
+    const rows = () => (route === 'calendar' ? events.calendar : films.releases);
+    const fetchData = route === 'calendar' ? events.fetchCalendar : films.fetchReleases;
+    const wrapper = mount(route === 'calendar' ? CalendarComponent : ReleasesComponent);
+    const stop = watch(
+      rows,
+      next => {
+        viewport.scrollTop = Math.min(viewport.scrollTop, next.length * 145 + 68 - 640);
+      },
+      { flush: 'post' },
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      expect(rows()).toHaveLength(34);
+      const provider = route === 'calendar' ? calendar : releases;
+      provider.mockRejectedValueOnce(new Error('offline'));
+      await expect(fetchData()).rejects.toThrow('offline');
+      const held = Promise.withResolvers<never[]>();
+      calendar.mockReturnValue(held.promise);
+      releases.mockReturnValue(held.promise.then(() => page(1, 0, [])));
+      scrollTo.mockClear();
+      await wrapper.get('button').trigger('click');
+      await vi.advanceTimersByTimeAsync(400);
+      viewport.scrollTop = 29.5 * 145;
+      held.resolve([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(rows()).toHaveLength(14);
+      expect(offsets()).toStrictEqual([9.5 * 145]);
+    } finally {
+      stop();
+      wrapper.unmount();
+    }
+  });
+
+  it('restores a hidden date when an airing replaces its placeholder during retry', async () => {
+    expect.assertions(3);
+    const store = useCalendarStore();
+    const active = ref(true);
+    const wrapper = mount({ setup: () => () => h(KeepAlive, null, { default: () => (active.value ? h(CalendarComponent) : h('div')) }) });
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      viewport.scrollTop = 9.5 * 145;
+      calendar.mockRejectedValueOnce(new Error('offline'));
+      await expect(store.fetchCalendar()).rejects.toThrow('offline');
+      const held = Promise.withResolvers<(typeof movie)[]>();
+      calendar.mockImplementation(async (_q, type) => (type === 'movies' ? held.promise : []));
+      scrollTo.mockClear();
+      await wrapper.get('button').trigger('click');
+      active.value = false;
+      await nextTick();
+      held.resolve([movie, { ...movie, movie: { ...movie.movie, ids: { trakt: 65 } } }, { ...movie, released: '2026-12-29' }]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(scrollTo).not.toHaveBeenCalled();
+      active.value = true;
+      await vi.advanceTimersByTimeAsync(1);
+      expect(offsets()).toStrictEqual([10.5 * 145]);
+    } finally {
+      wrapper.unmount();
+    }
   });
 
   it.each(['calendar', 'releases'] as const)('uses the rendered height for %s on a late mount, resize and repeat Today clicks', async route => {

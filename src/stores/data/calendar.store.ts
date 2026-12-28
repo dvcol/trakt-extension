@@ -21,8 +21,11 @@ type CalendarState = {
   extended?: boolean;
 };
 
-export const fetchCalendarData = async (query: CalendarQuery): Promise<CalendarEvent[]> => {
-  const [shows, movies] = await Promise.all([TraktService.calendar(query, 'shows'), TraktService.calendar(query, 'movies')]);
+export const fetchCalendarData = async (query: CalendarQuery, force = false): Promise<CalendarEvent[]> => {
+  const [shows, movies] = await Promise.all([
+    TraktService.calendar(query, 'shows', undefined, { force }),
+    TraktService.calendar(query, 'movies', undefined, { force }),
+  ]);
   const { items, skipped } = parseCalendar(shows, movies);
   if (skipped) Logger.warn('Skipped invalid calendar entries', { count: skipped });
   return items;
@@ -41,13 +44,13 @@ export const useCalendarStore = defineStore(CalendarStoreConstants.Store, () => 
     source: 'calendar',
     center,
     weeks,
-    read: ({ startDate, days }) => {
+    read: ({ startDate, days }, _signal, retry) => {
       const query: CalendarQuery = { start_date: dayKey(startDate), days };
       if (extended.value) query.extended = 'full';
-      return fetchCalendarData(query);
+      return fetchCalendarData(query, retry);
     },
   });
-  const { items: calendar, startCalendar, endCalendar, loading, failed } = coverage;
+  const { items: calendar, startCalendar, endCalendar, loading, progress, failed } = coverage;
 
   const saveState = async () => {
     return storage.local.set<CalendarState>(CalendarStoreConstants.Store, {
@@ -123,6 +126,7 @@ export const useCalendarStore = defineStore(CalendarStoreConstants.Store, () => 
     fetchCalendar,
     clearState,
     loading,
+    progress,
     failed,
     invalidation,
     calendar,

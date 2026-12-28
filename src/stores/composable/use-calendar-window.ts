@@ -42,7 +42,10 @@ function useCalendarWindow({ source, center, weeks, read }: Options) {
   const pending = ref<CalendarDirection>();
   const delayed = ref(false);
   const loading = computed(() => pending.value !== undefined);
-  const failed = ref<CalendarDirection>();
+  const progress = computed(() => (delayed.value ? pending.value : undefined));
+  // Succeeding at one edge should not dismiss the other edge’s retry.
+  const failures = ref<CalendarDirection[]>([]);
+  const failed = computed(() => failures.value.at(-1));
   const errors = reactive<ErrorDictionary>({});
   ErrorService.registerDictionary(source, errors);
 
@@ -60,7 +63,7 @@ function useCalendarWindow({ source, center, weeks, read }: Options) {
   const reset = () => {
     cancel();
     pages.value = [];
-    failed.value = undefined;
+    failures.value = [];
     clearProxy(errors);
   };
 
@@ -116,11 +119,11 @@ function useCalendarWindow({ source, center, weeks, read }: Options) {
       next.forEach(page => {
         delete errors[dayKey(page.start)];
       });
-      if (mode === failed.value) failed.value = undefined;
+      failures.value = failures.value.filter(previous => previous !== mode);
       return true;
     } catch (error) {
       if (signal.aborted) return;
-      failed.value = mode;
+      failures.value = [...failures.value.filter(previous => previous !== mode), mode];
       errors[key] = ErrorCount.fromDictionary(errors, key, error);
       const message = `Failed to fetch ${source}`;
       Logger.error(message);
@@ -143,6 +146,7 @@ function useCalendarWindow({ source, center, weeks, read }: Options) {
     startCalendar,
     endCalendar,
     loading,
+    progress,
     failed,
     get signal() {
       return lifetime.signal;
