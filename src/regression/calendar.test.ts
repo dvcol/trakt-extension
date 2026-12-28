@@ -14,11 +14,6 @@ import { fetchCalendarData, useCalendarStore } from '~/stores/data/calendar.stor
 import { useBadgeStore } from '~/stores/settings/badge.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
 
-const suffix = vi.hoisted(() => vi.fn<() => string>());
-vi.mock('@dvcol/common-utils', async importOriginal => ({
-  ...(await importOriginal<typeof import('@dvcol/common-utils')>()),
-  randomHex: suffix,
-}));
 const { calendar } = vi.hoisted(() => ({ calendar: vi.fn<(query: TraktCalendarQuery, type: 'movies' | 'shows') => Promise<unknown[]>>() }));
 const sendMessage = vi.hoisted(() => vi.fn<(message: { payload: { text: string } }) => void>());
 vi.mock('~/utils/browser/browser-message.utils', () => ({ sendMessage }));
@@ -46,18 +41,12 @@ describe('calendar', () => {
     vi.stubEnv('TZ', 'UTC');
     vi.useFakeTimers();
     vi.setSystemTime(new Date(2026, 11, 27, 12));
-    let counter = 0;
-    suffix.mockImplementation(() => {
-      counter += 1;
-      return String(counter).padStart(4, '0');
-    });
     calendar.mockResolvedValue([]);
   });
 
   afterEach(() => {
     disposePinia(pinia);
     calendar.mockReset();
-    suffix.mockReset();
     sendMessage.mockClear();
     vi.restoreAllMocks();
     vi.useRealTimers();
@@ -185,7 +174,7 @@ describe('calendar', () => {
       const keys = new Set(list.value.map(row => row.key));
       expect(keys.size).toBe(14);
       await store.fetchCalendar();
-      expect(list.value.map(row => keys.has(row.key))).toStrictEqual(Array(14).fill(expectedOutcome({ baseline: false, target: true })));
+      expect(list.value.map(row => keys.has(row.key))).toStrictEqual(Array(14).fill(true));
     });
 
     it('#189 includes the last day even when the response has one release', async () => {
@@ -283,14 +272,14 @@ describe('calendar', () => {
     it('#188 keeps a movie and an episode with the same Trakt ID on the same day', () => {
       expect.assertions(1);
       const rows = computeNewArray([movie, episode], 'date');
-      expect(rows.map(row => row.type)).toStrictEqual(expectedOutcome({ baseline: ['movie'], target: ['movie', 'episode'] }));
+      expect(rows.map(row => row.type)).toStrictEqual(['movie', 'episode']);
     });
 
     it('#188 keeps two occurrences of one title on different dates', () => {
       expect.assertions(1);
       const earlier = { ...movie, date: new Date('2026-12-20T12:00:00Z') };
       const rows = computeNewArray([earlier, movie], 'date');
-      expect(rows.map(row => row.date?.current.getDate())).toStrictEqual(expectedOutcome({ baseline: [20], target: [20, 27] }));
+      expect(rows.map(row => row.date?.current.getDate())).toStrictEqual([20, 27]);
     });
 
     it('keeps distinct episodes on the same day', () => {
@@ -306,12 +295,7 @@ describe('calendar', () => {
       const next = { id: 99, movie: { ...MOVIE, ids: { ...MOVIE.ids, trakt: 99 } }, date: new Date('2026-12-28T12:00:00Z') };
       const rows = computeNewArray([movie, movie, next], 'date');
       expect(rows.map(row => row.id)).toStrictEqual([42, 99]);
-      expect({ indexes: rows.map(row => row.index), sameDay: rows[0].date?.sameDayAsNext }).toStrictEqual(
-        expectedOutcome({
-          baseline: { indexes: [0, 2], sameDay: true },
-          target: { indexes: [0, 1], sameDay: false },
-        }),
-      );
+      expect({ indexes: rows.map(row => row.index), sameDay: rows[0].date?.sameDayAsNext }).toStrictEqual({ indexes: [0, 1], sameDay: false });
     });
 
     it('#190 bounds date padding when the next event has no valid air date', () => {

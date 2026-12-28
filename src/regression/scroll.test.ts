@@ -126,16 +126,14 @@ describe('calendar positioning', () => {
       await calendar.onScrollTop();
       const days = list.value.map(row => row.date?.current.getDate());
       const offsets = scrollTo.mock.calls.map(([options]) => options.top);
-      expect({ days, offsets }).toStrictEqual(
-        expectedOutcome({ baseline: { days: [20], offsets: [0] }, target: { days: [20, 27], offsets: [145] } }),
-      );
+      expect({ days, offsets }).toStrictEqual({ days: [20, 27], offsets: [145] });
     } finally {
       wrapper.unmount();
     }
   });
 
   it('#188 avoids a negative scroll if filtering removes the anchor during prepend', async () => {
-    expect.assertions(1);
+    expect.assertions(2);
     const { calendar, list, fetchData, scrollTo, wrapper } = mountCalendar(390);
     try {
       fetchData.mockImplementationOnce(async () => {
@@ -143,8 +141,18 @@ describe('calendar positioning', () => {
         await wrapper.setProps({ items: [] });
       });
       await calendar.onScrollTop();
-      const negative = scrollTo.mock.calls.map(([options]) => options.top).filter(top => top < 0);
-      expect(negative).toStrictEqual(expectedOutcome({ baseline: [-145], target: [] }));
+      expect(scrollTo).not.toHaveBeenCalled();
+
+      const dates = getEmptyWeeks({ startDate: new Date(2026, 11, 14), days: 20 });
+      list.value = computeNewArray(dates.slice(10), 'date');
+      await wrapper.setProps({ items: list.value });
+      fetchData.mockImplementationOnce(async () => {
+        // Only the 14th, 25th and 30th survive the filter. The 25th is closest to the 24th.
+        list.value = computeNewArray([dates[0], dates[11], dates[16]], 'date');
+        await wrapper.setProps({ items: list.value });
+      });
+      await calendar.onScrollTop();
+      expect(scrollTo.mock.calls.map(([options]) => options.top)).toStrictEqual([145]);
     } finally {
       wrapper.unmount();
     }
