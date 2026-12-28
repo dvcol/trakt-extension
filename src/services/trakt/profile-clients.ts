@@ -1,8 +1,8 @@
 import { CacheRetention } from '@dvcol/common-utils/common/cache';
 import { SimklClient } from '@dvcol/simkl-http-client';
-import { TraktClient } from '@dvcol/trakt-http-client';
 
 import { profileCache } from './profile-cache';
+import { ProfileTraktClient } from './profile-trakt-client';
 
 import type { SimklApiResponse } from '@dvcol/simkl-http-client/models';
 import type { TraktApiResponse } from '@dvcol/trakt-http-client/models';
@@ -23,7 +23,7 @@ export class ProfileClients {
   readonly signal = this.lifetime.signal;
   readonly account: string;
   readonly caches: ProfileCaches;
-  readonly trakt: TraktClient;
+  readonly trakt: ProfileTraktClient;
   private companion = new AbortController();
   simkl: SimklClient;
   readonly progress: ReturnType<typeof getCachedProgressEndpoint>;
@@ -34,7 +34,7 @@ export class ProfileClients {
       trakt: profileCache('trakt', this, previous?.trakt.retention ?? CacheRetention.Week),
       simkl: companionCache(this, previous?.simkl.retention ?? CacheRetention.Week),
     };
-    this.trakt = new TraktClient({ ...traktClientSettings, cacheStore: this.caches.trakt }, {}, traktUsedApi);
+    this.trakt = new ProfileTraktClient(this, { ...traktClientSettings, cacheStore: this.caches.trakt }, {}, traktUsedApi);
     this.simkl = new SimklClient({ ...simklClientSettings, cacheStore: this.caches.simkl }, {}, simklUsedApi);
     this.progress = getCachedProgressEndpoint(this.caches.trakt);
   }

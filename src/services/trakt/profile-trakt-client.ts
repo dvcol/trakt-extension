@@ -1,0 +1,75 @@
+import { CancellablePromise } from '@dvcol/common-utils/http/fetch';
+import { TraktClient } from '@dvcol/trakt-http-client';
+import { getActivePinia, type Pinia } from 'pinia';
+
+import type { BaseInit, BaseTemplate, BaseTemplateOptions } from '@dvcol/base-http-client';
+import type { RecursiveRecord } from '@dvcol/common-utils';
+import type { TraktApiParams, TraktApiRequest, TraktApiTemplate } from '@dvcol/trakt-http-client/models';
+import type { RateLimit } from '@dvcol/trakt-v2';
+
+// Reselecting a profile must not reset its quota. Keep no reference to old clients or credentials.
+const quotas = new WeakMap<Pinia, Map<string, RateLimit>>();
+type Owner = { signal: AbortSignal; account: string };
+
+/** Trakt parameters may contain reactive objects, dates and explicit undefined overrides. */
+function snapshot<T>(value: T): T;
+function snapshot(value: unknown): unknown {
+  if (value instanceof Date) return new Date(value);
+  if (Array.isArray(value)) return value.map(snapshot);
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).map(([field, item]) => [field, snapshot(item)]));
+}
+
+/** During the transition both transports spend the selected profile's quota. Cache hits bypass _call. */
+export class ProfileTraktClient extends TraktClient {
+  private budget?: RateLimit;
+  private readonly owner: Owner;
+
+  constructor(owner: Owner, ...args: ConstructorParameters<typeof TraktClient>) {
+    super(...args);
+    this.owner = { signal: owner.signal, account: owner.account };
+  }
+
+  async limits() {
+    if (this.budget) return this.budget;
+    const scope = getActivePinia();
+    const { RateLimit } = await import('@dvcol/trakt-v2');
+    if (scope) {
+      const byAccount = quotas.get(scope) ?? new Map<string, RateLimit>();
+      this.budget = byAccount.get(this.owner.account) ?? new RateLimit();
+      byAccount.set(this.owner.account, this.budget);
+      quotas.set(scope, byAccount);
+    } else this.budget ??= new RateLimit();
+    return this.budget;
+  }
+
+  protected override _call<P extends RecursiveRecord, O extends BaseTemplateOptions>(template: BaseTemplate<P, O>, params?: P, init?: BaseInit) {
+    if (import.meta.env.VITE_TRAKT_V2_ACTIVITY !== 'true' || this.isStaging) return super._call(template, params, init);
+
+    const input = snapshot(params);
+    const options = init && { ...init, headers: init.headers ? { ...init.headers } : undefined };
+    const view = new AbortController();
+    const close = () => view.abort();
+    const { signal } = view;
+    const dispatch = async () => {
+      const limits = await this.limits();
+      await limits.reserve(template.method === 'GET' || template.method === 'HEAD', signal);
+      if (signal.aborted) throw new DOMException('Request cancelled', 'AbortError');
+      const request = super._call(template, input, options);
+      // The response resolves at headers. Callers must still be able to cancel a slow body.
+      if (signal.aborted) request.cancel();
+      else signal.addEventListener('abort', () => request.cancel(), { once: true });
+      return request;
+    };
+    if (this.owner.signal.aborted) close();
+    else this.owner.signal.addEventListener('abort', close, { once: true });
+    const pending = CancellablePromise.from(dispatch().finally(() => this.owner.signal.removeEventListener('abort', close)));
+    pending.signal.addEventListener('abort', close, { once: true });
+    return pending;
+  }
+
+  protected override _parseResponse<P extends TraktApiParams>(response: Response, request?: TraktApiRequest, template?: TraktApiTemplate<P>) {
+    this.budget?.observe(response, 0);
+    return super._parseResponse(response, request, template);
+  }
+}

@@ -1,3 +1,73 @@
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+index 59faef59b42d867ebca43669c50e05b29e280753..3e37d4ce19fba663ed5fb94d22a9ac91edee366b 100644
+--- a/dist/index.d.ts
++++ b/dist/index.d.ts
+@@ -21,7 +21,16 @@ interface Trakt extends Omit<Endpoints, 'oauth' | 'history'> {
+ }
+ /** Use one account-scoped instance across callers to share rate control and credential rotation. */
+ declare function createTrakt(options: TraktOptions): Trakt;
+-export { createTrakt };
++interface ManagedOptions extends Pick<TraktOptions, 'clientId' | 'fetch' | 'limits'> {
++    session: {
++        getSignal: () => AbortSignal;
++        getToken: () => string;
++        refresh: () => Promise<void>;
++    };
++}
++/** Bind the transport to a host-managed account without exposing sign-in or revocation endpoints. */
++declare function createTraktApi(options: ManagedOptions): Omit<Trakt, 'oauth'>;
++export { createTrakt, createTraktApi };
+ export { HttpError } from '@dvcol/open-api-fetch-client';
+ export { OAuthError } from './error.ts';
+ export { RateLimit } from './rate.ts';
+diff --git a/dist/index.js b/dist/index.js
+index 0bc775123d3f922d0823b1cc87ecb3f5d1c011be..2532424b30825ba22b2a8be27428a6cc76baf256 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -8,16 +8,26 @@ import { uniquePlays } from './viewings.js';
+ function createTrakt(options) {
+     const session = new GrantSession(options);
+     const oauth = new OAuth(options, session);
+-    const request = limitRequests(options.limits ?? new RateLimit(), options.fetch ?? globalThis.fetch);
+-    const api = createClient({
+-        fetch: exactRequests(request),
+-        baseUrl: 'https://api.trakt.tv',
+-        headers: { 'trakt-api-key': options.clientId, 'trakt-api-version': '2', 'Content-Type': 'application/json' },
++    const api = createTraktApi({
++        clientId: options.clientId,
++        fetch: options.fetch,
++        limits: options.limits,
+         session: {
+             getSignal: () => session.signal(),
+             getToken: () => options.current()?.access_token,
+             refresh: async () => oauth.refresh(),
+         },
++    });
++    return { ...api, oauth };
++}
++/** Bind the transport to a host-managed account without exposing sign-in or revocation endpoints. */
++function createTraktApi(options) {
++    const request = limitRequests(options.limits ?? new RateLimit(), options.fetch ?? globalThis.fetch);
++    const { oauth: _oauth, ...api } = createClient({
++        fetch: exactRequests(request),
++        baseUrl: 'https://api.trakt.tv',
++        headers: { 'trakt-api-key': options.clientId, 'trakt-api-version': '2', 'Content-Type': 'application/json' },
++        session: options.session,
+         decode,
+     });
+     /** Restrict removal to explicit viewing IDs so a title cannot accidentally remove every rewatch. */
+@@ -30,9 +40,9 @@ function createTrakt(options) {
+         const page = await api.history.list(type, id, params, signal ? { signal } : undefined);
+         return { ...page, data: uniquePlays(page.data) };
+     }
+-    return { ...api, oauth, history: { ...api.history, list, remove } };
++    return { ...api, history: { ...api.history, list, remove } };
+ }
+-export { createTrakt };
++export { createTrakt, createTraktApi };
+ export { HttpError } from '@dvcol/open-api-fetch-client';
+ export { OAuthError } from './error.js';
+ export { RateLimit } from './rate.js';
 diff --git a/dist/oauth.d.ts b/dist/oauth.d.ts
 index 3c88a362213587255ad8f69f5cba0160421bfa47..f1565834e030588d09ca940801f92b79d126d167 100644
 --- a/dist/oauth.d.ts

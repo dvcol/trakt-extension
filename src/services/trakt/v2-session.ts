@@ -26,10 +26,20 @@ function needsUpgrade(grant: Grant) {
 async function restoreV2Session(account: string, signal: AbortSignal, rejected?: TraktGrant) {
   const saved = await restoreAuth(account, token => exchangeToken({ refresh_token: token }), { needsUpgrade, signal, rejected });
   if (!saved?.trakt) throw new SignInRequired();
-  const result = providerGrant.safeParse(saved.trakt);
-  if (!result.success || expired(saved.trakt) || needsUpgrade(saved.trakt)) throw new IncompleteGrant();
-  const grant: TraktGrant = result.data;
-  return { auth: saved, grant: Object.freeze(grant) };
+  const grant = projectGrant(saved.trakt);
+  if (!grant) throw new IncompleteGrant();
+  return { auth: saved, grant };
 }
 
-export { IncompleteGrant, restoreV2Session };
+/** Determine eligibility before renewal. A complete grant can expire while its read is in flight. */
+function providerSnapshot(grant: Grant): Readonly<TraktGrant> | undefined {
+  const result = providerGrant.safeParse(grant);
+  if (!result.success || needsUpgrade(grant)) return;
+  return Object.freeze(result.data);
+}
+
+function projectGrant(grant: Grant) {
+  if (!expired(grant)) return providerSnapshot(grant);
+}
+
+export { IncompleteGrant, projectGrant, providerSnapshot, restoreV2Session };
