@@ -67,7 +67,7 @@ describe('extension preparation', () => {
       expect(extension).not.toContain('localhost');
       await expect(readFile(path.join(output, 'icons/icon-512.png'), 'utf8')).resolves.toBe('icon');
       const messages = await readFile(path.join(output, '_locales/en/messages.json'), 'utf8');
-      expect(JSON.parse(messages)).toStrictEqual({ title: { message: 'Title' }, open: { message: 'Open' } });
+      expect(messages.trim()).toBe('{"title":{"message":"Title"},"open":{"message":"Open"}}');
     });
   });
 

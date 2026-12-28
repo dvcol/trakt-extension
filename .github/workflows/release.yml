@@ -1,86 +1,148 @@
-name: 📦 Release - Tag, Release, Publish and Deploy
-run-name: 📦 Release - ${{ inputs.tag-name || github.sha || github.ref }}
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+name: 📦 Release
+run-name: 📦 Release - ${{ inputs.tag-name || github.sha }}
 
 on:
   workflow_dispatch:
     inputs:
       tag-name:
-        description: Tag name
-        required: false
+        description: Retry an existing vX.Y.Z tag on main without creating another version
         type: string
       skip-npm:
-        description: Skip npm publish
-        required: false
+        description: Skip npm publication
+        type: boolean
+      skip-store:
+        description: Skip Chrome Web Store upload
         type: boolean
 
-jobs:
-  release:
-    name: 📦 Tag and release commit
-    runs-on: ubuntu-latest
+permissions:
+  contents: read
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    if: github.ref == 'refs/heads/main' && inputs.tag-name == ''
+    uses: dvcol/ci-tools/.github/workflows/package.yml@a4b009a05ee794c64931cf7fbd276b9f9f560e62 # v2.0.0
+
+  release:
+    name: 🏷️ Verify release source
+    needs: checks
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      (needs.checks.result == 'success' || inputs.tag-name != '')
+    runs-on: ubuntu-latest
+    env:
+      HUSKY: '0'
+      TSRS_FAST: '0'
+      TURBO_TELEMETRY_DISABLED: '1'
     outputs:
-      tag-name: ${{ steps.push-tag.outputs.tag_name }}
-      commit-hash: ${{ steps.push-tag.outputs.commit_hash }}
+      tag: ${{ steps.source.outputs.tag }}
+      commit: ${{ steps.source.outputs.commit }}
 
     steps:
-      - name: ⛙ Checkout branch ${{ github.ref }}
-        uses: actions/checkout@v4
+      - name: ⛙ Checkout the dispatch commit and all tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
           fetch-depth: 0
-          token: ${{ secrets.CI_TOKEN }}
+          persist-credentials: false
+
+      - name: ⛙ Load shared versioning tools
+        if: inputs.tag-name == ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: dvcol/ci-tools
+          ref: a4b009a05ee794c64931cf7fbd276b9f9f560e62 # v2.0.0
+          path: .ci-tools
+          persist-credentials: false
 
       - name: 🧱 Install
-        uses: ./.github/actions/install
+        if: inputs.tag-name == ''
+        uses: ./.ci-tools/actions/setup
 
-      - name: 🏷️ Release
+      - name: 🔎 Calculate the next version
+        if: inputs.tag-name == ''
+        id: next
         run: |
-          # =================  🏷️ Release =================
+          pnpm --dir .ci-tools install --ignore-workspace --frozen-lockfile --prod --ignore-scripts
+          node .ci-tools/version.ts
 
-          # setup git credentials
-          git config user.name "GitHub Release Bot"
-          git config user.email "<>"
-
-          # generate release
-          pnpm run release
-
-      - name: ⛙ Push to remote
-        id: push-tag
+      - name: 🔎 Check upload configuration before tagging
+        if: inputs.tag-name != '' || steps.next.outputs.tag != ''
+        env:
+          CHECK_STORE: ${{ !inputs.skip-store }}
+          CHECK_NPM: ${{ !inputs.skip-npm }}
+          STORE_READY: >-
+            ${{ secrets.CHROME_WEB_STORE_CLIENT_ID != '' && secrets.CHROME_WEB_STORE_CLIENT_SECRET != '' &&
+            secrets.CHROME_WEB_STORE_REFRESH_TOKEN != '' && secrets.CHROME_WEB_STORE_PUBLISHER_ID != '' }}
+          NPM_READY: ${{ secrets.NPM_TOKEN != '' }}
         run: |
-          # ================= ⛙ Remote =================
+          if [[ "$CHECK_STORE" == true && "$STORE_READY" != true ]]; then
+            echo 'Missing Chrome Web Store credentials or publisher ID' >&2
+            exit 1
+          fi
+          if [[ "$CHECK_NPM" == true && "$NPM_READY" != true ]]; then
+            echo 'Missing npm token' >&2
+            exit 1
+          fi
 
-          # Check status
-          git status
-          git diff --color -U0 | cat
+      - name: 🧪 Prepare and check the versioned packages
+        if: steps.next.outputs.tag != ''
+        env:
+          VERSION: ${{ steps.next.outputs.version }}
+          RELEASE_REF: refs/tags/${{ steps.next.outputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          pnpm run release --release-as "$VERSION"
+          pnpm exec turbo run ci:lint ci:test test:package
+          pnpm exec turbo run ci:extension
 
-          # push changes
-          git push origin --follow-tags
+      - name: 🔎 Resolve the annotated tag once
+        if: inputs.tag-name != '' || steps.next.outputs.tag != ''
+        id: source
+        env:
+          TAG: ${{ inputs.tag-name || steps.next.outputs.tag }}
+        run: |
+          commit=$(bash .github/scripts/release-source.sh "$TAG")
+          printf 'tag=%s\ncommit=%s\n' "$TAG" "$commit" >> "$GITHUB_OUTPUT"
 
-          tag_name=$(git describe --abbrev=0 --match 'v*')
-          commit_hash=$(git rev-parse HEAD)
-
-          echo "Pushing tag: ${tag_name}"
-          echo "Pushing commit: ${commit_hash}"
-
-          echo "tag_name=${tag_name}" >> "$GITHUB_OUTPUT"
-          echo "commit_hash=${commit_hash}" >> "$GITHUB_OUTPUT"
+      # main requires four checks for non-admins. Limit the existing release credential to this atomic push.
+      - name: ⛙ Push the new release commit and tag
+        if: steps.next.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.CI_TOKEN }}
+          TAG: ${{ steps.source.outputs.tag }}
+          COMMIT: ${{ steps.source.outputs.commit }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$COMMIT"
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push --atomic origin HEAD:refs/heads/main "refs/tags/$TAG"
 
   publish:
-    name: ☁️ Publish
     needs: release
+    if: >-
+      !cancelled() && needs.release.result == 'success' && needs.release.outputs.tag != ''
+    permissions:
+      contents: write
     uses: ./.github/workflows/publish.yml
     secrets: inherit
     with:
-      commit-hash: ${{ needs.release.outputs.commit-hash }}
-      tag-name: ${{ inputs.tag-name || needs.release.outputs.tag-name }}
+      commit: ${{ needs.release.outputs.commit }}
+      tag: ${{ needs.release.outputs.tag }}
       skip-npm: ${{ inputs.skip-npm }}
+      skip-store: ${{ inputs.skip-store }}
 
   deploy:
-    name: 🚀 Deploy
-    needs: publish
+    needs: [release, publish]
+    if: >-
+      !cancelled() && needs.publish.result == 'success'
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
     uses: ./.github/workflows/deploy.yml
-    secrets: inherit
+    with:
+      commit: ${{ needs.release.outputs.commit }}
+      tag: ${{ needs.release.outputs.tag }}
+      artifact: ${{ needs.publish.outputs.pages }}
