@@ -152,7 +152,7 @@ const ratings = computed<RatingItem[]>(() => {
     .sort((a, b) => sortSources(a.name, b.name));
 });
 
-const onScoreEdit = async (_score: TraktSyncRatingValue) => {
+const saveScore = async (_score: TraktSyncRatingValue) => {
   if (!movie?.value?.ids?.trakt) return;
   return (_score ? addRating : removeRating)(TraktRatingType.Movies, {
     movies: [
@@ -163,6 +163,9 @@ const onScoreEdit = async (_score: TraktSyncRatingValue) => {
     ],
   });
 };
+
+const onScoreEdit = (value: TraktSyncRatingValue) =>
+  saveScore(value).catch(() => Logger.debug('Rating edit was not confirmed'));
 
 onMounted(() => {
   watch(

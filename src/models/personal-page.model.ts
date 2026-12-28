@@ -72,4 +72,15 @@ type PersonalListItem = z.infer<typeof listRow> | z.infer<typeof collectedMovie>
 type PersonalRating = z.infer<typeof rating>;
 type PersonalStats = z.infer<typeof statistics>;
 
-export { matchesMedia, listPage, collectionPage, lists, ratingPage, stats, type PersonalListItem, type PersonalRating, type PersonalStats };
+export {
+  rating as personalRating,
+  matchesMedia,
+  listPage,
+  collectionPage,
+  lists,
+  ratingPage,
+  stats,
+  type PersonalListItem,
+  type PersonalRating,
+  type PersonalStats,
+};
