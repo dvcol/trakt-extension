@@ -5,8 +5,9 @@ import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue';
 
 import type { TraktHistoryGetQuery } from '@dvcol/trakt-http-client/models';
 
-import type { HistoryPlay } from '~/models/history-page.model';
 import type { HistoryDays, HistoryRange, HistoryTimes, SavedHistoryRange } from '~/models/history-range.model';
+
+import { comparePlayTime, type HistoryPlay } from '~/models/history-page.model';
 
 import { dayRange, exactRange, restoreRange } from '~/models/history-range.model';
 import { PageSize } from '~/models/page-size.model';
@@ -17,14 +18,9 @@ import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
 import { useBelowThreshold, useLoadingPlaceholder, useSearchFilter } from '~/utils/store.utils';
 
-/** Compare instants with offsets, preserving precision beyond the milliseconds stored by Date. */
 function playedLater(play: HistoryPlay, current: HistoryPlay) {
-  const difference = Date.parse(play.watched_at) - Date.parse(current.watched_at);
+  const difference = comparePlayTime(play.watched_at, current.watched_at);
   if (difference) return difference > 0;
-  const fraction = (timestamp: string) => timestamp.match(/\.(\d+)/u)?.[1].replace(/0+$/u, '') ?? '';
-  const next = fraction(play.watched_at);
-  const previous = fraction(current.watched_at);
-  if (next !== previous) return next > previous;
   const candidate = String(play.id);
   const existing = String(current.id);
   return candidate.length === existing.length ? candidate > existing : candidate.length > existing.length;

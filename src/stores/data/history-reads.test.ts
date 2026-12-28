@@ -246,6 +246,26 @@ describe('#230 History read ownership', () => {
     expect(store.pagination.page).toBe(2);
   });
 
+  it('rejects a conflicting overlap from another adapter and accepts a corrected page on reconnect', async () => {
+    expect.assertions(7);
+    const store = useHistoryStore();
+    await store.fetchHistory();
+    const next = result(3, 2);
+    const previous = result(2).data[0];
+    const changed = { ...previous, watched_at: '2026-03-02T04:05:06Z' };
+    history.mockResolvedValueOnce({ ...next, data: [changed, ...next.data] }).mockResolvedValueOnce({ ...next, data: [previous, ...next.data] });
+    await store.refreshHistory({ page: 2 });
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(ids()).toStrictEqual([2]);
+    expect(store.pagination.page).toBe(1);
+    expect(store.belowThreshold).toBeFalsy();
+    window.dispatchEvent(new Event('online'));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(ids()).toStrictEqual([2, 3]);
+    expect(store.pagination.page).toBe(2);
+    expect(history).toHaveBeenCalledTimes(3);
+  });
+
   it('retains the last good page and stops automatic paging on a mismatched reply', async () => {
     expect.assertions(6);
     const store = useHistoryStore();

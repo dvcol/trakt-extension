@@ -359,6 +359,156 @@ describe('history transport and cache', () => {
     expect(store.history.map(row => row.id)).toStrictEqual([1, 2]);
   });
 
+  describe('#273 History page overlap', () => {
+    const episode = {
+      id: 1,
+      watched_at: play(1).watched_at,
+      type: 'episode',
+      show: { title: 'North', ids: { trakt: 31 } },
+      episode: { title: 'Pilot', season: 0, number: 0, ids: { trakt: 42 } },
+    };
+    const exact = '9007199254740993';
+    const movie = { ...play(1), id: exact, action: 'watch' };
+    function batch(number: number, ...rows: object[]) {
+      return Response.json(rows, { headers: page(number, 1).headers });
+    }
+    it.each([
+      { name: 'movie', first: movie, next: { ...movie, movie: { ...MOVIE, ids: { trakt: 43 } } } },
+      { name: 'instant', first: movie, next: { ...movie, watched_at: '2026-03-02T04:05:06Z' } },
+      { name: 'sub-millisecond instant', first: movie, next: { ...movie, watched_at: '2026-03-01T04:05:06.00001Z' } },
+      { name: 'action', first: movie, next: { ...movie, action: 'scrobble' } },
+      { name: 'media kind', first: movie, next: { ...episode, id: exact } },
+      { name: 'episode', first: episode, next: { ...episode, episode: { ...episode.episode, ids: { trakt: 43 } } } },
+      { name: 'show', first: episode, next: { ...episode, show: { ...episode.show, ids: { trakt: 32 } } } },
+      { name: 'season', first: episode, next: { ...episode, episode: { ...episode.episode, season: 1 } } },
+      { name: 'episode number', first: episode, next: { ...episode, episode: { ...episode.episode, number: 1 } } },
+    ])('keeps the previous page when a fresh row precedes a changed $name', async ({ first, next }) => {
+      expect.assertions(9);
+      const store = useHistoryStore();
+      transport
+        .mockResolvedValueOnce(batch(1, first))
+        .mockResolvedValueOnce(batch(2, play(2), next))
+        .mockResolvedValueOnce(page(2, 3));
+      await store.fetchHistory();
+      await expect(store.fetchHistory({ page: 2 })).rejects.toThrow('Unexpected History page');
+      expect(store.history.map(row => row.id)).toStrictEqual([first.id]);
+      expect(store.pagination.page).toBe(1);
+      expect(store.belowThreshold).toBeFalsy();
+      expect(transport).toHaveBeenCalledTimes(2);
+      await store.fetchHistory({ page: 2 });
+      expect(store.history.map(row => row.id)).toStrictEqual([first.id, 3]);
+      expect(store.pagination.page).toBe(2);
+      await store.fetchHistory();
+      await store.fetchHistory({ page: 2 });
+      expect(store.history.map(row => row.id)).toStrictEqual([first.id, 3]);
+      expect(transport).toHaveBeenCalledTimes(3);
+    });
+
+    it('retains the first known action across overlapping pages, retry and reload', async () => {
+      expect.assertions(10);
+      const store = useHistoryStore();
+      const incomplete = { ...play(1), id: exact };
+      const changed = { ...movie, action: 'scrobble' };
+      transport
+        .mockResolvedValueOnce(batch(1, incomplete))
+        .mockResolvedValueOnce(batch(2, movie, play(2)))
+        .mockResolvedValueOnce(batch(3, changed, play(3)))
+        .mockResolvedValueOnce(batch(3, incomplete, play(4)));
+      await store.fetchHistory();
+      expect(store.history[0].action).toBeUndefined();
+      await store.fetchHistory({ page: 2 });
+      expect(store.history[0].action).toBe('watch');
+      await expect(store.fetchHistory({ page: 3 })).rejects.toThrow('Unexpected History page');
+      expect(store.history.map(row => row.id)).toStrictEqual([exact, 2]);
+      expect(store.pagination.page).toBe(2);
+      await store.fetchHistory({ page: 3 });
+      expect(store.history.map(row => row.id)).toStrictEqual([exact, 2, 4]);
+      expect(store.history[0].action).toBe('watch');
+      await store.fetchHistory();
+      await store.fetchHistory({ page: 2 });
+      await store.fetchHistory({ page: 3 });
+      expect(store.history.map(row => row.id)).toStrictEqual([exact, 2, 4]);
+      expect(store.history[0].action).toBe('watch');
+      expect(transport).toHaveBeenCalledTimes(4);
+    });
+
+    it('does not adopt an action from a page that contains a different conflicting row', async () => {
+      expect.assertions(5);
+      const store = useHistoryStore();
+      const incomplete = { ...play(1), id: exact };
+      const changed = { ...play(2), watched_at: '2026-03-02T04:05:06Z' };
+      transport
+        .mockResolvedValueOnce(batch(1, incomplete, play(2)))
+        .mockResolvedValueOnce(batch(2, movie, play(3), changed))
+        .mockResolvedValueOnce(batch(2, { ...movie, action: 'checkin' }, play(4)));
+      await store.fetchHistory();
+      await expect(store.fetchHistory({ page: 2 })).rejects.toThrow('Unexpected History page');
+      expect(store.history[0].action).toBeUndefined();
+      expect(store.history.map(row => row.id)).toStrictEqual([exact, 2]);
+      await store.fetchHistory({ page: 2 });
+      expect(store.history[0].action).toBe('checkin');
+      expect(store.history.map(row => row.id)).toStrictEqual([exact, 2, 4]);
+    });
+
+    it.each(['season', 'number'])('rejects a rounded %s coordinate before comparing or caching an overlap', async field => {
+      expect.assertions(6);
+      const store = useHistoryStore();
+      const original = { ...episode, episode: { ...episode.episode, season: 1, number: 1 } };
+      const body = JSON.stringify([original, play(2)]).replace(`"${field}":1`, `"${field}":1.00000000000000001`);
+      const invalid = new Response(body, { headers: page(2, 1).headers });
+      transport
+        .mockResolvedValueOnce(batch(1, original))
+        .mockResolvedValueOnce(invalid)
+        .mockResolvedValueOnce(batch(2, original, play(3)));
+      await store.fetchHistory();
+      await expect(store.fetchHistory({ page: 2 })).rejects.toThrow('Unexpected History page');
+      expect(store.history.map(row => row.id)).toStrictEqual([1]);
+      expect(store.pagination.page).toBe(1);
+      await store.fetchHistory();
+      await store.fetchHistory({ page: 2 });
+      expect(store.history.map(row => row.id)).toStrictEqual([1, 3]);
+      expect(store.pagination.page).toBe(2);
+      expect(transport).toHaveBeenCalledTimes(3);
+    });
+
+    it('refetches an older cached page that contradicts an earlier viewing', async () => {
+      expect.assertions(5);
+      const store = useHistoryStore();
+      transport
+        .mockResolvedValueOnce(batch(2, { ...episode, id: exact }, play(2)))
+        .mockResolvedValueOnce(batch(1, movie))
+        .mockResolvedValueOnce(page(2, 3));
+      const cached = await TraktService.history({ pagination: { page: 2, limit: 100 } });
+      expect(cached.data[0].type).toBe('episode');
+      await store.fetchHistory();
+      await store.fetchHistory({ page: 2 });
+      expect(store.history.map(row => row.id)).toStrictEqual([exact, 3]);
+      expect(store.history[0].type).toBe('movie');
+      await store.fetchHistory();
+      await store.fetchHistory({ page: 2 });
+      expect(store.history.map(row => row.id)).toStrictEqual([exact, 3]);
+      expect(transport).toHaveBeenCalledTimes(3);
+    });
+
+    it('accepts a matching instant with a different offset and updated title on the third page', async () => {
+      expect.assertions(4);
+      const store = useHistoryStore();
+      const first = { ...movie, watched_at: '2026-03-01T04:05:06.12345Z' };
+      const repeated = { ...first, watched_at: '2026-03-01T05:05:06.1234500+01:00', movie: { ...MOVIE, title: 'Updated title' } };
+      transport
+        .mockResolvedValueOnce(batch(1, first))
+        .mockResolvedValueOnce(page(2, 2))
+        .mockResolvedValueOnce(batch(3, repeated, play(3)));
+      await store.fetchHistory();
+      await store.fetchHistory({ page: 2 });
+      await store.fetchHistory({ page: 3 });
+      expect(store.history.map(row => row.id)).toStrictEqual([exact, 2, 3]);
+      expect(store.getMovieHistory(42).value?.id).toBe(exact);
+      expect(store.pagination.page).toBe(3);
+      expect(transport).toHaveBeenCalledTimes(3);
+    });
+  });
+
   describe('opt-in v2 History', () => {
     const query = { pagination: { page: 1, limit: 100 } };
     const path = '/users/me/history/';
