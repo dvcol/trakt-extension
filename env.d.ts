@@ -26,3 +26,8 @@ interface ImportMeta {
     VITE_SIMKL_CLIENT_SECRET: string;
   };
 }
+
+declare module 'core-js-pure/es/json/parse.js' {
+  type Reviver = (key: string, value: unknown, context?: { source?: string }) => unknown;
+  export default function parse(text: string, reviver: Reviver): unknown;
+}

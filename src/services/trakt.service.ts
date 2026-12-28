@@ -53,6 +53,7 @@ import type {
 
 import type { ZodType } from 'zod';
 import type { CalendarQuery, CalendarFeed, CalendarVariant } from '~/models/calendar.model';
+import type { HistoryId } from '~/models/history-page.model';
 import type { ImagePayload } from '~/models/poster.model';
 import type { RatingEdit } from '~/models/rating-edit.model';
 import type { SettingsAuth, UserSetting } from '~/models/trakt-service.model';
@@ -68,6 +69,7 @@ import { ErrorService } from '~/services/error.service';
 import { LoadingBarService } from '~/services/loading-bar.service';
 import { Logger } from '~/services/logger.service';
 import { expired, validToken, withSessionTimeout } from '~/services/trakt/grant-store';
+import { readHistoryBody } from '~/services/trakt/history-cache';
 import { clearProfileCache, ProfileChanged, readProfile, removeLegacyCaches } from '~/services/trakt/profile-cache';
 import { ProfileClients } from '~/services/trakt/profile-clients';
 import { SnapshotInvalidated } from '~/services/trakt/profile-snapshots';
@@ -93,7 +95,9 @@ function readOptions(options: Pick<RequestInit, 'cache'> = {}) {
   return { ...options, [MANAGED_READ]: true };
 }
 
-type SnapshotRequest = (options: ReturnType<typeof readOptions>) => CancellablePromise<{ json: () => Promise<unknown>; pagination?: unknown }>;
+type SnapshotResponse = Pick<Response, 'json' | 'text'> & { pagination?: unknown };
+type SnapshotRequest = (options: ReturnType<typeof readOptions>) => CancellablePromise<SnapshotResponse>;
+type DecodeBody = (response: SnapshotResponse) => Promise<unknown>;
 
 type PersonalRead<Value extends object> = {
   source: keyof ProfileClients['snapshots'];
@@ -119,20 +123,21 @@ async function invalidateRatings(profile: ProfileClients, type: TraktRatingTypes
 }
 
 /** Keep cancellation active until the response body has finished loading. */
-async function loadSnapshot(createRequest: SnapshotRequest, signal: AbortSignal) {
+async function loadSnapshot(createRequest: SnapshotRequest, signal: AbortSignal, decode?: DecodeBody) {
   const request = createRequest(readOptions({ cache: 'no-store' }));
   const cancel = () => request.cancel();
   signal.addEventListener('abort', cancel, { once: true });
   try {
     const response = await request;
-    return { data: await response.json(), pagination: response.pagination };
+    const data: unknown = await (decode ? decode(response) : response.json());
+    return { data, pagination: response.pagination };
   } finally {
     signal.removeEventListener('abort', cancel);
   }
 }
 
 /** Bind the initiating session before cache lookup. Only a cache miss needs a live grant. */
-function snapshotRead(owner: ProfileClients, createRequest: SnapshotRequest): SnapshotSource {
+function snapshotRead(owner: ProfileClients, createRequest: SnapshotRequest, decode?: DecodeBody): SnapshotSource {
   const session = useAuthSettingsStore();
   if (session.user !== owner.account || owner.signal.aborted) throw new ProfileChanged();
   const initial = session.auth?.trakt;
@@ -142,7 +147,7 @@ function snapshotRead(owner: ProfileClients, createRequest: SnapshotRequest): Sn
       if (!initial || !session.isAuthenticated || owner.signal.aborted) throw new ProfileChanged();
       renewed = await renewRead(session, initial, signal, owner.signal);
     },
-    load: signal => readSession(() => loadSnapshot(createRequest, signal), signal, { lifetime: owner.signal, session, renewed }),
+    load: signal => readSession(() => loadSnapshot(createRequest, signal, decode), signal, { lifetime: owner.signal, session, renewed }),
   };
 }
 
@@ -424,12 +429,12 @@ export class TraktService {
     },
   };
 
-  static async history(query: TraktHistoryGetQuery, force?: boolean, signal?: AbortSignal, loaded?: ReadonlySet<number>) {
+  static async history(query: TraktHistoryGetQuery, force?: boolean, signal?: AbortSignal, loaded?: ReadonlySet<HistoryId>) {
     const owner = TraktService.profile;
     const input = snapshotRequest(query);
     return owner.history.read(
       input,
-      snapshotRead(owner, options => owner.trakt.sync.history.get(input, options)),
+      snapshotRead(owner, options => owner.trakt.sync.history.get(input, options), readHistoryBody),
       force,
       signal,
       loaded,
