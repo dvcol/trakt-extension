@@ -72,7 +72,16 @@ export const createRouter = ({ baseName = '', baseUrl = import.meta.env.BASE_URL
   });
 
   const { waitAppReady, startupFailure } = useAppStateStoreRefs();
-  const { isAuthenticated, waitAuthReady } = useAuthSettingsStoreRefs();
+  const { isAuthenticated, waitAuthReady, recovery } = useAuthSettingsStoreRefs();
+  // A foreground request can lose its session while the current route stays mounted.
+  const stopRecovery = watch(recovery, reason => {
+    const from = router.currentRoute.value;
+    if (!reason || !from.name || from.name === Route.Login || signal?.aborted || startupFailure.value) return;
+    router.replace({ name: Route.Login, query: { redirect: from.fullPath } }).catch(() => {
+      if (!signal?.aborted) console.warn('Could not show session recovery.');
+    });
+  });
+  signal?.addEventListener('abort', stopRecovery, { once: true });
   router.beforeResolve(async to => {
     if (signal?.aborted) return false;
     if (!chromeRuntimeId && to.name === Route.Progress) return defaultTab.value;

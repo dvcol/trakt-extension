@@ -66,6 +66,7 @@ import { ErrorService } from '~/services/error.service';
 import { LoadingBarService } from '~/services/loading-bar.service';
 import { Logger } from '~/services/logger.service';
 import { expired, validToken, withSessionTimeout } from '~/services/trakt/grant-store';
+import { isSessionRejection, readSession } from '~/services/trakt/session-read';
 import { DeviceClient, exchangeToken } from '~/services/trakt/token';
 import { simklClientSettings } from '~/settings/simkl.api';
 import { simklUsedApi } from '~/settings/simkl.used.api';
@@ -80,6 +81,12 @@ import { useExtensionSettingsStore } from '~/stores/settings/extension.store';
 import { useUserSettingsStore } from '~/stores/settings/user.store';
 import { CachePrefix, TraktChromeCacheStore } from '~/utils/cache.utils';
 import { cancellablePaginatedWriteJson, getCachedProgressEndpoint, getSessionUser } from '~/utils/trakt-service.utils';
+
+// The v1 client copies request options into its call event. Symbol keys stay out of HTTP headers and serialized cache keys.
+const MANAGED_READ = Symbol('session read');
+function readOptions(options: Pick<RequestInit, 'cache'> = {}) {
+  return { ...options, [MANAGED_READ]: true };
+}
 
 const shouldEvict = (cache?: CacheResponse<unknown>, date?: string | number | Date): boolean => {
   // no cache skip
@@ -214,13 +221,17 @@ export class TraktService {
     this.evict.trakt().catch(err => Logger.error('Failed to evict trakt cache', err));
   }
 
-  static async loadingBar<T>(query: Promise<T> | CancellablePromise<T>) {
+  static async loadingBar<T>(query: Promise<T> | CancellablePromise<T>, sessionRead = false) {
     const { loadingHysteresis } = useExtensionSettingsStore();
     if (loadingHysteresis >= 0) LoadingBarService.start(loadingHysteresis);
     try {
       await query;
       if (loadingHysteresis >= 0) LoadingBarService.finish();
     } catch (error) {
+      if (sessionRead && isSessionRejection(error)) {
+        if (loadingHysteresis >= 0) LoadingBarService.finish();
+        return;
+      }
       if (loadingHysteresis >= 0) LoadingBarService.error();
       ErrorService.registerError(error);
     }
@@ -233,7 +244,7 @@ export class TraktService {
       }),
       this.traktClient.onCall(async call => {
         Logger.debug('TraktClient.onCall');
-        await this.loadingBar(call.query);
+        await this.loadingBar(call.query, !!call.request.init && MANAGED_READ in call.request.init);
       }),
       this.simklClient.onAuthChange(async () => {
         Logger.debug('SimklClient.onAuthChange');
@@ -342,24 +353,26 @@ export class TraktService {
   }
 
   static async calendar(query: TraktCalendarQuery, type: 'movies' | 'shows' = 'shows', variant?: 'new' | 'premieres' | 'finales') {
-    if (type === 'movies') {
-      const response = await this.traktClient.calendars.my.movies.cached(query, { cache: 'reload' });
+    return readSession(async () => {
+      if (type === 'movies') {
+        const response = await this.traktClient.calendars.my.movies.cached(query, readOptions({ cache: 'reload' }));
+        return response.json();
+      }
+      if (variant === 'new') {
+        const response = await this.traktClient.calendars.my.shows.new.cached(query, readOptions({ cache: 'reload' }));
+        return response.json();
+      }
+      if (variant === 'premieres') {
+        const response = await this.traktClient.calendars.my.shows.premieres.cached(query, readOptions({ cache: 'reload' }));
+        return response.json();
+      }
+      if (variant === 'finales') {
+        const response = await this.traktClient.calendars.my.shows.finales.cached(query, readOptions({ cache: 'reload' }));
+        return response.json();
+      }
+      const response = await this.traktClient.calendars.my.shows.get.cached(query, readOptions({ cache: 'reload' }));
       return response.json();
-    }
-    if (variant === 'new') {
-      const response = await this.traktClient.calendars.my.shows.new.cached(query, { cache: 'reload' });
-      return response.json();
-    }
-    if (variant === 'premieres') {
-      const response = await this.traktClient.calendars.my.shows.premieres.cached(query, { cache: 'reload' });
-      return response.json();
-    }
-    if (variant === 'finales') {
-      const response = await this.traktClient.calendars.my.shows.finales.cached(query, { cache: 'reload' });
-      return response.json();
-    }
-    const response = await this.traktClient.calendars.my.shows.get.cached(query, { cache: 'reload' });
-    return response.json();
+    });
   }
 
   static async search(query: TraktSearch) {
@@ -457,15 +470,17 @@ export class TraktService {
   }
 
   static async activity(signal?: AbortSignal) {
-    const request = this.traktClient.sync.lastActivities();
-    const cancel = () => request.cancel();
-    signal?.addEventListener('abort', cancel, { once: true });
-    try {
-      const response = await request;
-      return await response.json();
-    } finally {
-      signal?.removeEventListener('abort', cancel);
-    }
+    return readSession(async () => {
+      const request = this.traktClient.sync.lastActivities(undefined, readOptions());
+      const cancel = () => request.cancel();
+      signal?.addEventListener('abort', cancel, { once: true });
+      try {
+        const response = await request;
+        return await response.json();
+      } finally {
+        signal?.removeEventListener('abort', cancel);
+      }
+    }, signal);
   }
 
   static add = {
@@ -571,16 +586,18 @@ export class TraktService {
 
   static checkin = {
     watching: async (id: string, extended?: boolean, signal?: AbortSignal) => {
-      const request = TraktService.traktClient.users.watching({ id, extended: extended ? TraktApiExtended.Full : undefined });
-      const cancel = () => request.cancel();
-      signal?.addEventListener('abort', cancel, { once: true });
-      try {
-        const response = await request;
-        if (response.status === 204) return;
-        return await response.json();
-      } finally {
-        signal?.removeEventListener('abort', cancel);
-      }
+      return readSession(async () => {
+        const request = TraktService.traktClient.users.watching({ id, extended: extended ? TraktApiExtended.Full : undefined }, readOptions());
+        const cancel = () => request.cancel();
+        signal?.addEventListener('abort', cancel, { once: true });
+        try {
+          const response = await request;
+          if (response.status === 204) return;
+          return await response.json();
+        } finally {
+          signal?.removeEventListener('abort', cancel);
+        }
+      }, signal);
     },
     checkin: async (query: TraktCheckinRequest) => {
       const response = await TraktService.traktClient.checkin.add(query);
