@@ -33,8 +33,8 @@ const earlier = [
 ];
 
 /** Read the same indicators as the list panel and watched button. */
-function indicators() {
-  const [movieRow, episodeRow] = computeNewArray([film, pilot]);
+function indicators(entry = pilot) {
+  const [movieRow, episodeRow] = computeNewArray([film, entry]);
   return { movieDate: useItemPlayed(shallowRef(movieRow)).date, episodeDate: useItemPlayed(shallowRef(episodeRow)).date };
 }
 
@@ -110,15 +110,20 @@ describe('#231 latest play per media item', () => {
     expect(series.value).toBeUndefined();
   });
 
-  it('prefers explicit Trakt progress over newer plays in loaded History', async () => {
+  it.each([
+    { season: 0, number: 1 },
+    { season: 1, number: 0 },
+    { season: 1, number: 1 },
+  ])('prefers explicit Trakt progress over newer History for a movie and S$season E$number', async ({ season, number }) => {
     expect.assertions(2);
-    const { movieDate, episodeDate } = indicators();
+    const entry = { ...pilot, episode: { ...episode, season, number } };
+    const { movieDate, episodeDate } = indicators(entry);
     const [movie, episodePlay] = earlier;
-    history.mockResolvedValueOnce({ data: recent });
+    history.mockResolvedValueOnce({ data: [film, entry] });
     watched.mockResolvedValueOnce([{ movie: MOVIE, last_watched_at: movie.watched_at }]);
     progress.mockResolvedValueOnce({
       last_watched_at: episodePlay.watched_at,
-      seasons: [{ number: 1, completed: 1, aired: 1, episodes: [{ number: 1, completed: true, last_watched_at: episodePlay.watched_at }] }],
+      seasons: [{ number: season, completed: 1, aired: 1, episodes: [{ number, completed: true, last_watched_at: episodePlay.watched_at }] }],
     });
     await useHistoryStore().fetchHistory();
     await useMovieStore().fetchMovieWatched();

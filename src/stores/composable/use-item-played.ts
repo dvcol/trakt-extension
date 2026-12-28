@@ -2,6 +2,7 @@ import { computed, ref, type Ref } from 'vue';
 
 import type { ListScrollItem, ShowProgress } from '~/models/list-scroll.model';
 
+import { episodeIndex } from '~/models/media-summary.model';
 import { useHistoryStore } from '~/stores/data/history.store';
 import { useMovieStore } from '~/stores/data/movie.store';
 import { useShowStore } from '~/stores/data/show.store';
@@ -60,7 +61,7 @@ export const useItemPlayed = (
     if (!_progress) return;
     const _season = _item.meta?.number?.season;
     const _episode = _item.meta?.number?.episode;
-    if (!_season || !_episode) return;
+    if (!episodeIndex(_season) || !episodeIndex(_episode)) return;
     return _progress.seasons?.find(s => s.number === _season)?.episodes?.find(e => e.number === _episode);
   });
 
@@ -130,7 +131,7 @@ export const useItemCollected = (item?: Ref<ListScrollItem>, showCollected: Ref<
     if (!_collection) return false;
     const _season = _item.meta?.number?.season;
     const _episode = _item.meta?.number?.episode;
-    if (!_season || !_episode) return false;
+    if (!episodeIndex(_season) || !episodeIndex(_episode)) return false;
     return _collection.seasons?.find(s => s.number === _season)?.episodes?.find(e => e.number === _episode)?.date;
   });
 
