@@ -60,6 +60,8 @@ Run `pnpm run build:web` followed by `pnpm run test:package` to check the packed
 
 The app still uses Trakt v1 while [#210](https://github.com/dvcol/trakt-extension/issues/210) is open. The `@dvcol/trakt-v2` alias pins the candidate client alongside it. `pnpm run test:build` also bundles that client's public entry with the Vite browser adapters and exercises OAuth, history and cancellation against a fake transport. This check runs under Node. Before switching traffic, verify redirect recovery, the proxy and runtime support for lossless JSON, abort signals and promise helpers on each browser target.
 
+The candidate web client uses a [single PKCE attempt](https://developer.trakt.tv/docs/pkce) in session storage. A pinned patch adds synchronous attempt storage to 2.1.0 until the client supports resuming a redirect. The attempt expires after 15 minutes and is consumed before exchange. Keep authorization in the same tab. Open separate windows without an opener to avoid copying session storage. The existing Chrome extension redirect is not an HTTPS web callback.
+
 Run `pnpm run test:build` to check extension preparation in temporary directories, including missing inputs and development script URLs.
 
 After `pnpm run build`, run `pnpm run pack:extension` and `pnpm run test:extension` with `zip` and `unzip` available. The tests unpack `dist/trakt-extension.zip` and check its manifest, views, imports and background worker with simulated Chrome APIs.
