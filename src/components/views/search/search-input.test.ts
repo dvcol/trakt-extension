@@ -20,7 +20,6 @@ vi.mock('~/services/logger.service', () => ({ Logger: { error: vi.fn(), warn: vi
 vi.mock('~/services/error.service', () => ({ ErrorService: { registerDictionary: vi.fn() } }));
 vi.mock('~/services/notification.service', () => ({ NotificationService: { error: notify } }));
 vi.mock('~/stores/settings/auth.store', () => ({ useAuthSettingsStoreRefs: () => ({ user, isAuthenticated }) }));
-vi.mock('~/settings/external.links', () => ({ ResolveExternalLinks: { trakt: { query: () => '' } } }));
 vi.mock('~/utils/i18n.utils', () => ({ useI18n: () => (key: string) => key }));
 
 const page = { data: [{ type: 'movie', movie: MOVIE }] };
@@ -42,7 +41,6 @@ function render() {
         NSelect: true,
         NTooltip: defineComponent({ name: 'TooltipTrigger', setup: (_, context) => () => context.slots.trigger?.() }),
         NIcon: true,
-        ButtonLinkExternal: true,
         NavbarPageSizeSelect: { inheritAttrs: false, template: '<span />' },
       },
     },
@@ -50,7 +48,8 @@ function render() {
   const input = () => wrapper.get<HTMLInputElement>('.search-input input');
   const complete = () => wrapper.getComponent(NAutoComplete);
   const enter = () => input().trigger('keydown', { key: 'Enter', cancelable: true });
-  return { wrapper, input, complete, enter };
+  const external = () => new URL(wrapper.get<HTMLAnchorElement>('a.anchor-link').element.href);
+  return { wrapper, input, complete, enter, external };
 }
 
 // jsdom gives the virtual menu no height. Mount its real renderer with the first suggested option.
@@ -576,4 +575,37 @@ describe('search toolbar', () => {
       expect(search.mock.calls[0][0].query).toBe(title);
     },
   );
+
+  it.each(['Tom & Jerry #2', 'C++', 'Part %20', 'Red?limit=2&show=1', '君の名は。 ✨', 'Moon &amp; Stars', ''])(
+    '#288 keeps "%s" in one external search parameter while editing',
+    async title => {
+      expect.assertions(5);
+      await view.input().setValue(title);
+      const url = view.external();
+      expect(url.origin).toBe('https://trakt.tv');
+      expect(url.pathname).toBe('/search');
+      expect([...url.searchParams]).toStrictEqual([['query', title]]);
+      expect(url.hash).toBe('');
+      expect(search).not.toHaveBeenCalled();
+    },
+  );
+
+  it('#288 replaces the draft with the exact selected title in the external link', async () => {
+    expect.assertions(5);
+    onTestFinished(stubScroll());
+    const title = 'Tom & Jerry #2';
+    store.history = new Set([title]);
+    view.input().element.focus();
+    await view.input().setValue('tom');
+    await view.input().trigger('keydown', { key: 'Control', ctrlKey: true });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(view.external().searchParams.get('query')).toBe('tom');
+    await view.enter();
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(view.external().searchParams.get('query')).toBe(title);
+    expect(search).toHaveBeenCalledTimes(1);
+    expect(search.mock.calls[0][0].query).toBe(title);
+    await view.input().setValue('');
+    expect([...view.external().searchParams]).toStrictEqual([['query', '']]);
+  });
 });
