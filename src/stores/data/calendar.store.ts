@@ -105,9 +105,11 @@ export const useCalendarStore = defineStore(CalendarStoreConstants.Store, () => 
   );
 
   const fetchCalendar = async (mode: CalendarDirection = 'reload') => {
-    if (!isAuthenticated.value || filter.value) return;
+    if (!isAuthenticated.value || filter.value) return false;
     const { signal } = coverage;
-    if ((await coverage.fetchWindow(mode)) && !signal.aborted && mode === 'reload') evicted.calendar = false;
+    if (!(await coverage.fetchWindow(mode)) || signal.aborted) return false;
+    if (mode === 'reload') evicted.calendar = false;
+    return true;
   };
 
   const filteredCalendar = useSearchFilter(calendar, filter, 'date');

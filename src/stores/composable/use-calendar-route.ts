@@ -10,7 +10,7 @@ type Options = {
   rows: Ref<readonly unknown[]>;
   loading: Ref<boolean>;
   reload: () => Promise<void>;
-  refresh: () => Promise<void>;
+  refresh: () => Promise<unknown>;
   invalidation?: Ref<number>;
   scrolledOut?: Ref<boolean>;
 };
@@ -21,7 +21,7 @@ export function useCalendarRoute({ center, rows, loading, reload, refresh, inval
   let active = true;
   const canLoad = () => active && isAuthenticated.value && !loading.value;
   /** The store records and reports read failures. DOM and lifecycle callbacks have no consumer for a rejected read. */
-  const run = async (request: () => Promise<void>) => {
+  const run = async (request: () => Promise<unknown>) => {
     if (!canLoad()) return;
     try {
       await request();
@@ -51,4 +51,5 @@ export function useCalendarRoute({ center, rows, loading, reload, refresh, inval
   useActiveAndDocumentVisible({
     onVisible: () => run(refresh),
   });
+  return { run };
 }

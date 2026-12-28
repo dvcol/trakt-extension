@@ -177,8 +177,8 @@ export const useReleasesStore = defineStore(ReleasesStoreConstants.Store, () => 
   const fetchReleases = async (mode: CalendarDirection = 'reload') => {
     const { signal } = coverage;
     if (!region.value) await fetchRegions();
-    if (signal.aborted || !region.value) return;
-    await coverage.fetchWindow(mode);
+    if (signal.aborted || !region.value) return false;
+    return !!(await coverage.fetchWindow(mode)) && !signal.aborted;
   };
 
   /** A changed region or release type replaces the window without discarding the picked day. */
