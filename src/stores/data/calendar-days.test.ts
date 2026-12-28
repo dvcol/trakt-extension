@@ -7,8 +7,9 @@ import { useReleasesStore } from './releases.store';
 
 import { computeNewArray } from '~/components/common/list/use-list-scroll';
 
-import { airingTime, airingWindow, dayKey, releaseDay, validCenter, validWeeks } from '~/models/calendar-day.model';
+import { airingWindow, dayKey, releaseDay, validCenter, validWeeks } from '~/models/calendar-day.model';
 import { spaceDate } from '~/stores/composable/use-calendar';
+import { parseInstant } from '~/utils/date.utils';
 import { useSearchFilter } from '~/utils/store.utils';
 
 const { calendar, releases, warn, read } = vi.hoisted(() => ({ calendar: vi.fn(), releases: vi.fn(), warn: vi.fn(), read: vi.fn() }));
@@ -48,12 +49,12 @@ describe('calendar day projection', () => {
   it.each(['2027-02-29', '2026-04-31', '2026-01-00', '', null, undefined, 1234])('rejects invalid date %#', input => {
     expect.assertions(2);
     expect(releaseDay(input)).toBeUndefined();
-    expect(airingTime(input)).toBeUndefined();
+    expect(parseInstant(input)).toBeUndefined();
   });
 
   it.each(['2026-03-08T02:30:00', '2026-03-08', '2026-02-30T00:00:00Z'])('requires an absolute airing time for %s', input => {
     expect.assertions(1);
-    expect(airingTime(input)).toBeUndefined();
+    expect(parseInstant(input)).toBeUndefined();
   });
 
   it.each([null, undefined])('keeps an untitled special with no external ID or year (%#)', async title => {

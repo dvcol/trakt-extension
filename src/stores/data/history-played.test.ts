@@ -8,11 +8,17 @@ import { useShowStore } from './show.store';
 
 import { computeNewArray } from '~/components/common/list/use-list-scroll';
 import { MOVIE } from '~/regression/fixtures';
-import { useItemPlayed } from '~/stores/composable/use-item-played';
+import { useItemCollected, useItemPlayed } from '~/stores/composable/use-item-played';
 
-const { history, watched, progress } = vi.hoisted(() => ({ history: vi.fn(), watched: vi.fn(), progress: vi.fn() }));
+const { history, watched, progress, movieCollection, showCollection } = vi.hoisted(() => ({
+  history: vi.fn(),
+  watched: vi.fn(),
+  progress: vi.fn(),
+  movieCollection: vi.fn(),
+  showCollection: vi.fn(),
+}));
 vi.mock('~/services/trakt.service', () => ({
-  TraktService: { history, progress: { movie: { watched }, show: { watched: progress } } },
+  TraktService: { history, progress: { movie: { watched, collection: movieCollection }, show: { watched: progress, collection: showCollection } } },
 }));
 vi.mock('~/utils/i18n.utils', () => ({ useI18n: () => () => 'label' }));
 vi.mock('~/services/error.service', () => ({ ErrorService: { registerDictionary: vi.fn() } }));
@@ -38,7 +44,18 @@ function indicators(entry = pilot) {
   return { movieDate: useItemPlayed(shallowRef(movieRow)).date, episodeDate: useItemPlayed(shallowRef(episodeRow)).date };
 }
 
-describe('#231 latest play per media item', () => {
+/** Return the selected episode and movie through the same stores used by Calendar and History. */
+async function loadCollection(timestamp: unknown, season: number, completed = true) {
+  movieCollection.mockResolvedValueOnce([{ movie: MOVIE, collected_at: timestamp }]);
+  showCollection.mockResolvedValueOnce({
+    last_collected_at: timestamp,
+    seasons: [{ number: season, aired: 1, completed: Number(completed), episodes: [{ number: 1, completed, collected_at: timestamp }] }],
+  });
+  await useMovieStore().fetchMovieCollected(true);
+  await useShowStore().fetchShowCollectionProgress('31');
+}
+
+describe('history and collection indicators', () => {
   let pinia: Pinia;
 
   beforeEach(async () => {
@@ -49,6 +66,7 @@ describe('#231 latest play per media item', () => {
 
   afterEach(() => {
     disposePinia(pinia);
+    vi.unstubAllEnvs();
     vi.resetAllMocks();
     localStorage.clear();
   });
@@ -130,5 +148,68 @@ describe('#231 latest play per media item', () => {
     await useShowStore().fetchShowProgress('31');
     expect(movieDate.value).toBe(new Date(movie.watched_at).toLocaleString());
     expect(episodeDate.value).toBe(new Date(episodePlay.watched_at).toLocaleString());
+  });
+  it.each([
+    { zone: 'America/Los_Angeles', season: 0 },
+    { zone: 'Europe/Paris', season: 1 },
+  ])('#244 shows the same local collection time after loading and reopening season $season in $zone', async ({ zone, season }) => {
+    expect.assertions(6);
+    vi.stubEnv('TZ', zone);
+    const stamp = '2026-03-01T04:05:06+01:00';
+    const local = new Date('2026-03-01T03:05:06Z').toLocaleString();
+    const [movieRow, episodeRow] = computeNewArray([film, { ...pilot, episode: { ...episode, season } }]);
+    const movie = useItemCollected(shallowRef(movieRow));
+    const special = useItemCollected(shallowRef(episodeRow));
+    expect(movie.collected.value).toBeFalsy();
+    expect(special.collected.value).toBeFalsy();
+    await loadCollection(stamp, season);
+    expect(movie.date.value).toBe(local);
+    expect(special.date.value).toBe(local);
+    expect(useItemCollected(shallowRef(movieRow)).date.value).toBe(local);
+    expect(useItemCollected(shallowRef(episodeRow)).date.value).toBe(local);
+  });
+
+  it.each([undefined, null, '', 'invalid', '2026-02-29T04:05:06Z', '2026-03-01', 42])(
+    '#244 keeps known membership without a valid timestamp (%#)',
+    async stamp => {
+      expect.assertions(4);
+      await loadCollection(stamp, 1);
+      const [movieRow, episodeRow] = computeNewArray([film, pilot]);
+      const movie = useItemCollected(shallowRef(movieRow));
+      const special = useItemCollected(shallowRef(episodeRow));
+      expect(movie.collected.value).toBeTruthy();
+      expect(special.collected.value).toBeTruthy();
+      expect(movie.date.value).toBeUndefined();
+      expect(special.date.value).toBeUndefined();
+    },
+  );
+
+  it.each(['1966-09-08T00:00:00Z', '1970-01-01T00:00:00Z'])('#244 keeps the latest season date at or before the Unix epoch (%s)', async stamp => {
+    expect.assertions(3);
+    const entries = [stamp, '1965-09-08T00:00:00Z'].map((collected_at, index) => ({ number: index + 1, completed: true, collected_at }));
+    showCollection.mockResolvedValueOnce({ last_collected_at: stamp, seasons: [{ number: 1, aired: 2, completed: 2, episodes: entries }] });
+    const store = useShowStore();
+    await store.fetchShowCollectionProgress('31');
+    const result = store.getShowCollectionProgress(31);
+    const date = new Date(stamp);
+    expect(result?.date).toStrictEqual(date);
+    expect(result?.seasons[0].date).toStrictEqual(date);
+    expect(result?.seasons[0].episodes[0].date).toStrictEqual(date);
+  });
+
+  it('#244 drops the label when an episode is no longer collected, even with a stale time', async () => {
+    expect.assertions(5);
+    const [row] = computeNewArray([pilot]);
+    const enabled = ref(true);
+    const indicator = useItemCollected(shallowRef(row), enabled);
+    await loadCollection(pilot.watched_at, 1);
+    expect(indicator.date.value).toBe(new Date(pilot.watched_at).toLocaleString());
+    enabled.value = false;
+    expect(indicator.collected.value).toBeFalsy();
+    expect(indicator.date.value).toBeUndefined();
+    enabled.value = true;
+    await loadCollection(pilot.watched_at, 1, false);
+    expect(indicator.collected.value).toBeFalsy();
+    expect(indicator.date.value).toBeUndefined();
   });
 });

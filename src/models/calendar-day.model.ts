@@ -1,7 +1,6 @@
 import { z } from 'zod';
 
 const civilDay = z.iso.date();
-const instant = z.iso.datetime({ offset: true });
 const twoDigits = (value: number) => String(value).padStart(2, '0');
 
 /** The picker, API, scroll buckets and badge use the same local calendar day. */
@@ -17,13 +16,6 @@ function releaseDay(value: unknown) {
   if (!result.success) return;
   const day = new Date(`${result.data}T00:00:00`);
   if (Number.isFinite(day.getTime()) && dayKey(day) === result.data) return day;
-}
-
-function airingTime(value: unknown) {
-  const result = instant.safeParse(value);
-  if (!result.success) return;
-  const time = new Date(result.data);
-  if (Number.isFinite(time.getTime())) return time;
 }
 
 /** Each saved week extends both sides of the center. Trakt accepts at most 33 days in one request. */
@@ -51,4 +43,4 @@ function validCenter(center: Date, weeks: number) {
   return start.getFullYear() >= 0 && end.getFullYear() <= 9999;
 }
 
-export { airingTime, airingWindow, dayKey, releaseDay, validCenter, validWeeks };
+export { airingWindow, dayKey, releaseDay, validCenter, validWeeks };

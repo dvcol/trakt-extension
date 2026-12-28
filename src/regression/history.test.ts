@@ -276,7 +276,7 @@ describe('history and progress', () => {
     expect.assertions(2);
     const { member, date } = await episodeStatus(1);
     expect(member).toBeTruthy();
-    expect(date).toBe(expectedOutcome({ baseline: undefined, target: new Date(LATEST.watched_at).toLocaleString() }));
+    expect(date).toBe(new Date(LATEST.watched_at).toLocaleString());
   });
 
   it('exposes a local collection timestamp for a collected movie', async () => {
