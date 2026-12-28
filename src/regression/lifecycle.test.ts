@@ -188,9 +188,7 @@ describe('activity and watching lifecycle', () => {
     } finally {
       app.unmount();
     }
-    expect({ during, after: vi.getTimerCount() - initial }).toStrictEqual(
-      expectedOutcome({ baseline: { during: 2, after: 2 }, target: { during: 1, after: 0 } }),
-    );
+    expect({ during, after: vi.getTimerCount() - initial }).toStrictEqual({ during: 1, after: 0 });
   });
 
   describe.each([
