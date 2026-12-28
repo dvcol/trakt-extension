@@ -63,12 +63,14 @@ async function inventory({ directory, files, views }: Bundle, fixedFiles: Set<st
   const pages = [...views.values()].flatMap(view => view.resources);
   const reachable = new Set([...fixedFiles, ...pages]);
   // Array.fromAsync reads one module at a time, keeping source files and syntax trees out of memory between reads.
-  await Array.fromAsync(reachable, async file => {
-    if (!files.has(file) || !file.endsWith('.js')) return;
-    const source = await readFile(path.join(directory, file), 'utf8');
-    collectReferences(ts.createSourceFile(file, source, ts.ScriptTarget.Latest), reachable);
+  const resources = await Array.fromAsync(reachable, async file => {
+    if (files.has(file) && file.endsWith('.js')) {
+      const source = await readFile(path.join(directory, file), 'utf8');
+      collectReferences(ts.createSourceFile(file, source, ts.ScriptTarget.Latest), reachable);
+    }
+    return file;
   });
-  return { missing: [...reachable.difference(files)], unexpected: [...files.difference(reachable)] };
+  return { missing: resources.filter(file => !files.has(file)), unexpected: [...files.difference(reachable)] };
 }
 
 export { inventory, readView };

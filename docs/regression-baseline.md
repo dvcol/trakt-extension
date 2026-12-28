@@ -6,6 +6,8 @@
 
 ## Compare an upgrade
 
+The table below records the original 138 cases. The suite also checks that scroll and update events share the mounted virtual list reference and that it clears when the list unmounts. This additional check passes in both modes.
+
 Use Node 22.23.4 and pnpm 10.27.0 for the reference run. Install from the frozen lockfile. The reference resolved Vue 3.5.13, Pinia 2.2.4, Trakt HTTP client 1.7.0, TypeScript 5.5.4, Vite 5.4.2, Vitest 2.1.1 and jsdom 24.0.0.
 
 ```sh
