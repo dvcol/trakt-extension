@@ -1,5 +1,4 @@
 import { LoggerColor } from '@dvcol/common-utils/common/logger';
-import { getActivePinia, setActivePinia } from 'pinia';
 
 import type { MessagePayload } from '~/models/message/message-type.model';
 
@@ -36,6 +35,7 @@ import { useExtensionSettingsStore } from '~/stores/settings/extension.store';
 import { useLinksStore } from '~/stores/settings/links.store';
 import { useLogStore } from '~/stores/settings/log.store';
 import { useUserSettingsStore } from '~/stores/settings/user.store';
+import { keepActiveView } from '~/utils/active-view';
 import { checkWebStorage, storage } from '~/utils/browser/browser-storage.utils';
 import { i18nTearDown, initLocalI18n } from '~/utils/i18n.utils';
 
@@ -48,16 +48,6 @@ const onVersionUpdate = async (signal?: AbortSignal) => {
 };
 
 const STARTUP_TIMEOUT = 45000;
-
-/** Pinia actions activate their own store. Keep the current view active when calling an earlier view's action. */
-function keepActiveView<T>(action: () => T) {
-  const active = getActivePinia();
-  try {
-    return action();
-  } finally {
-    setActivePinia(active);
-  }
-}
 
 /** A replacement element can own the active Pinia after any await. */
 const restoreSettings = async (signal: AbortSignal, auth: ReturnType<typeof useAuthSettingsStore>) => {

@@ -1,4 +1,4 @@
-import { authKey, sameGrant } from './grant-store';
+import { authKey, expired, sameGrant, validToken } from './grant-store';
 
 import type { StorageAreaWrapper } from '@dvcol/web-extension-utils/chrome/storage';
 import type { SettingsAuth } from '~/models/trakt-service.model';
@@ -83,6 +83,9 @@ export class ProfileChanged extends DOMException {
   }
 }
 
+/** The same account has a usable replacement. A lookup may reconcile it before dispatch. */
+export class ProfileGrantChanged extends ProfileChanged {}
+
 function checkActive(signal: AbortSignal) {
   if (signal.aborted) throw new DOMException('Profile cache closed', 'AbortError');
 }
@@ -97,19 +100,29 @@ async function ownership(provider: Provider, owner: Owner) {
   }
   const active = owner.auth;
   if (!active.trakt?.access_token) return 'unknown';
-  if (!sameGrant(saved?.trakt, active.trakt)) return 'stale';
-  if (provider === 'simkl' && active.simkl?.access_token !== saved?.simkl?.access_token) return 'stale';
+  if (!sameGrant(saved?.trakt, active.trakt)) {
+    const replacement = saved?.trakt;
+    if (!replacement || !validToken(replacement.access_token)) return new ProfileChanged();
+    if (expired(replacement) && !validToken(replacement.refresh_token)) return new ProfileChanged();
+    return new ProfileGrantChanged();
+  }
+  if (provider === 'simkl' && active.simkl?.access_token !== saved?.simkl?.access_token) return new ProfileChanged();
   return 'owned';
+}
+
+/** Missing cache entries cannot prove that the profile is still active in another view. */
+export async function checkProfile(owner: Owner) {
+  checkActive(owner.signal);
+  const state = await ownership('trakt', owner);
+  checkActive(owner.signal);
+  if (state instanceof ProfileChanged) throw state;
 }
 
 /** The HTTP client caches a clone. Its caller may still be parsing the original body during a switch. */
 async function readProfile<Result>(owner: Owner, read: () => Promise<Result>) {
   checkActive(owner.signal);
   const result = await read();
-  checkActive(owner.signal);
-  const state = await ownership('trakt', owner);
-  checkActive(owner.signal);
-  if (state === 'stale') throw new ProfileChanged();
+  await checkProfile(owner);
   return result;
 }
 
@@ -120,7 +133,7 @@ function profileCache<Value>(provider: Provider, owner: Owner, retention: number
   const { signal } = owner;
   const ownsGrant = async () => {
     const state = await ownership(provider, owner);
-    if (requireOwnership && state === 'stale') throw new ProfileChanged();
+    if (requireOwnership && state instanceof ProfileChanged) throw state;
     if (requireOwnership && state === 'unknown') throw new Error('Unable to verify cache ownership');
     return state === 'owned';
   };

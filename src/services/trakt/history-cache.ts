@@ -1,4 +1,4 @@
-import { ProfileSnapshots } from './profile-snapshots';
+import { ProfileSnapshots, type SnapshotSource } from './profile-snapshots';
 
 import type { ProfileClients } from './profile-clients';
 import type { TraktHistoryGetQuery } from '@dvcol/trakt-http-client/models';
@@ -16,13 +16,7 @@ export class HistoryCache {
     return this.pages.clear(clearAll);
   }
 
-  read(
-    query: TraktHistoryGetQuery,
-    load: (signal: AbortSignal) => Promise<unknown>,
-    force = false,
-    signal?: AbortSignal,
-    loaded?: ReadonlySet<number>,
-  ) {
+  read(query: TraktHistoryGetQuery, source: SnapshotSource, force = false, signal?: AbortSignal, loaded?: ReadonlySet<number>) {
     return this.pages.read({
       key: JSON.stringify([query.type, query.id, query.start_at, query.end_at, query.extended, query.pagination?.page || 1, query.pagination?.limit]),
       parse: input => {
@@ -30,7 +24,7 @@ export class HistoryCache {
         if (page && (!loaded?.size || !page.data.length || page.data.some(play => !loaded.has(play.id)))) return page;
       },
       error: 'Unexpected History page',
-      load,
+      ...source,
       force,
       signal,
     });

@@ -150,9 +150,11 @@ describe('history transport and cache', () => {
       transport.mockReturnValueOnce(earlier.promise);
       const previous = TraktService.history(query);
       await vi.advanceTimersByTimeAsync(30);
-      const loaded = other.history.read(query, async () => {
-        await later.promise;
-        return { data: [play(2)], pagination: { page: 1, pageCount: 3, limit: 100, itemCount: 234 } };
+      const loaded = other.history.read(query, {
+        load: async () => {
+          await later.promise;
+          return { data: [play(2)], pagination: { page: 1, pageCount: 3, limit: 100, itemCount: 234 } };
+        },
       });
       await vi.advanceTimersByTimeAsync(20);
       const releaseEarlier = () => earlier.resolve(page(1, 1));

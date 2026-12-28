@@ -1,15 +1,16 @@
 import { TraktApiResponseError, TraktExpiredTokenError } from '@dvcol/trakt-http-client/models';
 
-import { expired } from './grant-store';
+import { expired, type Grant } from './grant-store';
 
 import { useAuthSettingsStore } from '~/stores/settings/auth.store';
+import { keepActiveView } from '~/utils/active-view';
 
 function isSessionRejection(error: unknown) {
   return error instanceof TraktExpiredTokenError || (error instanceof TraktApiResponseError && error.response.status === 401);
 }
 
 /** Hiding a tab stops its wait. Other reads still need the same rotation to finish and save. */
-async function waitForRenewal(task: Promise<void>, ...sources: (AbortSignal | undefined)[]) {
+async function waitForRenewal(task: Promise<boolean>, ...sources: (AbortSignal | undefined)[]) {
   const signals = sources.filter((source): source is AbortSignal => !!source);
   if (!signals.length) return task;
   let cancel: () => void;
@@ -19,20 +20,27 @@ async function waitForRenewal(task: Promise<void>, ...sources: (AbortSignal | un
     else signals.forEach(signal => signal.addEventListener('abort', cancel, { once: true }));
   });
   try {
-    await Promise.race([task, cancelled]);
+    return await Promise.race([task, cancelled]);
   } finally {
     signals.forEach(signal => signal.removeEventListener('abort', cancel));
   }
 }
 
+/** A cancelled reader can detach while the original view completes the shared renewal. */
+function renewRead(session: ReturnType<typeof useAuthSettingsStore>, initial: Grant, signal?: AbortSignal, lifetime?: AbortSignal) {
+  const renewal = keepActiveView(() => session.renewSession(initial));
+  return waitForRenewal(renewal, signal, lifetime);
+}
+
+type SessionReadOptions = { renewed?: boolean; lifetime?: AbortSignal; session?: ReturnType<typeof useAuthSettingsStore> };
+
 /** Only v1 foreground reads use this retry. Writes and clients with their own retry policy must never enter it. */
 async function readSession<Result>(
   read: () => Promise<Result>,
   signal?: AbortSignal,
-  { renewed, lifetime }: { renewed?: boolean; lifetime?: AbortSignal } = {},
+  { renewed, lifetime, session = useAuthSettingsStore() }: SessionReadOptions = {},
 ): Promise<Result> {
-  const session = useAuthSettingsStore();
-  const current = session.sessionOwner(signal);
+  const current = keepActiveView(() => session.sessionOwner(signal));
   const grant = () => {
     const active = session.auth?.trakt;
     if (!current() || !session.isAuthenticated || !active) throw new DOMException('Session changed', 'AbortError');
@@ -49,16 +57,16 @@ async function readSession<Result>(
       if (!current() || !isSessionRejection(error)) throw error;
     }
   }
-  if (!renewed) await waitForRenewal(session.renewSession(initial), signal, lifetime);
+  if (!renewed) await renewRead(session, initial, signal, lifetime);
   const rotated = grant();
   try {
     const result = await read();
     grant();
     return result;
   } catch (error) {
-    if (current() && isSessionRejection(error)) await session.rejectRead(rotated, error);
+    if (current() && isSessionRejection(error)) await keepActiveView(() => session.rejectRead(rotated, error));
     throw error;
   }
 }
 
-export { isSessionRejection, readSession, waitForRenewal };
+export { isSessionRejection, readSession, renewRead, waitForRenewal };

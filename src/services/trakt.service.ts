@@ -56,6 +56,7 @@ import type {
 import type { CalendarQuery, CalendarFeed, CalendarVariant } from '~/models/calendar.model';
 import type { ImagePayload } from '~/models/poster.model';
 import type { SettingsAuth, UserSetting } from '~/models/trakt-service.model';
+import type { SnapshotSource } from '~/services/trakt/profile-snapshots';
 
 import { airingWindow, dayKey } from '~/models/calendar-day.model';
 import { parseMovieProgress, parseShowProgress } from '~/models/progress-snapshot.model';
@@ -64,9 +65,9 @@ import { ErrorService } from '~/services/error.service';
 import { LoadingBarService } from '~/services/loading-bar.service';
 import { Logger } from '~/services/logger.service';
 import { expired, validToken, withSessionTimeout } from '~/services/trakt/grant-store';
-import { clearProfileCache, readProfile, removeLegacyCaches } from '~/services/trakt/profile-cache';
+import { clearProfileCache, ProfileChanged, readProfile, removeLegacyCaches } from '~/services/trakt/profile-cache';
 import { ProfileClients } from '~/services/trakt/profile-clients';
-import { isSessionRejection, readSession } from '~/services/trakt/session-read';
+import { isSessionRejection, readSession, renewRead } from '~/services/trakt/session-read';
 import { DeviceClient, exchangeToken } from '~/services/trakt/token';
 import { tmdbClientSettings } from '~/settings/tmdb.api';
 import { tmdbUsedApi } from '~/settings/tmdb.used.api';
@@ -86,17 +87,36 @@ function readOptions(options: Pick<RequestInit, 'cache'> = {}) {
   return { ...options, [MANAGED_READ]: true };
 }
 
-/** Keep cancellation active until the response body has finished reading. */
-async function progressResponse<T>(request: CancellablePromise<{ json: () => Promise<T> }>, signal?: AbortSignal) {
-  const cancel = () => request.cancel();
-  if (signal?.aborted) cancel();
-  else signal?.addEventListener('abort', cancel, { once: true });
-  try {
-    const response = await request;
-    return { data: await response.json() };
-  } finally {
-    signal?.removeEventListener('abort', cancel);
-  }
+type SnapshotRequest = (options: ReturnType<typeof readOptions>) => CancellablePromise<{ json: () => Promise<unknown>; pagination?: unknown }>;
+
+/** Bind the initiating session before cache lookup. Only a cache miss needs a live grant. */
+function snapshotRead(owner: ProfileClients, createRequest: SnapshotRequest): SnapshotSource {
+  const session = useAuthSettingsStore();
+  if (session.user !== owner.account || owner.signal.aborted) throw new ProfileChanged();
+  const initial = session.auth?.trakt;
+  let renewed = false;
+  return {
+    reconcile: async signal => {
+      if (!initial || !session.isAuthenticated || owner.signal.aborted) throw new ProfileChanged();
+      renewed = await renewRead(session, initial, signal, owner.signal);
+    },
+    load: signal =>
+      readSession(
+        async () => {
+          const request = createRequest(readOptions({ cache: 'no-store' }));
+          const cancel = () => request.cancel();
+          signal.addEventListener('abort', cancel, { once: true });
+          try {
+            const response = await request;
+            return { data: await response.json(), pagination: response.pagination };
+          } finally {
+            signal.removeEventListener('abort', cancel);
+          }
+        },
+        signal,
+        { lifetime: owner.signal, session, renewed },
+      ),
+  };
 }
 
 const shouldEvict = (cache?: CacheResponse<unknown>, date?: string | number | Date): boolean => {
@@ -357,17 +377,7 @@ export class TraktService {
     const input = { ...query, pagination: query.pagination && { ...query.pagination } };
     return owner.history.read(
       input,
-      async active => {
-        const request = owner.trakt.sync.history.get(input, { cache: 'no-store' });
-        const cancel = () => request.cancel();
-        active.addEventListener('abort', cancel, { once: true });
-        try {
-          const response = await request;
-          return { data: await response.json(), pagination: response.pagination };
-        } finally {
-          active.removeEventListener('abort', cancel);
-        }
-      },
+      snapshotRead(owner, options => owner.trakt.sync.history.get(input, options)),
       force,
       signal,
       loaded,
@@ -478,7 +488,7 @@ export class TraktService {
         const result = await profile.snapshots.watchedShows.read({
           key: String(showId),
           parse: parseShowProgress,
-          load: active => progressResponse(profile.trakt.shows.progress.watched({ id: showId, specials: true, count_specials: true }), active),
+          ...snapshotRead(profile, init => profile.trakt.shows.progress.watched({ id: showId, specials: true, count_specials: true }, init)),
           error: 'Invalid show watched progress',
           force: options?.force,
           retention: options?.retention,
@@ -491,7 +501,7 @@ export class TraktService {
         const result = await profile.snapshots.collectedShows.read({
           key: String(showId),
           parse: parseShowProgress,
-          load: active => progressResponse(profile.trakt.shows.progress.collection({ id: showId, specials: true, count_specials: true }), active),
+          ...snapshotRead(profile, init => profile.trakt.shows.progress.collection({ id: showId, specials: true, count_specials: true }, init)),
           error: 'Invalid show collection progress',
           force: options?.force,
           retention: options?.retention,
@@ -506,7 +516,7 @@ export class TraktService {
         const result = await profile.snapshots.watchedMovies.read({
           key: 'all',
           parse: parseMovieProgress,
-          load: active => progressResponse(profile.trakt.sync.watched({ type: 'movies' }), active),
+          ...snapshotRead(profile, init => profile.trakt.sync.watched({ type: 'movies' }, init)),
           error: 'Invalid movie watched progress',
           force,
           signal,
@@ -518,7 +528,7 @@ export class TraktService {
         const result = await profile.snapshots.collectedMovies.read({
           key: 'all',
           parse: parseMovieProgress,
-          load: active => progressResponse(profile.trakt.sync.collection.get({ type: 'movies' }), active),
+          ...snapshotRead(profile, init => profile.trakt.sync.collection.get({ type: 'movies' }, init)),
           error: 'Invalid movie collection progress',
           force,
           signal,
