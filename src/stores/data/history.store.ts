@@ -1,13 +1,15 @@
 import { TraktApiExtended } from '@dvcol/trakt-http-client/models';
 
 import { defineStore, storeToRefs } from 'pinia';
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, reactive, ref, shallowRef, watch } from 'vue';
 
 import type { TraktHistory, TraktHistoryGetQuery } from '@dvcol/trakt-http-client/models';
 
+import type { HistoryDays, HistoryRange, HistoryTimes, SavedHistoryRange } from '~/models/history-range.model';
 import type { StorePagination } from '~/models/pagination.model';
 import type { ErrorDictionary } from '~/utils/retry.utils';
 
+import { dayRange, exactRange, restoreRange } from '~/models/history-range.model';
 import { PageSize } from '~/models/page-size.model';
 import { ErrorService } from '~/services/error.service';
 import { Logger } from '~/services/logger.service';
@@ -30,12 +32,10 @@ const HistoryStoreConstants = {
   Store: 'data.history',
 } as const;
 
-type HistoryState = {
+type HistoryState = SavedHistoryRange & {
   pageSize: number;
   extended: boolean;
   init: boolean;
-  historyStart?: Date | number;
-  historyEnd?: Date | number;
 };
 
 export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
@@ -50,8 +50,9 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
 
   const searchHistory = ref('');
 
-  const historyStart = ref<Date | undefined>(undefined);
-  const historyEnd = ref<Date | undefined>(undefined);
+  const range = shallowRef<HistoryRange>();
+  const historyStart = computed(() => range.value?.start);
+  const historyEnd = computed(() => range.value?.end);
 
   const threshold = ref(4);
 
@@ -61,6 +62,7 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
   const saveState = async () =>
     storage.local.set<HistoryState>(HistoryStoreConstants.Store, {
       pageSize: pageSize.value,
+      historyDays: range.value?.days ?? (historyStart.value || historyEnd.value ? 'instant' : undefined),
       historyStart: historyStart.value?.getTime(),
       historyEnd: historyEnd.value?.getTime(),
       extended: extended.value,
@@ -71,8 +73,7 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
     const restored = await storage.local.get<HistoryState>(HistoryStoreConstants.Store);
 
     if (restored?.pageSize !== undefined) pageSize.value = restored.pageSize;
-    if (restored?.historyStart) historyStart.value = new Date(restored.historyStart);
-    if (restored?.historyEnd) historyEnd.value = new Date(restored.historyEnd);
+    range.value = restoreRange(restored);
     if (restored?.extended) extended.value = restored.extended;
     if (restored?.init) init.value = restored.init;
   };
@@ -81,8 +82,7 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
     history.value = [];
     pagination.value = {};
     searchHistory.value = '';
-    historyStart.value = undefined;
-    historyEnd.value = undefined;
+    range.value = undefined;
     clearProxy(historyErrors);
     clearProxy(historyDictionary);
   };
@@ -93,12 +93,7 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
 
   const { isAuthenticated } = useAuthSettingsStoreRefs();
   const { evicted } = useActivityStore();
-  const fetchHistory = async ({
-    page,
-    limit = pageSize.value,
-    start = historyStart.value,
-    end = historyEnd.value,
-  }: { page?: number; limit?: number; start?: Date; end?: Date } = {}) => {
+  const fetchHistory = async (options: HistoryTimes & { page?: number; limit?: number } = {}) => {
     if (!isAuthenticated.value) {
       Logger.error('Cannot fetch history, user is not authenticated');
       return;
@@ -107,6 +102,18 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
       Logger.warn('Already fetching history');
       return;
     }
+    let { page } = options;
+    const { limit = pageSize.value } = options;
+    if (range.value?.days) {
+      const current = dayRange(range.value.days);
+      if (current?.start?.getTime() !== historyStart.value?.getTime() || current?.end?.getTime() !== historyEnd.value?.getTime()) {
+        range.value = current;
+        page = undefined;
+      }
+    }
+    const times = exactRange({ start: options.start ?? historyStart.value, end: options.end ?? historyEnd.value });
+    if (!times) return;
+    const { start, end } = times;
     if (firstLoad.value) firstLoad.value = false;
 
     Logger.debug('Fetching History', { page, limit, start, end });
@@ -135,11 +142,11 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
     }
   };
 
-  const setHistoryRange = async ({ start, end }: { start?: Date; end?: Date } = {}) => {
-    if (start === historyStart.value && end === historyEnd.value) return;
-    historyStart.value = start;
-    historyEnd.value = end;
-    await fetchHistory({ start, end });
+  const setHistoryRange = async (selection: HistoryDays | HistoryTimes = {}) => {
+    const next = 'first' in selection ? dayRange(selection) : exactRange(selection);
+    if (!next || (!next.start && !next.end && !historyStart.value && !historyEnd.value)) return;
+    range.value = next;
+    await fetchHistory();
     await saveState();
   };
 
