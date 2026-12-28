@@ -176,8 +176,9 @@ export const useBadgeStore = defineStore(BadgeStoreConstants.Store, () => {
   };
 
   const { isProgressEnabled } = useExtensionSettingsStoreRefs();
-  const initBadgeStore = async () => {
+  const initBadgeStore = async (signal?: AbortSignal) => {
     await restoreState();
+    if (signal?.aborted) return;
 
     watch(
       enableBadge,

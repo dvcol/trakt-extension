@@ -150,8 +150,9 @@ export const useWatchingStore = defineStore(WatchingStoreConstants.Store, () => 
 
   let unsub: () => void | undefined;
   const interval = ref<ReturnType<typeof setInterval>>();
-  const initWatchingStore = async () => {
+  const initWatchingStore = async (signal?: AbortSignal) => {
     await restoreState();
+    if (signal?.aborted) return;
     watch(
       polling,
       async () => {
@@ -159,6 +160,7 @@ export const useWatchingStore = defineStore(WatchingStoreConstants.Store, () => 
         if (!polling.value) return;
         if (document.hidden) return;
         if (isAuthenticated.value) await fetchWatching();
+        if (signal?.aborted) return;
         interval.value = setInterval(() => {
           if (!isAuthenticated.value) return;
           return fetchWatching();

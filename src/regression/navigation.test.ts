@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp, effectScope, nextTick, ref } from 'vue';
 import { createMemoryHistory, createRouter as createMemoryRouter } from 'vue-router';
 
-import { expectedOutcome } from './fixtures';
+import { deferred, expectedOutcome } from './fixtures';
 
 import type { Pinia } from 'pinia';
 
@@ -18,6 +18,8 @@ import { useRouterStore } from '~/stores/router.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
 
 const { openPopup, send } = vi.hoisted(() => ({ openPopup: vi.fn(), send: vi.fn() }));
+const initExtensionSettingsStore = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+const waitForAuth = vi.hoisted(() => vi.fn(() => Promise.resolve(true)));
 vi.mock('@dvcol/web-extension-utils/chrome/action', () => ({ openPopup }));
 vi.mock('@dvcol/web-extension-utils/chrome/context', () => ({ context: undefined }));
 vi.mock('@dvcol/web-extension-utils/chrome/runtime', () => ({ runtime: {}, chromeRuntimeId: 'fixture' }));
@@ -27,11 +29,18 @@ vi.mock('@dvcol/web-extension-utils/chrome/message', () => ({ sendMessageEvent: 
 vi.mock('~/router/routes', () => ({ routes: ['calendar', 'history', 'search'].map(name => ({ name, path: `/${name}`, component: {} })) }));
 vi.mock('~/stores/app-state.store', () => ({ useAppStateStoreRefs: () => ({ waitAppReady: ref(Promise.resolve(true)) }) }));
 vi.mock('~/stores/settings/auth.store', () => ({
-  useAuthSettingsStoreRefs: () => ({ waitAuthReady: ref(Promise.resolve(true)), isAuthenticated: ref(true) }),
+  useAuthSettingsStoreRefs: () => ({
+    waitAuthReady: {
+      get value() {
+        return waitForAuth();
+      },
+    },
+    isAuthenticated: ref(true),
+  }),
 }));
 vi.mock('~/stores/settings/extension.store', () => ({
   useExtensionSettingsStoreRefs: () => ({ restoreRoute: ref(true), restorePanel: ref(true), defaultTab: ref('search') }),
-  useExtensionSettingsStore: () => ({ initExtensionSettingsStore: vi.fn().mockResolvedValue(undefined) }),
+  useExtensionSettingsStore: () => ({ initExtensionSettingsStore }),
 }));
 vi.mock('~/services/trakt.service', () => ({ TraktService: { search: vi.fn() } }));
 vi.mock('~/services/logger.service', () => ({ Logger: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
@@ -60,6 +69,57 @@ describe('navigation and Chrome selections', () => {
     localStorage.clear();
     send.mockReset();
     openPopup.mockReset();
+    initExtensionSettingsStore.mockClear();
+    waitForAuth.mockReset();
+  });
+
+  it('#259 ignores delayed route restoration and navigation after removal', async () => {
+    expect.assertions(3);
+    const startup = new AbortController();
+    const route = deferred<undefined>();
+    const store = useRouterStore();
+    vi.spyOn(store, 'restoreLastRoute').mockReturnValueOnce(route.promise);
+    const save = vi.spyOn(store, 'setLastRoute');
+    const scope = effectScope();
+    const router = scope.run(() => createRouter({ baseUrl: '/', signal: startup.signal }))!;
+    try {
+      startup.abort();
+      route.resolve(undefined);
+      await vi.advanceTimersByTimeAsync(1);
+      await router.push('/history');
+      expect(initExtensionSettingsStore).not.toHaveBeenCalled();
+      expect(router.currentRoute.value.path).toBe('/');
+      expect(save).not.toHaveBeenCalled();
+    } finally {
+      scope.stop();
+    }
+  });
+
+  it('#259 settles navigation when removal interrupts an unresolved gate', async () => {
+    expect.assertions(3);
+    const startup = new AbortController();
+    const route = deferred<undefined>();
+    const login = deferred<boolean>();
+    waitForAuth.mockReturnValue(login.promise);
+    const store = useRouterStore();
+    vi.spyOn(store, 'restoreLastRoute').mockReturnValueOnce(route.promise);
+    const save = vi.spyOn(store, 'setLastRoute');
+    const scope = effectScope();
+    const router = scope.run(() => createRouter({ baseUrl: '/', signal: startup.signal }))!;
+    try {
+      const navigation = router.push('/history');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(waitForAuth).toHaveBeenCalledExactlyOnceWith();
+      startup.abort();
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(Promise.race([navigation, Promise.resolve('pending')])).resolves.toBeInstanceOf(Error);
+      expect(save).not.toHaveBeenCalled();
+    } finally {
+      startup.abort();
+      login.resolve(true);
+      route.resolve(undefined);
+      scope.stop();
+    }
   });
 
   it.each(['/', '/calendar'])('#226 retains an explicit destination when launching at %s', async path => {

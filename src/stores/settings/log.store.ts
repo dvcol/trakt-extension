@@ -35,8 +35,9 @@ export const useLogStore = defineStore(LogStoreConstants.Store, () => {
   };
 
   let subs: (() => void)[] = [];
-  const initLogStore = async () => {
+  const initLogStore = async (signal?: AbortSignal) => {
     await restoreState();
+    if (signal?.aborted) return;
     subs.push(storage.sync.listen(getChangeCallback('sync')));
     subs.push(storage.local.listen(getChangeCallback('local')));
   };

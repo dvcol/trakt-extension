@@ -147,8 +147,9 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
   const getMovieHistory = (id: number) => getHistory(id, 'movie');
   const getEpisodeHistory = (id: number) => getHistory(id, 'episode');
 
-  const initHistoryStore = async () => {
+  const initHistoryStore = async (signal?: AbortSignal) => {
     await restoreState();
+    if (signal?.aborted) return;
 
     watch(pageSize, async () => {
       await fetchHistory();

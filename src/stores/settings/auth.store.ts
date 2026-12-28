@@ -90,8 +90,9 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
   /**
    * Restore a specific user from chrome storage
    */
-  const syncRestoreUser = async () => {
+  const syncRestoreUser = async (signal?: AbortSignal) => {
     const account = await storage.sync.get<string>(AuthStoreConstants.SyncLastUser);
+    if (signal?.aborted) return;
     return setCurrentUser(account);
   };
 
@@ -152,12 +153,13 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
     return auths;
   };
 
-  const loginNewUser = async (query: { code: string; simkl?: boolean }) => {
+  const loginNewUser = async (query: { code: string; simkl?: boolean }, signal?: AbortSignal) => {
     try {
       loading.value = true;
       if (query.simkl) {
         Logger.debug('Logging in with Simkl');
-        await syncRestoreUser();
+        await syncRestoreUser(signal);
+        if (signal?.aborted) return;
         if (user.value === defaultUser) {
           Logger.error('Cannot login with Simkl, user is not set');
           return;
@@ -176,19 +178,21 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
   };
 
   let unsub: (() => void) | undefined;
-  const initAuthStore = async () => {
+  const initAuthStore = async (signal?: AbortSignal) => {
     await syncRestoreAuths();
+    if (signal?.aborted) return;
 
     const query: RecursiveRecord = { ...routeParam.value };
     // if the route has a query param, clear them for next time
     if (routeParam.value) setRouteParam(undefined);
 
     if (isLoginAuthResponseSuccess(query)) {
-      await loginNewUser(query);
+      await loginNewUser(query, signal);
     } else {
-      await syncRestoreUser();
+      await syncRestoreUser(signal);
     }
 
+    if (signal?.aborted) return;
     unsub = TraktService.listen();
 
     setReady();

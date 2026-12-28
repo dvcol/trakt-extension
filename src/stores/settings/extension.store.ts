@@ -324,9 +324,10 @@ export const useExtensionSettingsStore = defineStore(ExtensionSettingsConstants.
     return replaceMeta(oldThemeColor);
   };
 
-  const initExtensionSettingsStore = async () => {
+  const initExtensionSettingsStore = async (signal?: AbortSignal) => {
     if (initialized.value) return initialized.value;
     initialized.value = Promise.all([restoreState(), restoreDefaultTab()]).then(() => {
+      if (signal?.aborted) return false;
       changeBrand().catch(err => Logger.error('Failed to change brand', { err }));
       return true;
     });
