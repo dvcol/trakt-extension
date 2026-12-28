@@ -12,11 +12,12 @@ import ReleasesComponent from '~/components/views/releases/ReleasesComponent.vue
 import labels from '~/i18n/en/common/calendar.json';
 import { dayKey } from '~/models/calendar-day.model';
 
-const { calendar, releases, regions, notify, restore } = vi.hoisted(() => ({
+const { calendar, releases, regions, notify, save, restore } = vi.hoisted(() => ({
   calendar: vi.fn(),
   releases: vi.fn(),
   regions: vi.fn(),
   notify: vi.fn(),
+  save: vi.fn(),
   restore: vi.fn(),
 }));
 const user = ref('viewer');
@@ -27,7 +28,7 @@ vi.mock('~/services/trakt.service', () => ({ TraktService: { calendar, releases:
 vi.mock('~/services/logger.service', () => ({ Logger: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('~/services/error.service', () => ({ ErrorService: { registerDictionary: vi.fn() } }));
 vi.mock('~/services/notification.service', () => ({ NotificationService: { error: notify } }));
-vi.mock('~/utils/browser/browser-storage.utils', () => ({ storage: { local: { get: restore, set: vi.fn(async () => {}) } } }));
+vi.mock('~/utils/browser/browser-storage.utils', () => ({ storage: { local: { get: restore, set: save } } }));
 vi.mock('~/stores/settings/auth.store', () => ({ useAuthSettingsStoreRefs: () => ({ user, isAuthenticated }) }));
 vi.mock('~/stores/data/activity.store', () => ({ useActivityStore: () => activity }));
 vi.mock('~/services/router.service', () => ({}));
@@ -69,6 +70,11 @@ const dates = (rows: { date: Date }[]) => rows.map(row => dayKey(row.date));
 const sequence = (start: string, days: number) =>
   Array.from({ length: days }, (_, index) => new Date(Date.parse(start) + index * 86400000).toISOString().slice(0, 10));
 
+const visibility = (hidden: boolean) => {
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(hidden);
+  document.dispatchEvent(new Event('visibilitychange'));
+};
+
 describe('calendar windows', () => {
   let pinia: Pinia;
   beforeEach(() => {
@@ -87,6 +93,7 @@ describe('calendar windows', () => {
     activity.calendarRevision = 0;
     calendar.mockImplementation(async (_query, type) => (type === 'movies' ? [movie] : []));
     releases.mockResolvedValue(page());
+    save.mockResolvedValue(undefined);
     restore.mockResolvedValue({ weeks: 1, region: france });
     regions.mockResolvedValue([france, japan]);
   });
@@ -382,6 +389,251 @@ describe('calendar windows', () => {
       active.value = true;
       await vi.advanceTimersByTimeAsync(1);
       expect(offsets()).toStrictEqual([10.5 * 145]);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it.each(['picked', 'midnight', 'filter'] as const)('replays an activity change during a %s update', async mode => {
+    expect.assertions(6);
+    vi.setSystemTime(new Date(2026, 11, 27, 23, 59, 59));
+    const store = useCalendarStore();
+    const wrapper = mount(CalendarComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      const held = Promise.withResolvers<never[]>();
+      const surface = wrapper.getComponent({ name: 'ListSurface' });
+      if (mode === 'filter') store.filter = 'Moonrise';
+      else {
+        surface.vm.$emit('onScrollOutOfView', { ref: document.createElement('div') });
+        calendar.mockReturnValueOnce(held.promise);
+        if (mode === 'picked') {
+          store.filter = 'Moonrise';
+          store.clearState(new Date(2026, 11, 14), false);
+          store.filter = '';
+        } else await vi.advanceTimersByTimeAsync(1200);
+      }
+      await nextTick();
+      expect(store.loading).toBe(mode !== 'filter');
+      activity.calendarRevision += 1;
+      evicted.calendar = true;
+      await nextTick();
+      store.filter = '';
+      await vi.advanceTimersByTimeAsync(50);
+      if (mode !== 'filter') held.reject(new Error('late'));
+      await vi.advanceTimersByTimeAsync(50);
+      const requested = { picked: '2026-12-07', midnight: '2026-12-21', filter: '2026-12-20' }[mode];
+      expect(calendar.mock.calls.at(-1)?.[0].start_date).toBe(requested);
+      expect(calendar).toHaveBeenCalledTimes(mode === 'filter' ? 4 : 6);
+      expect(dates(store.calendar)).toStrictEqual(sequence(requested, 14));
+      expect([store.replacing, store.loading, evicted.calendar]).toStrictEqual([false, false, false]);
+      expect(store.failed).toBeUndefined();
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it.each(['calendar', 'releases'] as const)('restores a pinned %s day in a different time zone after restart', async route => {
+    expect.assertions(5);
+    vi.stubEnv('TZ', 'Asia/Tokyo');
+    const chosen = new Date(2026, 11, 14);
+    const store = route === 'calendar' ? useCalendarStore() : useReleasesStore();
+    store.clearState(chosen);
+    const state = save.mock.calls.at(-1)?.[1];
+    expect(state).toMatchObject({ center: chosen.getTime(), centerDay: '2026-12-14' });
+    vi.stubEnv('TZ', 'America/Los_Angeles');
+    store.syncDay();
+    expect(dayKey(store.center)).toBe('2026-12-14');
+    disposePinia(pinia);
+    pinia = createPinia();
+    setActivePinia(pinia);
+    restore.mockResolvedValue(state);
+    await (route === 'calendar' ? useCalendarStore().initCalendarStore() : useReleasesStore().restoreState());
+    const selected = route === 'calendar' ? useCalendarStore() : useReleasesStore();
+    expect(dayKey(selected.center)).toBe('2026-12-14');
+    expect(selected.savedCenter?.getDate()).toBe(14);
+    restore.mockResolvedValue({ ...state, centerDay: '2026-02-31' });
+    await (route === 'calendar' ? useCalendarStore().initCalendarStore() : useReleasesStore().restoreState());
+    expect(dayKey(selected.center)).toBe(dayKey(chosen));
+  });
+
+  describe.each(['calendar', 'releases'] as const)('local day in %s', route => {
+    const setup = async () => {
+      const events = useCalendarStore();
+      const movies = useReleasesStore();
+      await movies.restoreState();
+      const store = route === 'calendar' ? events : movies;
+      const view = route === 'calendar' ? CalendarComponent : ReleasesComponent;
+      const rows = () => (route === 'calendar' ? events.calendar : movies.releases);
+      const reads = () =>
+        route === 'calendar'
+          ? calendar.mock.calls.filter(([, type]) => type === 'movies').map(([q]) => q.start_date)
+          : releases.mock.calls.map(([q]) => dayKey(q.from));
+      return { store, view, rows, reads };
+    };
+
+    it.each(['midnight', 'resume', 'restore', 'activate'] as const)('advances once on %s and stops listening on unmount', async reason => {
+      expect.assertions(7);
+      vi.setSystemTime(new Date(2026, 11, 27, 23, 59, 59));
+      const { store, view, rows, reads } = await setup();
+      const active = ref(true);
+      const wrapper = mount({ setup: () => () => h(KeepAlive, null, { default: () => (active.value ? h(view) : h('div')) }) });
+      try {
+        await vi.advanceTimersByTimeAsync(1);
+        expect(reads()).toStrictEqual(['2026-12-20']);
+        if (reason === 'activate') active.value = false;
+        if (reason === 'resume') visibility(true);
+        await nextTick();
+        if (reason === 'restore') vi.setSystemTime(new Date(2026, 11, 28, 8));
+        else await vi.advanceTimersByTimeAsync(1100);
+        const inactive = reason !== 'midnight';
+        expect(reads()).toHaveLength(inactive ? 1 : 2);
+        if (reason === 'restore') window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+        if (reason === 'resume') visibility(false);
+        if (reason === 'activate') active.value = true;
+        await vi.advanceTimersByTimeAsync(20);
+        expect(dayKey(store.center)).toBe('2026-12-28');
+        expect(store.savedCenter).toBeUndefined();
+        expect(reads()).toStrictEqual(['2026-12-20', '2026-12-21']);
+        expect(dates(rows())).toStrictEqual(sequence('2026-12-21', 14));
+      } finally {
+        wrapper.unmount();
+        vi.restoreAllMocks();
+      }
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+      await vi.advanceTimersByTimeAsync(86400000);
+      expect(reads()).toHaveLength(2);
+    });
+
+    it('keeps an explicit local day across midnight until returning to Today', async () => {
+      expect.assertions(7);
+      vi.setSystemTime(new Date(2026, 11, 27, 23, 59, 59));
+      const { store, view, reads, rows } = await setup();
+      const chosen = new Date(2026, 11, 27);
+      store.clearState(chosen, false);
+      chosen.setDate(13);
+      const wrapper = mount(view);
+      try {
+        await vi.advanceTimersByTimeAsync(1500);
+        expect(dayKey(store.center)).toBe('2026-12-27');
+        expect(store.today).toBe('2026-12-28');
+        expect(reads()).toStrictEqual(['2026-12-20']);
+        store.clearState(undefined, false);
+        await vi.advanceTimersByTimeAsync(50);
+        expect(dayKey(store.center)).toBe('2026-12-28');
+        expect(dates(rows())).toStrictEqual(sequence('2026-12-21', 14));
+        store.clearState(undefined, false);
+        await vi.advanceTimersByTimeAsync(50);
+        expect(reads()).toStrictEqual(['2026-12-20', '2026-12-21', '2026-12-21']);
+        expect(offsets()).toStrictEqual([1015, 1015, 1015]);
+      } finally {
+        wrapper.unmount();
+      }
+    });
+
+    it('discards a held edge that finishes after midnight and retries the new day', async () => {
+      expect.assertions(7);
+      vi.setSystemTime(new Date(2026, 11, 27, 23, 59, 59));
+      const { store, view, reads, rows } = await setup();
+      const wrapper = mount(view);
+      try {
+        await vi.advanceTimersByTimeAsync(5);
+        const previous = rows();
+        const held = Promise.withResolvers<never>();
+        const provider = route === 'calendar' ? calendar : releases;
+        provider.mockReturnValueOnce(held.promise);
+        const surface = wrapper.getComponent({ name: 'ListSurface' });
+        surface.vm.$emit('onScrollTop');
+        await vi.advanceTimersByTimeAsync(350);
+        surface.vm.$emit('onPendingScroll', 'end');
+        provider.mockRejectedValueOnce(new Error('offline'));
+        await vi.advanceTimersByTimeAsync(1000);
+        held.reject(new Error('late'));
+        await nextTick();
+        expect(store.failed).toBe('reload');
+        expect(rows()).toBe(previous);
+        expect(reads()).toStrictEqual(['2026-12-20', '2026-12-06', '2026-12-21']);
+        expect(dayKey(store.center)).toBe('2026-12-28');
+        await wrapper.get('button').trigger('click');
+        await vi.advanceTimersByTimeAsync(5);
+        expect(dates(rows())).toStrictEqual(sequence('2026-12-21', 14));
+        expect(store.failed).toBeUndefined();
+        expect(offsets()).toStrictEqual([1015, 1015]);
+      } finally {
+        wrapper.unmount();
+      }
+    });
+  });
+
+  it.each(['before', 'same tick', 'during', 'again'] as const)('replays the final picked day once when filtering %s', async mode => {
+    expect.assertions(6);
+    const store = useCalendarStore();
+    const wrapper = mount(CalendarComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      const previous = store.calendar;
+      const held = Promise.withResolvers<never[]>();
+      const reads = () => calendar.mock.calls.filter(([, type]) => type === 'movies').map(([q]) => q.start_date);
+      if (mode === 'before' || mode === 'again') store.filter = 'no match';
+      if (mode === 'during') {
+        calendar.mockReturnValueOnce(held.promise);
+        wrapper.getComponent({ name: 'ListSurface' }).vm.$emit('onScrollBottom');
+        await vi.advanceTimersByTimeAsync(10);
+        store.filter = 'Moonrise';
+      }
+      if (mode !== 'same tick') {
+        store.clearState(new Date(2026, 11, 13), false);
+        await nextTick();
+      }
+      store.clearState(new Date(2026, 11, 14), false);
+      if (mode === 'same tick') store.filter = 'nothing';
+      await nextTick();
+      expect(store.calendar).toBe(previous);
+      expect(reads()).toStrictEqual(mode === 'during' ? ['2026-12-20', '2027-01-03'] : ['2026-12-20']);
+      scrollTo.mockClear();
+      if (mode === 'again') calendar.mockReturnValueOnce(held.promise);
+      store.filter = '';
+      await vi.advanceTimersByTimeAsync(25);
+      if (mode === 'again') {
+        store.filter = 'no match';
+        held.resolve([]);
+        await vi.advanceTimersByTimeAsync(50);
+        store.filter = '';
+      } else held.resolve([]);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(dayKey(store.center)).toBe('2026-12-14');
+      expect(reads().slice(mode === 'during' ? 2 : 1)).toStrictEqual(['2026-12-07']);
+      expect(dates(store.calendar)).toStrictEqual(sequence('2026-12-07', 14));
+      expect(offsets().at(-1)).toBe(1015);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('keeps a failed selection until retry instead of reloading old dates on scroll', async () => {
+    expect.assertions(6);
+    const store = useCalendarStore();
+    const wrapper = mount(CalendarComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      const previous = store.calendar;
+      store.filter = 'Moonrise';
+      store.clearState(new Date(2026, 11, 14), false);
+      calendar.mockRejectedValueOnce(new Error('offline'));
+      store.filter = '';
+      await vi.advanceTimersByTimeAsync(1);
+      expect(store.failed).toBe('reload');
+      expect(store.calendar).toBe(previous);
+      const surface = wrapper.getComponent({ name: 'ListSurface' });
+      surface.vm.$emit('onScrollTop');
+      surface.vm.$emit('onScrollBottom');
+      await vi.advanceTimersByTimeAsync(5);
+      expect(calendar).toHaveBeenCalledTimes(4);
+      await wrapper.get('button').trigger('click');
+      await vi.advanceTimersByTimeAsync(5);
+      expect(calendar.mock.calls.at(-1)?.[0].start_date).toBe('2026-12-07');
+      expect(dates(store.calendar)).toStrictEqual(sequence('2026-12-07', 14));
+      expect(offsets()).toStrictEqual([1015, 1015]);
     } finally {
       wrapper.unmount();
     }

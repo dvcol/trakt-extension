@@ -1,7 +1,7 @@
 import { defineStore, storeToRefs } from 'pinia';
 import { computed, ref, watch } from 'vue';
 
-import { dayKey, validCenter, validWeeks } from '~/models/calendar-day.model';
+import { dayKey, releaseDay, validCenter, validWeeks } from '~/models/calendar-day.model';
 import { parseCalendar, type CalendarQuery, type CalendarEvent } from '~/models/calendar.model';
 import { Logger } from '~/services/logger.service';
 import { TraktService } from '~/services/trakt.service';
@@ -17,6 +17,7 @@ const CalendarStoreConstants = {
 
 type CalendarState = {
   center?: number;
+  centerDay?: string;
   weeks: number;
   extended?: boolean;
 };
@@ -36,14 +37,10 @@ export const useCalendarStore = defineStore(CalendarStoreConstants.Store, () => 
 
   const weeks = ref(1);
 
-  const savedCenter = ref<Date>();
-  const center = computed(() => savedCenter.value ?? new Date());
-
   const filter = ref('');
   const coverage = useCalendarWindow({
     source: 'calendar',
     canRead: () => !filter.value,
-    center,
     weeks,
     read: ({ startDate, days }, _signal, retry) => {
       const query: CalendarQuery = { start_date: dayKey(startDate), days };
@@ -51,11 +48,13 @@ export const useCalendarStore = defineStore(CalendarStoreConstants.Store, () => 
       return fetchCalendarData(query, retry);
     },
   });
+  const { center, savedCenter, today, syncDay, replacing } = coverage;
   const { items: calendar, startCalendar, endCalendar, loading, progress, failed } = coverage;
 
   const saveState = async () => {
     return storage.local.set<CalendarState>(CalendarStoreConstants.Store, {
       center: savedCenter.value?.getTime(),
+      centerDay: savedCenter.value && dayKey(savedCenter.value),
       weeks: weeks.value,
       extended: extended.value,
     });
@@ -63,9 +62,11 @@ export const useCalendarStore = defineStore(CalendarStoreConstants.Store, () => 
 
   const clearState = (date?: Date, save = true) => {
     if (date && !validCenter(date, weeks.value)) return;
-    coverage.reset();
-    if (!date) filter.value = '';
-    savedCenter.value = date;
+    if (!date) {
+      coverage.reset();
+      filter.value = '';
+    }
+    coverage.select(date);
     if (!save) return;
     saveState().catch(e => Logger.error('Failed to save calendar state', e));
   };
@@ -80,7 +81,8 @@ export const useCalendarStore = defineStore(CalendarStoreConstants.Store, () => 
       weeks.value = restored.weeks;
     }
     if (restored?.extended) extended.value = restored.extended;
-    if (typeof restored?.center === 'number') clearState(new Date(restored.center), false);
+    // Older versions only saved an instant. Preserve it for rollback.
+    if (typeof restored?.center === 'number') clearState(releaseDay(restored.centerDay) ?? new Date(restored.center), false);
   };
 
   const { isAuthenticated, user } = useAuthSettingsStoreRefs();
@@ -109,6 +111,7 @@ export const useCalendarStore = defineStore(CalendarStoreConstants.Store, () => 
   );
 
   const fetchCalendar = async (mode: CalendarDirection = 'reload') => {
+    syncDay();
     if (!isAuthenticated.value || filter.value) return false;
     const { signal } = coverage;
     if (!(await coverage.fetchWindow(mode)) || signal.aborted) return false;
@@ -132,7 +135,10 @@ export const useCalendarStore = defineStore(CalendarStoreConstants.Store, () => 
     invalidation,
     calendar,
     center,
-    savedCenter: computed(() => savedCenter.value),
+    savedCenter,
+    today,
+    syncDay,
+    replacing,
     startCalendar,
     endCalendar,
     filter,

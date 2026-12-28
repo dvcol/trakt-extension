@@ -12,7 +12,7 @@ import { computed, ref, watch, onScopeDispose } from 'vue';
 
 import type { CalendarItem } from '~/stores/composable/use-calendar';
 
-import { releaseDay, validCenter, validWeeks } from '~/models/calendar-day.model';
+import { dayKey, releaseDay, validCenter, validWeeks } from '~/models/calendar-day.model';
 import { ListScrollItemType } from '~/models/list-scroll.model';
 import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
@@ -39,6 +39,7 @@ type ReleaseState = {
   date?: number;
   weeks: number;
   center?: number;
+  centerDay?: string;
   region?: TmdbConfigurationCounty;
   releaseType: TmdbMovieReleaseTypes;
 };
@@ -79,8 +80,6 @@ const parseData = ({
 
 export const useReleasesStore = defineStore(ReleasesStoreConstants.Store, () => {
   const weeks = ref(1);
-  const savedCenter = ref<Date>();
-  const center = computed(() => savedCenter.value ?? new Date());
 
   const regionLoading = ref(true);
   // A navbar refresh is optional when a validated region is already available.
@@ -95,7 +94,6 @@ export const useReleasesStore = defineStore(ReleasesStoreConstants.Store, () => 
 
   const coverage = useCalendarWindow({
     source: 'releases',
-    center,
     weeks,
     read: async ({ startDate, endDate }, signal, retry) => {
       const query = { from: startDate, to: endDate, region: region.value?.iso_3166_1, release: [releaseType.value] };
@@ -116,10 +114,18 @@ export const useReleasesStore = defineStore(ReleasesStoreConstants.Store, () => 
       return entries;
     },
   });
+  const { center, savedCenter, today, syncDay, replacing } = coverage;
   const { items: releases, startCalendar, endCalendar } = coverage;
   const loading = computed(() => regionRequest.value === 'pending' || coverage.loading.value);
   const progress = computed(() => (regionRequest.value === 'pending' ? 'reload' : coverage.progress.value));
   const failed = computed(() => (regionRequest.value === 'failed' ? 'reload' : coverage.failed.value));
+  watch(
+    center,
+    () => {
+      regionRequest.value = undefined;
+    },
+    { flush: 'sync' },
+  );
   const reset = () => {
     regionRequest.value = undefined;
     coverage.reset();
@@ -128,6 +134,7 @@ export const useReleasesStore = defineStore(ReleasesStoreConstants.Store, () => 
   const saveState = async () =>
     storage.local.set<ReleaseState>(ReleasesStoreConstants.Store, {
       center: savedCenter.value?.getTime(),
+      centerDay: savedCenter.value && dayKey(savedCenter.value),
       weeks: weeks.value,
       region: region.value,
       releaseType: releaseType.value,
@@ -135,8 +142,8 @@ export const useReleasesStore = defineStore(ReleasesStoreConstants.Store, () => 
 
   const clearState = (date?: Date, save = true) => {
     if (date && !validCenter(date, weeks.value)) return;
-    reset();
-    savedCenter.value = date;
+    if (!date) reset();
+    coverage.select(date);
     if (!save) return;
     saveState().catch(e => Logger.error('Failed to save calendar state', e));
   };
@@ -152,7 +159,8 @@ export const useReleasesStore = defineStore(ReleasesStoreConstants.Store, () => 
     }
     region.value = validRegion(restored?.region) ? restored.region : undefined;
     if (restored?.releaseType) releaseType.value = restored.releaseType;
-    if (typeof restored?.center === 'number') clearState(new Date(restored.center), false);
+    // Older versions only saved an instant. Preserve it for rollback.
+    if (typeof restored?.center === 'number') clearState(releaseDay(restored.centerDay) ?? new Date(restored.center), false);
   };
 
   const getLocaleRegion = () => {
@@ -199,6 +207,7 @@ export const useReleasesStore = defineStore(ReleasesStoreConstants.Store, () => 
     { flush: 'sync' },
   );
   const fetchReleases = async (mode: CalendarDirection = 'reload') => {
+    syncDay();
     const { signal } = coverage;
     if (!region.value) {
       regionRequest.value = 'pending';
@@ -235,6 +244,9 @@ export const useReleasesStore = defineStore(ReleasesStoreConstants.Store, () => 
     fetchRegions,
     center,
     savedCenter,
+    today,
+    syncDay,
+    replacing,
     regionLoading,
     regions,
     region: computed<string | undefined>({

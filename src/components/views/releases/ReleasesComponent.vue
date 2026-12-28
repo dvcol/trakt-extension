@@ -21,8 +21,9 @@ const i18n = useI18n('releases');
 
 const { footerOpen } = useAppStateStoreRefs();
 
-const { releases, loading, progress, failed, center } = useReleasesStoreRefs();
-const { fetchReleases } = useReleasesStore();
+const { releases, loading, progress, failed, center, today, replacing } =
+  useReleasesStoreRefs();
+const { fetchReleases, syncDay } = useReleasesStore();
 
 const list = useListScroll(releases, 'date');
 
@@ -30,7 +31,7 @@ const { getImageSettings } = useExtensionSettingsStore();
 const imageSettings = getImageSettings(Route.Releases);
 
 const { centerItem, centerIsToday, scrolledOut, recenterIcon, onScrollIntoOutOfView } =
-  useCenterButton({ list, center });
+  useCenterButton({ list, center, today });
 
 const { listRef, onClick, onScrollTop, onScrollBottom, reload, refresh, retry } =
   useCalendar({
@@ -38,11 +39,14 @@ const { listRef, onClick, onScrollTop, onScrollBottom, reload, refresh, retry } 
     centerItem,
     fetchData: fetchReleases,
     failed,
+    replacing,
   });
 
 const { run, onPendingScroll } = useCalendarRoute({
   edges: { start: onScrollTop, end: onScrollBottom },
   center,
+  syncDay,
+  replacing,
   rows: releases,
   loading,
   reload,
