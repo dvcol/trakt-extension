@@ -257,9 +257,16 @@ export class TraktService {
     return () => subs.forEach(sub => sub());
   }
 
-  static async tmdbConfiguration() {
-    const response = await this.tmdbClient.v3.configuration.details.cached();
-    return response.json();
+  static async tmdbConfiguration(signal?: AbortSignal, force = false) {
+    const request = this.tmdbClient.v3.configuration.details.cached(undefined, undefined, { force });
+    const cancel = () => request.cancel();
+    signal?.addEventListener('abort', cancel, { once: true });
+    try {
+      const response = await request;
+      return await response.json();
+    } finally {
+      signal?.removeEventListener('abort', cancel);
+    }
   }
 
   static posters = {

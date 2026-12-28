@@ -68,8 +68,11 @@ export const initServices = async (options: { option?: boolean; popup?: boolean;
   await useActivityStore().initActivityStore(signal);
   if (signal?.aborted) return;
 
+  useImageStore()
+    .initImageStore(undefined, signal)
+    .catch(() => Logger.warn('Unable to initialize posters'));
+
   await Promise.all([
-    useImageStore().initImageStore(),
     useListsStore().initListsStore(signal),
     useListStore().initListStore(signal),
     useCalendarStore().initCalendarStore(),
@@ -103,6 +106,7 @@ export const destroyServices = async () => {
   useLogStore().destroyLogStore();
   useAuthSettingsStore().destroyAuthStore();
   useActivityStore().destroyActivityStore();
+  useImageStore().destroyImageStore();
   useWatchingStore().destroyWatchingStore();
 
   LoadingBarService.destroy();

@@ -2,7 +2,7 @@ import { arrayMax, findClosestMatch } from '@dvcol/common-utils/common/math';
 import { getShortLocale } from '@dvcol/common-utils/common/navigator';
 import { defineStore, storeToRefs } from 'pinia';
 
-import { computed, reactive, ref } from 'vue';
+import { computed, onScopeDispose, reactive, ref } from 'vue';
 
 import type { TmdbConfiguration, TmdbImage } from '@dvcol/tmdb-http-client/models';
 
@@ -14,6 +14,7 @@ import { TraktService } from '~/services/trakt.service';
 import { setStorageWrapper, storage } from '~/utils/browser/browser-storage.utils';
 import { CachePrefix } from '~/utils/cache.utils';
 import { debounce } from '~/utils/debounce.utils';
+import { readWithDeadline } from '~/utils/read-deadline';
 import { ErrorCount, type ErrorDictionary } from '~/utils/retry.utils';
 import { clearProxy } from '~/utils/vue.utils';
 
@@ -58,13 +59,20 @@ export type ImageQuery = {
   type: ImageStoreTypes;
 };
 
-const emptyImageStore = {
+const configurationTimeout = 15000;
+const posterCacheTimeout = 3000;
+
+const emptyImageStore = (): ImageStore => ({
   movie: {},
   show: {},
   season: {},
   episode: {},
   person: {},
-};
+});
+
+function validSizes(sizes: unknown) {
+  return Array.isArray(sizes) && sizes.length > 0 && sizes.every(size => typeof size === 'string' && /^(?:original|[wh][1-9]\d*)$/u.test(size));
+}
 
 const localArrayMax = (
   array: Array<TmdbImage>,
@@ -86,7 +94,7 @@ const localArrayMax = (
 
 export const useImageStore = defineStore(ImageStoreConstants.Store, () => {
   const tmdbConfig = ref<TmdbConfiguration>();
-  const images = reactive<ImageStore>(emptyImageStore);
+  const images = reactive<ImageStore>(emptyImageStore());
 
   const imageErrors = reactive<Partial<ImageStoreErrors>>({});
   ErrorService.registerDictionary('image', imageErrors);
@@ -103,15 +111,15 @@ export const useImageStore = defineStore(ImageStoreConstants.Store, () => {
     1000,
   );
 
-  const restoreState = async (seed?: Partial<ImageStore>) => {
+  const restoreState = async (signal: AbortSignal) => {
     const [movie, show, season, episode, person] = await Promise.all([
-      storage.local.get<Record<string, string>>(ImageStoreConstants.LocalMovie),
-      storage.local.get<Record<string, string>>(ImageStoreConstants.LocalShow),
+      storage.local.get<ImageStore['movie']>(ImageStoreConstants.LocalMovie),
+      storage.local.get<ImageStore['show']>(ImageStoreConstants.LocalShow),
       storage.local.get<Record<string, string>>(ImageStoreConstants.LocalSeason),
       storage.local.get<Record<string, string>>(ImageStoreConstants.LocalEpisode),
       storage.local.get<Record<string, string>>(ImageStoreConstants.LocalPerson),
     ]);
-    if (seed) Object.assign(images, seed);
+    if (signal.aborted) return;
     if (movie) Object.assign(images.movie, movie);
     if (show) Object.assign(images.show, show);
     if (season) Object.assign(images.season, season);
@@ -129,10 +137,74 @@ export const useImageStore = defineStore(ImageStoreConstants.Store, () => {
     return saveState().catch(err => Logger.error('Failed to save image store', err));
   };
 
-  const initImageStore = async (config?: TmdbConfiguration) => {
-    if (!config) config = await TraktService.tmdbConfiguration();
-    tmdbConfig.value = config;
-    return restoreState();
+  const imagesReady = computed(() => !!tmdbConfig.value?.images?.secure_base_url);
+  let stopConfiguration: (() => void) | undefined;
+
+  const destroyImageStore = () => {
+    stopConfiguration?.();
+    stopConfiguration = undefined;
+  };
+  onScopeDispose(destroyImageStore);
+
+  /** The route can display placeholders before either the local cache or TMDB is ready. */
+  const initImageStore = async (config?: TmdbConfiguration, signal?: AbortSignal) => {
+    destroyImageStore();
+    if (signal?.aborted) return;
+
+    let pending = new AbortController();
+    function stop() {
+      signal?.removeEventListener('abort', stop);
+      window.removeEventListener('offline', disconnected);
+      window.removeEventListener('online', retry);
+      pending.abort();
+    }
+    function disconnected() {
+      pending.abort();
+      window.addEventListener('online', retry, { once: true });
+    }
+    function retry() {
+      pending.abort();
+      pending = new AbortController();
+      return load(pending.signal, true);
+    }
+    async function load(lifetime: AbortSignal, force = false) {
+      try {
+        const result = await readWithDeadline(
+          request => (config && !force ? Promise.resolve(config) : TraktService.tmdbConfiguration(request, force)),
+          lifetime,
+          configurationTimeout,
+        );
+        if (lifetime.aborted) return;
+        const settings = result?.images;
+        if (
+          typeof settings?.secure_base_url !== 'string' ||
+          !settings.secure_base_url.endsWith('/') ||
+          !validSizes(settings.poster_sizes) ||
+          !validSizes(settings.still_sizes)
+        ) {
+          throw new Error('Invalid image configuration');
+        }
+        const base = new URL(settings.secure_base_url);
+        if (!['http:', 'https:'].includes(base.protocol)) throw new Error('Invalid image host');
+        window.removeEventListener('offline', disconnected);
+        window.removeEventListener('online', retry);
+        tmdbConfig.value = result;
+      } catch {
+        if (lifetime.aborted) return;
+        Logger.warn('Image configuration unavailable. Retrying on reconnect.');
+        window.addEventListener('online', retry, { once: true });
+      }
+    }
+
+    stopConfiguration = stop;
+    signal?.addEventListener('abort', stop, { once: true });
+    await readWithDeadline(restoreState, pending.signal, posterCacheTimeout).catch(() => {
+      if (!pending.signal.aborted) Logger.warn('Unable to restore the poster cache');
+    });
+    if (pending.signal.aborted) return;
+    window.addEventListener('offline', disconnected);
+    window.addEventListener('online', retry, { once: true });
+    return load(pending.signal);
   };
 
   const imageSizes = computed(() => ({
@@ -283,8 +355,7 @@ export const useImageStore = defineStore(ImageStoreConstants.Store, () => {
     fetch?: boolean;
     force?: boolean;
   }) => {
-    if (!tmdbConfig.value) throw new Error('TmdbConfiguration not initialized');
-    if (!tmdbConfig.value?.images?.secure_base_url) throw new Error('TmdbConfiguration missing secure_base_url');
+    if (!tmdbConfig.value?.images?.secure_base_url) return;
 
     const { image, key, type, baseUrl = tmdbConfig.value.images.secure_base_url } = getImageResponse({ query, size });
 
@@ -295,7 +366,7 @@ export const useImageStore = defineStore(ImageStoreConstants.Store, () => {
     return getResponseValue({ image: result.image, baseUrl, type, size });
   };
 
-  return { initImageStore, getImageUrl, imageSizes, clearState, buildImageUrl };
+  return { initImageStore, destroyImageStore, imagesReady, getImageUrl, imageSizes, clearState, buildImageUrl };
 });
 
 export const useImageStoreRefs = () => storeToRefs(useImageStore());
