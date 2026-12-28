@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { onMounted, watch } from 'vue';
+import { onActivated, onBeforeMount, onDeactivated, ref, watch } from 'vue';
 
 import FloatingButton from '~/components/common/buttons/FloatingButton.vue';
 import { useBackToTop } from '~/components/common/buttons/use-back-to-top';
@@ -17,24 +17,36 @@ import { useAppStateStoreRefs } from '~/stores/app-state.store';
 import { useActivityStore } from '~/stores/data/activity.store';
 import { useHistoryStore, useHistoryStoreRefs } from '~/stores/data/history.store';
 import { useWatchingStoreRefs } from '~/stores/data/watching.store';
+import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { useExtensionSettingsStore } from '~/stores/settings/extension.store';
 import { useI18n } from '~/utils/i18n.utils';
-import { useActiveAndDocumentVisible, watchUserChange } from '~/utils/store.utils';
-import { useWatchActivated } from '~/utils/vue.utils';
+import { useActiveAndDocumentVisible } from '~/utils/store.utils';
 
 const { footerOpen, panelOpen, panelDirty } = useAppStateStoreRefs();
 
 const { filteredHistory, pagination, loading, pageSize, belowThreshold, searchHistory } =
   useHistoryStoreRefs();
-const { fetchHistory, clearState } = useHistoryStore();
+const { refreshHistory } = useHistoryStore();
 const { isWatching } = useWatchingStoreRefs();
 
 const i18n = useI18n('history');
 
-const { active } = watchUserChange({
-  fetch: fetchHistory,
-  clear: clearState,
+const { user, isAuthenticated } = useAuthSettingsStoreRefs();
+const active = ref(false);
+const reload = () => {
+  if (active.value && isAuthenticated.value) return refreshHistory();
+};
+const activate = () => {
+  if (active.value) return;
+  active.value = true;
+  return reload();
+};
+onBeforeMount(activate);
+onActivated(activate);
+onDeactivated(() => {
+  active.value = false;
 });
+watch([user, isAuthenticated], reload, { flush: 'sync' });
 
 const list = useListScroll(filteredHistory, 'watched_at');
 
@@ -43,7 +55,7 @@ const history = addLoadMore(list, pagination, searchHistory);
 const { scrolled, listRef, onClick } = useBackToTop();
 const { onItemClick } = usePanelItem();
 
-const { onScroll, onUpdated, onLoadMore } = useListScrollEvents(fetchHistory, {
+const { onScroll, onUpdated, onLoadMore } = useListScrollEvents(refreshHistory, {
   data: history,
   pagination,
   loading,
@@ -54,28 +66,19 @@ const { onScroll, onUpdated, onLoadMore } = useListScrollEvents(fetchHistory, {
 const { getImageSettings } = useExtensionSettingsStore();
 const imageSettings = getImageSettings(Route.History);
 
-const { getEvicted } = useActivityStore();
-useWatchActivated(
-  watch(getEvicted(Route.History), async _evicted => {
-    if (!_evicted) return;
-    if (scrolled.value) return;
-    await fetchHistory();
-  }),
-);
-
-onMounted(() => {
-  watch(panelOpen, async value => {
-    if (!value && panelDirty.value) await fetchHistory();
-  });
-  watch(isWatching, async () => {
-    if (panelOpen.value) return;
-    await fetchHistory();
-  });
+const activity = useActivityStore();
+watch([() => activity.historyRevision, () => activity.evicted.history, scrolled], () => {
+  if (activity.evicted.history && (!scrolled.value || !history.value.length))
+    return reload();
+});
+watch(panelOpen, open => {
+  if (!open && panelDirty.value) return reload();
+});
+watch(isWatching, () => {
+  if (!panelOpen.value) return reload();
 });
 
-useActiveAndDocumentVisible({
-  onVisible: fetchHistory,
-});
+useActiveAndDocumentVisible({ onVisible: reload });
 </script>
 
 <template>

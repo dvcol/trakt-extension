@@ -5,6 +5,7 @@ import { clearProfileCache, profileCache, removeLegacyCaches } from './profile-c
 
 import type { Pinia } from 'pinia';
 
+import { MOVIE } from '~/regression/fixtures';
 import { TraktService } from '~/services/trakt.service';
 import { useAuthSettingsStore } from '~/stores/settings/auth.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
@@ -18,6 +19,7 @@ vi.mock('~/services/logger.service', () => ({ Logger: { debug: vi.fn(), info: vi
 vi.mock('~/services/notification.service', () => ({ NotificationService: { error: vi.fn() } }));
 vi.mock('~/stores/data/simkl.store', () => ({ useSimklStore: () => ({ setUserSetting: vi.fn() }) }));
 
+const historyResponse = (id: number) => Response.json([{ id, type: 'movie', movie: MOVIE, watched_at: '2026-03-01T04:05:06Z' }]);
 const first = 'first';
 const second = 'second';
 const key = 'history';
@@ -284,10 +286,7 @@ describe('profile cache ownership', () => {
 
   it('blocks pre-logout pages until failed cleanup succeeds after a restart', async () => {
     expect.assertions(7);
-    transport
-      .mockResolvedValueOnce(Response.json([{ id: 1 }]))
-      .mockResolvedValueOnce(Response.json([{ id: 2 }]))
-      .mockResolvedValueOnce(Response.json([{ id: 3 }]));
+    transport.mockResolvedValueOnce(historyResponse(1)).mockResolvedValueOnce(historyResponse(2)).mockResolvedValueOnce(historyResponse(3));
     const history = () => TraktService.history({ pagination: { page: 1, limit: 10 } });
     await expect(history()).resolves.toMatchObject({ data: [{ id: 1 }] });
     const cleanup = vi.spyOn(storage.local, 'removeAll').mockRejectedValue(new Error('unavailable'));
@@ -309,7 +308,7 @@ describe('profile cache ownership', () => {
 
   it('persists invalidation before waiting for a stalled cache read at logout', async () => {
     expect.assertions(4);
-    transport.mockResolvedValueOnce(Response.json([{ id: 1 }])).mockResolvedValueOnce(Response.json([{ id: 2 }]));
+    transport.mockResolvedValueOnce(historyResponse(1)).mockResolvedValueOnce(historyResponse(2));
     const history = () => TraktService.history({ pagination: { page: 1, limit: 10 } });
     await history();
     const started = Promise.withResolvers<void>();

@@ -1,0 +1,398 @@
+import { mount } from '@vue/test-utils';
+import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { defineComponent, h, KeepAlive, nextTick, reactive, ref } from 'vue';
+
+import { useHistoryStore } from './history.store';
+
+import HistoryComponent from '~/components/views/history/HistoryComponent.vue';
+import { deferred, MOVIE } from '~/regression/fixtures';
+import { storage } from '~/utils/browser/browser-storage.utils';
+
+const { history, notify } = vi.hoisted(() => ({ history: vi.fn(), notify: vi.fn() }));
+const user = ref('first');
+const isAuthenticated = ref(true);
+const activity = reactive({ historyRevision: 0, evicted: { history: false } });
+vi.mock('~/services/trakt.service', () => ({ TraktService: { history } }));
+vi.mock('~/services/logger.service', () => ({ Logger: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+vi.mock('~/services/notification.service', () => ({ NotificationService: { error: notify } }));
+vi.mock('~/stores/settings/auth.store', () => ({ useAuthSettingsStoreRefs: () => ({ user, isAuthenticated }) }));
+vi.mock('~/stores/data/activity.store', () => ({ useActivityStore: () => activity }));
+
+vi.mock('~/components/common/list/ListScroll.vue', () => ({ default: defineComponent({ name: 'HistoryList', setup: () => () => h('div') }) }));
+vi.mock('~/components/common/list/ListButtons.vue', () => ({ default: () => null }));
+vi.mock('~/components/common/buttons/FloatingButton.vue', () => ({ default: () => null }));
+vi.mock('~/components/common/panel/use-panel-item', () => ({ usePanelItem: () => ({ onItemClick: vi.fn() }) }));
+vi.mock('~/stores/app-state.store', () => ({
+  useAppStateStoreRefs: () => ({ footerOpen: ref(false), panelOpen: ref(false), panelDirty: ref(false) }),
+}));
+vi.mock('~/stores/data/watching.store', () => ({ useWatchingStoreRefs: () => ({ isWatching: ref(false) }) }));
+vi.mock('~/stores/settings/extension.store', () => ({ useExtensionSettingsStore: () => ({ getImageSettings: () => ({}) }) }));
+vi.mock('~/settings/external.links', () => ({ ResolveExternalLinks: { search: () => '' } }));
+vi.mock('~/stores/settings/links.store', () => ({ useLinksStore: () => ({ getLinks: () => [], getAlias: () => '' }) }));
+vi.mock('~/utils/i18n.utils', () => ({ useI18n: () => () => 'label' }));
+vi.mock('~/services/router.service', () => ({}));
+
+function result(id: number, page = 1) {
+  return { data: [{ id, movie: MOVIE, type: 'movie', watched_at: '2026-03-01T04:05:06Z' }], pagination: { page, pageCount: 4 } };
+}
+const hold = () => {
+  const gate = deferred<ReturnType<typeof result>>();
+  history.mockReturnValueOnce(gate.promise);
+  return gate;
+};
+const dates = { first: '2026-03-01', last: '2026-03-03' };
+const ids = () => useHistoryStore().history.map(item => item.id);
+
+describe('#230 History read ownership', () => {
+  let pinia: Pinia;
+  beforeEach(async () => {
+    user.value = 'first';
+    isAuthenticated.value = true;
+    activity.historyRevision = 0;
+    activity.evicted.history = false;
+    vi.useFakeTimers();
+    pinia = createPinia();
+    setActivePinia(pinia);
+    history.mockResolvedValue(result(2));
+    await useHistoryStore().initHistoryStore();
+  });
+  afterEach(() => {
+    disposePinia(pinia);
+    localStorage.clear();
+    vi.useRealTimers();
+    vi.resetAllMocks();
+  });
+
+  it.each([
+    { result: 'success', finish: (gate: ReturnType<typeof hold>) => gate.resolve(result(1, 3)) },
+    { result: 'failure', finish: (gate: ReturnType<typeof hold>) => gate.reject(new Error('previous range')) },
+  ])('keeps new rows and pagination after a late $result', async ({ finish }) => {
+    expect.assertions(7);
+    const store = useHistoryStore();
+    const previous = hold();
+    const first = store.fetchHistory();
+    const second = store.setHistoryRange(dates);
+    expect(history).toHaveBeenCalledTimes(2);
+    expect(history.mock.calls[0][2].aborted).toBeTruthy();
+    await Promise.all([first, second]);
+    finish(previous);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(ids()).toStrictEqual([2]);
+    expect(store.pagination.page).toBe(1);
+    expect(store.filteredHistory.map(row => row.id)).toStrictEqual([2]);
+    expect(store.loading).toBeFalsy();
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: 'clear', invalidate: () => useHistoryStore().clearState() },
+    {
+      name: 'switch',
+      invalidate: () => {
+        user.value = 'second';
+      },
+    },
+    {
+      name: 'logout',
+      invalidate: () => {
+        isAuthenticated.value = false;
+      },
+    },
+    {
+      name: 'return',
+      invalidate: () => {
+        user.value = 'second';
+        user.value = 'first';
+      },
+    },
+  ])('drops an outstanding page, errors and timers on $name', async ({ invalidate }) => {
+    expect.assertions(8);
+    const store = useHistoryStore();
+    await store.setHistoryRange(dates);
+    const previous = hold();
+    const first = store.fetchHistory({ page: 2 });
+    await vi.advanceTimersByTimeAsync(310);
+    expect(store.filteredHistory.length).toBeGreaterThan(1);
+    invalidate();
+    expect(store.filteredHistory).toStrictEqual([]);
+    expect(store.getMovieHistory(42).value).toBeUndefined();
+    expect(store.historyStart).toBeUndefined();
+    expect(store.pagination).toStrictEqual({});
+    previous.reject(new Error('former profile'));
+    await first;
+    await vi.advanceTimersByTimeAsync(310);
+    expect(ids()).toStrictEqual([]);
+    expect(store.loading).toBeFalsy();
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: 'range', replace: () => useHistoryStore().setHistoryRange(dates) },
+    {
+      name: 'page size',
+      replace: () => {
+        useHistoryStore().pageSize = 50;
+        return useHistoryStore().fetchHistory();
+      },
+    },
+    {
+      name: 'extended',
+      replace: () => {
+        useHistoryStore().extended = true;
+        return useHistoryStore().fetchHistory();
+      },
+    },
+    {
+      name: 'profile',
+      replace: () => {
+        user.value = 'second';
+        return useHistoryStore().fetchHistory();
+      },
+    },
+  ])('does not clear a pending replacement after a $name change', async ({ replace }) => {
+    expect.assertions(6);
+    const store = useHistoryStore();
+    const first = hold();
+    const read = store.fetchHistory();
+    const second = hold();
+    const pending = replace();
+    first.resolve(result(1));
+    await read;
+    await vi.advanceTimersByTimeAsync(320);
+    expect(history).toHaveBeenCalledTimes(2);
+    expect(store.loading).toBeTruthy();
+    expect(ids()).toStrictEqual([]);
+    expect(store.filteredHistory[0].id).toBe(-1);
+    second.resolve(result(2));
+    await pending;
+    expect(ids()).toStrictEqual([2]);
+    expect(store.loading).toBeFalsy();
+  });
+
+  it('coalesces identical pages and ignores duplicates and gaps', async () => {
+    expect.assertions(5);
+    const store = useHistoryStore();
+    await store.fetchHistory();
+    const next = hold();
+    const one = store.fetchHistory({ page: 2 });
+    const two = store.fetchHistory({ page: 2 });
+    expect(history).toHaveBeenCalledTimes(2);
+    next.resolve(result(3, 2));
+    await Promise.all([one, two]);
+    expect(ids()).toStrictEqual([2, 3]);
+    await store.fetchHistory({ page: 2 });
+    await store.fetchHistory({ page: 4 });
+    expect(history).toHaveBeenCalledTimes(2);
+    expect(ids()).toStrictEqual([2, 3]);
+    expect(store.pagination.page).toBe(2);
+  });
+
+  it('retains the last good page and stops automatic paging on a mismatched reply', async () => {
+    expect.assertions(6);
+    const store = useHistoryStore();
+    await store.fetchHistory();
+    history.mockResolvedValueOnce(result(3, 1));
+    await store.refreshHistory({ page: 2 });
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(ids()).toStrictEqual([2]);
+    expect(store.pagination.page).toBe(1);
+    expect(store.belowThreshold).toBeFalsy();
+    history.mockResolvedValueOnce(result(3, 2));
+    await store.fetchHistory({ page: 2 });
+    expect(ids()).toStrictEqual([2, 3]);
+    expect(store.belowThreshold).toBeTruthy();
+  });
+
+  it('does not append results to a pending replacement page', async () => {
+    expect.assertions(3);
+    const store = useHistoryStore();
+    await store.fetchHistory();
+    const current = hold();
+    const refresh = store.fetchHistory();
+    await store.fetchHistory({ page: 2 });
+    expect(history).toHaveBeenCalledTimes(2);
+    current.resolve(result(4));
+    await refresh;
+    expect(ids()).toStrictEqual([4]);
+    expect(store.pagination.page).toBe(1);
+  });
+
+  it('retains an unacknowledged second change until its own read succeeds', async () => {
+    expect.assertions(5);
+    const store = useHistoryStore();
+    activity.historyRevision += 1;
+    activity.evicted.history = true;
+    const previous = hold();
+    const read = store.fetchHistory();
+    activity.historyRevision += 1;
+    previous.resolve(result(1));
+    await read;
+    expect(ids()).toStrictEqual([]);
+    expect(activity.evicted.history).toBeTruthy();
+    await store.fetchHistory();
+    expect(history).toHaveBeenCalledTimes(2);
+    expect(history.mock.calls[1][1]).toBeTruthy();
+    expect(activity.evicted.history).toBeFalsy();
+  });
+
+  it('keeps the previous page after a timeout and ignores the late reply', async () => {
+    expect.assertions(6);
+    const store = useHistoryStore();
+    await store.fetchHistory();
+    const previous = hold();
+    const late = store.refreshHistory();
+    await vi.advanceTimersByTimeAsync(15010);
+    await late;
+    expect(history.mock.calls[1][2].aborted).toBeTruthy();
+    expect(ids()).toStrictEqual([2]);
+    expect(store.filteredHistory.map(row => row.id)).toStrictEqual([2]);
+    expect(store.loading).toBeFalsy();
+    expect(notify).toHaveBeenCalledTimes(1);
+    previous.resolve(result(1));
+    await nextTick();
+    expect(ids()).toStrictEqual([2]);
+  });
+
+  it('does not save the prior selection after a profile change', async () => {
+    expect.assertions(3);
+    const store = useHistoryStore();
+    const previous = hold();
+    const read = store.setHistoryRange(dates);
+    user.value = 'second';
+    previous.resolve(result(3));
+    await read;
+    await expect(storage.local.get('data.history')).resolves.toBeUndefined();
+    expect(store.historyEnd).toBeUndefined();
+    expect(store.loading).toBeFalsy();
+  });
+
+  it('disposes pending work even when the provider never settles', async () => {
+    expect.assertions(3);
+    const store = useHistoryStore();
+    hold();
+    const read = store.fetchHistory();
+    store.$dispose();
+    await read;
+    expect(history.mock.calls[0][2].aborted).toBeTruthy();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      name: 'identity',
+      change: () => {
+        user.value = 'second';
+        user.value = 'first';
+      },
+    },
+    {
+      name: 'sign-in',
+      change: () => {
+        isAuthenticated.value = false;
+        isAuthenticated.value = true;
+      },
+    },
+  ])('reloads after a same-tick $name cycle', async ({ change }) => {
+    expect.assertions(2);
+    const wrapper = mount(HistoryComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ids()).toStrictEqual([2]);
+      history.mockResolvedValue(result(3));
+      change();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(ids()).toStrictEqual([3]);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it.each([
+    { name: 'range', change: () => useHistoryStore().setHistoryRange(dates) },
+    {
+      name: 'size',
+      change: () => {
+        useHistoryStore().pageSize = 50;
+      },
+    },
+    {
+      name: 'extended',
+      change: () => {
+        useHistoryStore().extended = true;
+      },
+    },
+  ])('restarts an interrupted $name selection after scrolling', async ({ change }) => {
+    expect.assertions(3);
+    const wrapper = mount(HistoryComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      wrapper.getComponent({ name: 'HistoryList' }).vm.$emit('onScroll');
+      const previous = hold();
+      history.mockResolvedValue(result(3));
+      const pending = change();
+      await vi.advanceTimersByTimeAsync(50);
+      expect(useHistoryStore().loading).toBeTruthy();
+      activity.historyRevision += 1;
+      activity.evicted.history = true;
+      await vi.advanceTimersByTimeAsync(350);
+      previous.resolve(result(4));
+      await pending;
+      expect(ids()).toStrictEqual([3]);
+      expect(activity.evicted.history).toBeFalsy();
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('does not refresh an inactive profile until History returns', async () => {
+    expect.assertions(3);
+    const shown = ref(true);
+    const wrapper = mount({ setup: () => () => h(KeepAlive, null, { default: () => (shown.value ? h(HistoryComponent) : h('div')) }) });
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      shown.value = false;
+      await nextTick();
+      user.value = 'second';
+      history.mockResolvedValue(result(3));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(history).toHaveBeenCalledTimes(1);
+      expect(ids()).toStrictEqual([]);
+      shown.value = true;
+      await vi.advanceTimersByTimeAsync(50);
+      expect(ids()).toStrictEqual([3]);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it.each([
+    {
+      name: 'switch',
+      finish: (gate: ReturnType<typeof hold>) => {
+        user.value = 'second';
+        gate.resolve(result(5, 2));
+      },
+      calls: 0,
+    },
+    { name: 'error', finish: (gate: ReturnType<typeof hold>) => gate.reject(new Error('failed')), calls: 0 },
+    { name: 'success', finish: (gate: ReturnType<typeof hold>) => gate.resolve(result(5, 2)), calls: 1 },
+  ])('compensates a scroll only for an accepted page after $name', async ({ finish, calls }) => {
+    expect.assertions(2);
+    const wrapper = mount(HistoryComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      const scrollTo = vi.fn();
+      const previous = hold();
+      wrapper.getComponent({ name: 'HistoryList' }).vm.$emit('onScrollBottom', { scrollTo });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(useHistoryStore().loading).toBeTruthy();
+      finish(previous);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(scrollTo).toHaveBeenCalledTimes(calls);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+});

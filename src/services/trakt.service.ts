@@ -240,7 +240,7 @@ export class TraktService {
       await query;
       if (loadingHysteresis >= 0) LoadingBarService.finish();
     } catch (error) {
-      if (signal?.aborted || (sessionRead && isSessionRejection(error))) {
+      if (signal?.aborted || ('signal' in query && query.signal.aborted) || (sessionRead && isSessionRejection(error))) {
         if (loadingHysteresis >= 0) LoadingBarService.finish();
         return;
       }
@@ -342,11 +342,26 @@ export class TraktService {
     },
   };
 
-  static async history(query: TraktHistoryGetQuery, force?: boolean) {
-    return TraktService.readPersonal(async client => {
-      const response = await client.sync.history.get.cached(query, undefined, { force });
-      return { data: await response.json(), pagination: response.pagination };
-    });
+  static async history(query: TraktHistoryGetQuery, force?: boolean, signal?: AbortSignal, loaded?: ReadonlySet<number>) {
+    const owner = TraktService.profile;
+    const input = { ...query, pagination: query.pagination && { ...query.pagination } };
+    return owner.history.read(
+      input,
+      async () => {
+        const request = owner.trakt.sync.history.get(input, { cache: 'no-store' });
+        const cancel = () => request.cancel();
+        signal?.addEventListener('abort', cancel, { once: true });
+        try {
+          const response = await request;
+          return { data: await response.json(), pagination: response.pagination };
+        } finally {
+          signal?.removeEventListener('abort', cancel);
+        }
+      },
+      force,
+      signal,
+      loaded,
+    );
   }
 
   static async watchlist(query: TraktWatchlistGetQuery, force?: boolean) {
@@ -800,7 +815,10 @@ export class TraktService {
 
   static evict = {
     tmdb: async () => TraktService.tmdbClient.clearCache(),
-    trakt: async () => Promise.all([TraktService.profile.calendar.clear(), TraktService.traktClient.clearCache()]),
+    trakt: async () => {
+      const owner = TraktService.profile;
+      return Promise.all([owner.calendar.clear(), owner.history.clear(async () => owner.trakt.clearCache())]);
+    },
     simkl: async () => TraktService.simklClient.clearCache(),
     images: () =>
       Promise.all([
@@ -817,7 +835,7 @@ export class TraktService {
         TraktService.tmdbClient.v3.providers.regions.cached.evict(),
         TraktService.traktClient.search.id.cached.evict(),
       ]),
-    history: () => TraktService.traktClient.sync.history.get.cached.evict(),
+    history: () => Promise.all([TraktService.profile.history.clear(), TraktService.traktClient.sync.history.get.cached.evict()]),
     watchlist: () => TraktService.traktClient.sync.watchlist.get.cached.evict(),
     favorites: () => TraktService.traktClient.sync.favorites.get.cached.evict(),
     movies: () => TraktService.traktClient.movies.summary.cached.evict(),

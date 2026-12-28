@@ -1,0 +1,119 @@
+import { computed, onScopeDispose, ref, watch, type Ref } from 'vue';
+
+import type { TraktHistoryGetQuery } from '@dvcol/trakt-http-client/models';
+
+import type { StorePagination } from '~/models/pagination.model';
+
+import { type HistoryPlay, HistoryInvalidated, validHistoryPage } from '~/models/history-page.model';
+import { Logger } from '~/services/logger.service';
+import { NotificationService } from '~/services/notification.service';
+import { TraktService } from '~/services/trakt.service';
+import { useActivityStore } from '~/stores/data/activity.store';
+import { readWithDeadline } from '~/utils/read-deadline';
+import { defaultDebounceLoadingDelay } from '~/utils/store.utils';
+
+const READ_TIMEOUT = 15_000;
+
+/** One selection owns the committed pages. Only its current request can publish new rows or errors. */
+export function useHistoryPages(user: Ref<string>, placeholders: Ref<HistoryPlay[]>) {
+  const activity = useActivityStore();
+  const history = ref<HistoryPlay[]>([]);
+  const pagination = ref<StorePagination>({});
+  const loading = ref(false);
+  const failed = ref(false);
+  const pendingRows = ref<'replace' | 'append'>();
+  const visible = computed(() => {
+    if (pendingRows.value === 'append') return [...history.value, ...placeholders.value];
+    if (pendingRows.value === 'replace') return placeholders.value;
+    return history.value;
+  });
+
+  let selection: string | undefined;
+  let lastPage = 0;
+  let retryPage: number | undefined;
+  let pending: { key: string; controller: AbortController; timer: ReturnType<typeof setTimeout>; task: Promise<boolean | undefined> } | undefined;
+
+  const cancel = () => {
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    pending.controller.abort();
+    pending = undefined;
+    pendingRows.value = undefined;
+    loading.value = false;
+  };
+  const reset = () => {
+    cancel();
+    selection = undefined;
+    lastPage = 0;
+    retryPage = undefined;
+    failed.value = false;
+    history.value = [];
+    pagination.value = {};
+  };
+
+  onScopeDispose(cancel);
+  watch(() => activity.historyRevision, cancel, { flush: 'sync' });
+
+  const read = async (input: TraktHistoryGetQuery) => {
+    const { start_at: start, end_at: end, extended } = input;
+    const limit = input.pagination?.limit;
+    const scope = JSON.stringify([user.value, start, end, limit, extended]);
+    const invalidated = Boolean(activity.evicted.history);
+    const page = invalidated || scope !== selection ? undefined : input.pagination?.page;
+    const force = invalidated || (scope === selection && retryPage === (page || 1));
+    const append = !!page && page > 1;
+    const key = JSON.stringify([scope, page || 1, activity.historyRevision, force]);
+    if (pending?.key === key) return pending.task;
+    if (append && (pending || page !== lastPage + 1 || (pagination.value.pageCount !== undefined && page > pagination.value.pageCount))) return;
+
+    if (selection !== scope) {
+      reset();
+      selection = scope;
+    } else cancel();
+    const query = { ...input, pagination: { page, limit } };
+    const controller = new AbortController();
+    loading.value = true;
+    failed.value = false;
+    const timer = setTimeout(() => {
+      pendingRows.value = append ? 'append' : 'replace';
+    }, defaultDebounceLoadingDelay);
+
+    const load = async () => {
+      try {
+        const loaded = new Set(append ? history.value.map(play => play.id) : []);
+        const response = await readWithDeadline(signal => TraktService.history(query, force, signal, loaded), controller.signal, READ_TIMEOUT);
+        if (controller.signal.aborted) return;
+        if (!validHistoryPage(response, query)) throw new Error('Unexpected History page');
+        const received = response.pagination?.page ?? (page || 1);
+        if (append) {
+          const fresh = response.data.filter(play => !loaded.has(play.id));
+          if (response.data.length && !fresh.length) throw new Error('Repeated History page');
+          history.value = [...history.value, ...fresh];
+        } else history.value = response.data;
+        retryPage = undefined;
+        pagination.value = response.pagination ?? {};
+        lastPage = received;
+        activity.evicted.history = false;
+        return append;
+      } catch (error) {
+        if (controller.signal.aborted || error instanceof HistoryInvalidated) return;
+        retryPage = page || 1;
+        failed.value = true;
+        Logger.error('Failed to fetch history');
+        NotificationService.error('Failed to fetch history', error);
+        throw error;
+      } finally {
+        if (pending?.controller === controller) {
+          clearTimeout(timer);
+          pending = undefined;
+          pendingRows.value = undefined;
+          loading.value = false;
+        }
+      }
+    };
+    const task = load();
+    pending = { key, controller, timer, task };
+    return task;
+  };
+  return { history, pagination, visible, loading, failed, reset, read };
+}
