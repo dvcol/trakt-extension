@@ -387,6 +387,140 @@ describe('calendar windows', () => {
     }
   });
 
+  describe.each(['calendar', 'releases'] as const)('scroll demand in %s', route => {
+    it.each([
+      ['start', false],
+      ['end', false],
+      ['start', true],
+      ['end', true],
+    ] as const)('follows a pending %s reversal exactly once after failure=%s', async (first, failed) => {
+      expect.assertions(6);
+      const events = useCalendarStore();
+      const films = useReleasesStore();
+      await films.restoreState();
+      const store = route === 'calendar' ? events : films;
+      const rows = () => (route === 'calendar' ? events.calendar : films.releases);
+      const reads = () =>
+        route === 'calendar'
+          ? calendar.mock.calls.filter(([, type]) => type === 'movies').map(([q]) => q.start_date)
+          : releases.mock.calls.map(([q]) => dayKey(q.from));
+      const wrapper = mount(route === 'calendar' ? CalendarComponent : ReleasesComponent);
+      try {
+        await vi.advanceTimersByTimeAsync(1);
+        const held = Promise.withResolvers<never[]>();
+        if (route === 'calendar') calendar.mockReturnValueOnce(held.promise);
+        else releases.mockReturnValueOnce(held.promise.then(() => page(1, 0, [])));
+        const surface = wrapper.getComponent({ name: 'ListSurface' });
+        const other = first === 'start' ? 'end' : 'start';
+        const near = first === 'start' ? '2026-12-06' : '2027-01-03';
+        const far = first === 'start' ? '2027-01-03' : '2026-12-06';
+        viewport.scrollTop = first === 'start' ? 0 : 1200;
+        scrollTo.mockClear();
+        surface.vm.$emit(first === 'start' ? 'onScrollTop' : 'onScrollBottom');
+        await vi.advanceTimersByTimeAsync(400);
+        viewport.scrollTop = first === 'start' ? 1200 : 0;
+        surface.vm.$emit('onPendingScroll', other);
+        surface.vm.$emit('onPendingScroll', other);
+        expect(reads()).toStrictEqual(['2026-12-20', near]);
+        if (failed) held.reject(new Error('offline'));
+        else held.resolve([]);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(reads()).toStrictEqual(['2026-12-20', near, far]);
+        expect(store.failed).toBe(failed ? first : undefined);
+        expect(store.loading).toBeFalsy();
+        expect(dates(rows())).toStrictEqual(sequence(failed && first === 'start' ? '2026-12-20' : '2026-12-06', failed ? 28 : 42));
+        const firstOffset = first === 'start' ? [1200 + 14 * 145] : [14 * 145];
+        expect(offsets()).toStrictEqual(failed && first === 'start' ? [] : firstOffset);
+      } finally {
+        wrapper.unmount();
+      }
+    });
+
+    it('coalesces repeated direct requests even if the earlier page fails', async () => {
+      expect.assertions(5);
+      const events = useCalendarStore();
+      const films = useReleasesStore();
+      await films.restoreState();
+      const load = route === 'calendar' ? events.fetchCalendar : films.fetchReleases;
+      const store = route === 'calendar' ? events : films;
+      const rows = () => (route === 'calendar' ? events.calendar : films.releases);
+      await load();
+      const held = Promise.withResolvers<never>();
+      const provider = route === 'calendar' ? calendar : releases;
+      provider.mockReturnValueOnce(held.promise);
+      const attempted = Promise.allSettled([load('start'), load('end'), load('end'), load('start')]);
+      held.reject(new Error('offline'));
+      const results = await attempted;
+      expect(results.map(r => r.status)).toStrictEqual(['rejected', 'fulfilled', 'fulfilled', 'fulfilled']);
+      expect(store.failed).toBe('start');
+      expect(provider).toHaveBeenCalledTimes(route === 'calendar' ? 6 : 3);
+      expect(dates(rows())).toStrictEqual(sequence('2026-12-20', 28));
+      await load('start');
+      expect(dates(rows())).toStrictEqual(sequence('2026-12-06', 42));
+    });
+  });
+
+  it.each(['away', 'same', 'detached', 'filter', 'cleared', 'profile', 'center'])('discards obsolete opposite demand on %s', async reason => {
+    expect.assertions(2);
+    const store = useCalendarStore();
+    const active = ref(true);
+    const wrapper = mount({ setup: () => () => h(KeepAlive, null, { default: () => (active.value ? h(CalendarComponent) : h('div')) }) });
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      const held = Promise.withResolvers<never[]>();
+      calendar.mockReturnValueOnce(held.promise);
+      const surface = wrapper.getComponent({ name: 'ListSurface' });
+      viewport.scrollTop = 0;
+      surface.vm.$emit('onScrollTop');
+      await vi.advanceTimersByTimeAsync(400);
+      surface.vm.$emit('onPendingScroll', 'end');
+      if (reason === 'away') surface.vm.$emit('onPendingScroll');
+      if (reason === 'same') surface.vm.$emit('onPendingScroll', 'start');
+      if (reason === 'detached') active.value = false;
+      if (reason === 'filter' || reason === 'cleared') store.filter = 'Moonrise';
+      if (reason === 'cleared') {
+        await nextTick();
+        store.filter = '';
+      }
+      if (reason === 'profile') user.value = 'second';
+      if (reason === 'center') store.clearState(new Date(2027, 1, 1), false);
+      await nextTick();
+      held.resolve([]);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(calendar.mock.calls.map(([q]) => q.start_date)).not.toContain('2027-01-03');
+      expect(store.loading).toBeFalsy();
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it.each(['filter', 'cleared', 'profile', 'center'] as const)('cancels the queued store boundary on %s', async reason => {
+    expect.assertions(2);
+    const store = useCalendarStore();
+    await store.fetchCalendar();
+    const held = Promise.withResolvers<never[]>();
+    calendar.mockReturnValueOnce(held.promise);
+    const work = Promise.all([store.fetchCalendar('end'), store.fetchCalendar('start')]);
+    const changes = {
+      cleared: () => {
+        store.filter = 'Moonrise';
+        store.filter = '';
+      },
+      filter: () => {
+        store.filter = 'Moonrise';
+      },
+      profile: () => {
+        user.value = 'another';
+      },
+      center: () => store.clearState(new Date(2027, 1, 1), false),
+    };
+    changes[reason]();
+    held.resolve([]);
+    await work;
+    expect(calendar.mock.calls.map(([q]) => q.start_date)).toStrictEqual(['2026-12-20', '2026-12-20', '2027-01-03', '2027-01-03']);
+    expect(store.loading).toBeFalsy();
+  });
+
   it.each(['calendar', 'releases'] as const)('uses the rendered height for %s on a late mount, resize and repeat Today clicks', async route => {
     expect.assertions(5);
     await useReleasesStore().restoreState();

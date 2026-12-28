@@ -1,5 +1,5 @@
 import { DateUtils } from '@dvcol/common-utils/common/date';
-import { computed, onScopeDispose, reactive, ref, shallowRef, type Ref } from 'vue';
+import { computed, onScopeDispose, reactive, ref, shallowRef, watch, type Ref } from 'vue';
 
 import { dayKey } from '~/models/calendar-day.model';
 import { ErrorService } from '~/services/error.service';
@@ -11,13 +11,15 @@ import { ErrorCount, type ErrorDictionary } from '~/utils/retry.utils';
 import { defaultDebounceLoadingDelay } from '~/utils/store.utils';
 import { clearProxy } from '~/utils/vue.utils';
 
-type CalendarDirection = 'start' | 'end' | 'reload';
+type CalendarEdge = 'start' | 'end';
+type CalendarDirection = CalendarEdge | 'reload';
 type Interval = { startDate: Date; endDate: Date; days: number };
 type Page = { start: Date; end: Date; rows: CalendarItem[] };
 type Options = {
   source: 'calendar' | 'releases';
   center: Ref<Date>;
   weeks: Ref<number>;
+  canRead?: () => boolean;
   read: (range: Interval, signal: AbortSignal, retry: boolean) => Promise<CalendarItem[]>;
 };
 
@@ -30,7 +32,7 @@ function midnight(value: Date) {
 }
 
 /** A page owns [start, end). Its rows and both boundaries enter the committed window together. */
-function useCalendarWindow({ source, center, weeks, read }: Options) {
+function useCalendarWindow({ source, center, weeks, read, canRead }: Options) {
   const days = computed(() => weeks.value * 14);
   const initial = computed(() => midnight(DateUtils.weeks.previous(weeks.value, center.value)));
   const pages = shallowRef<Page[]>([]);
@@ -50,12 +52,22 @@ function useCalendarWindow({ source, center, weeks, read }: Options) {
   ErrorService.registerDictionary(source, errors);
 
   let lifetime = new AbortController();
+  let current: { done: Promise<true | undefined>; queued?: symbol } | undefined;
+  if (canRead)
+    watch(
+      canRead,
+      () => {
+        if (current) current.queued = undefined;
+      },
+      { flush: 'sync' },
+    );
   onScopeDispose(() => lifetime.abort());
 
   /** Detach pending work before changing the profile or query. */
   const cancel = () => {
     lifetime.abort();
     lifetime = new AbortController();
+    current = undefined;
     pending.value = undefined;
     delayed.value = false;
   };
@@ -85,8 +97,7 @@ function useCalendarWindow({ source, center, weeks, read }: Options) {
   }
 
   /** Only report success for a complete window that still belongs to this selection. */
-  async function fetchWindow(direction: CalendarDirection = 'reload') {
-    if (loading.value || lifetime.signal.aborted) return;
+  async function commitWindow(direction: CalendarDirection): Promise<true | undefined> {
     const { signal } = lifetime;
     const mode = pages.value.length ? direction : 'reload';
     const requests = starts(mode);
@@ -138,6 +149,28 @@ function useCalendarWindow({ source, center, weeks, read }: Options) {
     }
   }
 
+  /** Serialize direct store calls. The opposite edge is independent of the first edge’s success. */
+  async function fetchWindow(direction: CalendarDirection = 'reload') {
+    const { signal } = lifetime;
+    if (pending.value) {
+      if (!current || current.queued || pending.value === 'reload' || direction === 'reload' || pending.value === direction) return;
+      const active = current;
+      const intent = Symbol(direction);
+      active.queued = intent;
+      // The original caller still receives its rejection and owns the failed interval.
+      await active.done.catch(() => undefined);
+      if (active.queued !== intent) return;
+    }
+    if (signal.aborted || pending.value || canRead?.() === false) return;
+    const job = { done: commitWindow(direction) };
+    current = job;
+    try {
+      return await job.done;
+    } finally {
+      if (current === job) current = undefined;
+    }
+  }
+
   return {
     reset,
     cancel,
@@ -154,4 +187,4 @@ function useCalendarWindow({ source, center, weeks, read }: Options) {
   };
 }
 
-export { useCalendarWindow, type CalendarDirection };
+export { useCalendarWindow, type CalendarDirection, type CalendarEdge };

@@ -38,9 +38,11 @@ const { listRef, onClick, onScrollTop, onScrollBottom, reload, refresh, retry } 
 const { getImageSettings } = useExtensionSettingsStore();
 const imageSettings = getImageSettings(Route.Calendar);
 
-const { run } = useCalendarRoute({
+const { run, onPendingScroll } = useCalendarRoute({
+  edges: { start: onScrollTop, end: onScrollBottom },
   center,
   rows: filteredCalendar,
+  filter,
   loading,
   reload,
   refresh,
@@ -60,7 +62,7 @@ const { onItemClick } = usePanelItem();
       :loading="loading"
       :empty="!list.length || !!list[0]?.loading"
       :filtered="!!filter"
-      @retry="run(retry)"
+      @retry="run(retry, failed)"
     />
     <ListScroll
       v-if="!failed || list.length"
@@ -78,8 +80,9 @@ const { onItemClick } = usePanelItem();
       @on-item-click="onItemClick"
       @on-scroll-into-view="e => onScrollIntoOutOfView(false, e.ref)"
       @on-scroll-out-of-view="e => onScrollIntoOutOfView(true, e.ref)"
-      @on-scroll-top="run(onScrollTop)"
-      @on-scroll-bottom="run(onScrollBottom)"
+      @on-pending-scroll="onPendingScroll"
+      @on-scroll-top="run(onScrollTop, 'start')"
+      @on-scroll-bottom="run(onScrollBottom, 'end')"
     >
       <template #buttons="{ open, item, loading: itemLoading }">
         <ListButtons

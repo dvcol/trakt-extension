@@ -107,7 +107,7 @@ export const useCalendar = ({
   fetchData: (mode?: CalendarDirection) => Promise<boolean | void>;
   failed?: Ref<CalendarDirection | undefined>;
 }) => {
-  const listRef = ref<{ list?: VirtualListRef }>();
+  const listRef = ref<{ list?: VirtualListRef; scrollToAnchor?: (top: number) => void }>();
   const surface = () => listRef.value?.list;
   let revision = 0;
   let active = true;
@@ -131,7 +131,9 @@ export const useCalendar = ({
     const index = nearest ? anchorIndex(list.value, row) : list.value.findIndex(item => item.key === row.key);
     if (index < 0 || (index === position.index && target.$props.itemSize === size)) return;
     const top = (index + fraction) * target.$props.itemSize;
-    if (top !== target.getScrollContainer?.()?.scrollTop) target.scrollTo({ top });
+    if (top === target.getScrollContainer?.()?.scrollTop) return;
+    if (listRef.value?.scrollToAnchor) listRef.value.scrollToAnchor(top);
+    else target.scrollTo({ top });
   };
 
   const recenter = (behavior: ScrollBehavior = 'auto') => {

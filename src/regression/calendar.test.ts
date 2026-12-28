@@ -162,9 +162,9 @@ describe('calendar', () => {
       const before = '2026-12-06';
       const after = '2027-01-03';
       const initial = ['2026-12-20', edge === 'start' ? before : after];
-      const starts = expectedOutcome({ baseline: initial, target: [...initial, edge === 'start' ? after : before] });
+      const starts = [...initial, edge === 'start' ? after : before];
       expect({ movies: startsFor('movies'), shows: startsFor('shows') }).toStrictEqual({ movies: starts, shows: starts });
-      expect(new Set(store.calendar.map(row => row.date.toDateString())).size).toBe(expectedOutcome({ baseline: 28, target: 42 }));
+      expect(new Set(store.calendar.map(row => row.date.toDateString())).size).toBe(42);
     });
 
     it('#188 keeps stable virtual-list keys when the same empty days are fetched again', async () => {
