@@ -1,7 +1,6 @@
 <script lang="ts" setup>
 import { Config } from '@dvcol/trakt-http-client/config';
 import {
-  type CancellablePolling,
   type TraktDeviceAuthentication,
   TraktPollingExpiredError,
 } from '@dvcol/trakt-http-client/models';
@@ -16,7 +15,15 @@ import {
   NText,
 } from 'naive-ui';
 
-import { computed, onActivated, onDeactivated, ref, Transition, watch } from 'vue';
+import {
+  computed,
+  onActivated,
+  onBeforeUnmount,
+  onDeactivated,
+  ref,
+  Transition,
+  watch,
+} from 'vue';
 
 import { useRoute, useRouter } from 'vue-router';
 
@@ -27,7 +34,10 @@ import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
 import { TraktService } from '~/services/trakt.service';
 import { openLink } from '~/stores/composable/use-links';
-import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
+import {
+  useAuthSettingsStore,
+  useAuthSettingsStoreRefs,
+} from '~/stores/settings/auth.store';
 import { useI18n } from '~/utils/i18n.utils';
 
 const i18n = useI18n('login');
@@ -35,7 +45,8 @@ const i18n = useI18n('login');
 const route = useRoute();
 const router = useRouter();
 
-const { isAuthenticated } = useAuthSettingsStoreRefs();
+const { isAuthenticated, recovery, loading } = useAuthSettingsStoreRefs();
+const { importAuth } = useAuthSettingsStore();
 
 const onRedirect = (authenticated = isAuthenticated.value) => {
   if (!authenticated) return;
@@ -69,18 +80,7 @@ const onSignIn = async () => {
 const useCode = ref(false);
 const auth = ref<TraktDeviceAuthentication>();
 const code = computed(() => auth.value?.user_code);
-const getCodes = async () => {
-  try {
-    auth.value = await TraktService.device.code();
-    // eslint-disable-next-line @typescript-eslint/no-use-before-define -- recursive call
-    await polling();
-  } catch (error) {
-    Logger.error('Failed to login with Trakt.tv');
-    Logger.error(error);
-  }
-};
-
-const poll = ref<CancellablePolling>();
+let device: AbortController | undefined;
 const progressInterval = ref<ReturnType<typeof setInterval>>();
 const progress = ref(0);
 const progressRounded = computed(() => {
@@ -94,25 +94,30 @@ const interval = computed(() => {
 });
 
 const onCancel = () => {
-  if (poll.value) poll.value.cancel();
+  device?.abort();
+  device = undefined;
+  auth.value = undefined;
   if (progressInterval.value) clearInterval(progressInterval.value);
   progress.value = 0;
 };
 
-const polling = async () => {
-  if (!auth.value) return;
-  if (poll.value) onCancel();
+const getCodes = async () => {
+  onCancel();
+  const controller = new AbortController();
+  device = controller;
   try {
-    poll.value = TraktService.device.poll(auth.value);
-    progressInterval.value = setInterval(() => {
-      progress.value += 1;
-    }, 1000);
-    const traktAuth = await poll.value;
-    await TraktService.device.login(traktAuth);
+    await TraktService.loginDevice(controller.signal, codeData => {
+      auth.value = codeData;
+      progressInterval.value = setInterval(() => {
+        progress.value += 1;
+      }, 1000);
+    });
   } catch (error) {
-    Logger.error('Failed to login with Trakt.tv');
-    Logger.error(error);
+    if (controller.signal.aborted) return;
     if (error instanceof TraktPollingExpiredError) await getCodes();
+    else Logger.error('Failed to login with Trakt.tv');
+  } finally {
+    if (device === controller) onCancel();
   }
 };
 
@@ -142,7 +147,8 @@ const onClick = () => {
 onActivated(() => {
   if (useCode.value) getCodes();
 });
-onDeactivated(() => onCancel());
+onDeactivated(onCancel);
+onBeforeUnmount(onCancel);
 </script>
 
 <template>
@@ -154,9 +160,18 @@ onDeactivated(() => onCancel());
         <LoginCard
           :message="useCode ? i18n('polling_title') : undefined"
           :interval="interval"
+          :button-disabled="loading"
           min-width="16.25rem"
           @on-sign-in="onClick"
         >
+          <NFlex v-if="recovery && !useCode" vertical align="center" role="status">
+            <NText>{{
+              i18n(recovery === 'retry' ? 'restore_failed' : 'login_required')
+            }}</NText>
+            <NButton v-if="recovery === 'retry'" :loading="loading" @click="importAuth()">
+              {{ i18n('retry') }}
+            </NButton>
+          </NFlex>
           <NFlex class="checkboxes" vertical>
             <NCheckbox v-model:checked="signUp" :disabled="useCode">
               {{ i18n('checkbox__sign_up_for') }}

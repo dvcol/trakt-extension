@@ -11,6 +11,18 @@
     "message": "Please sign in to access your data.",
     "description": "Login sub title"
   },
+  "login__restore_failed": {
+    "message": "Couldn’t restore your session. Try again when you’re online.",
+    "description": "A saved session could not be restored"
+  },
+  "login__login_required": {
+    "message": "Your session has expired. Sign in again to continue.",
+    "description": "Trakt rejected the saved refresh token"
+  },
+  "login__retry": {
+    "message": "Retry saved session",
+    "description": "Retry a failed session restore"
+  },
   "login__sign_in": {
     "message": "Click to Sign In",
     "description": "Login button"

@@ -26,7 +26,6 @@ import type { CancellablePromise } from '@dvcol/common-utils/http/fetch';
 import type { SimklApiResponse, SimklUserSettings } from '@dvcol/simkl-http-client/models';
 import type {
   TraktApiResponse,
-  TraktAuthentication,
   TraktAuthenticationApprove,
   TraktCalendarQuery,
   TraktCheckinRequest,
@@ -66,6 +65,8 @@ import type { SettingsAuth, UserSetting } from '~/models/trakt-service.model';
 import { ErrorService } from '~/services/error.service';
 import { LoadingBarService } from '~/services/loading-bar.service';
 import { Logger } from '~/services/logger.service';
+import { expired, validToken, withSessionTimeout } from '~/services/trakt/grant-store';
+import { DeviceClient, exchangeToken } from '~/services/trakt/token';
 import { simklClientSettings } from '~/settings/simkl.api';
 import { simklUsedApi } from '~/settings/simkl.used.api';
 import { tmdbClientSettings } from '~/settings/tmdb.api';
@@ -74,7 +75,7 @@ import { traktUsedApi } from '~/settings/trakt-used.api';
 import { traktClientSettings } from '~/settings/trakt.api';
 import { useAppStateStore } from '~/stores/app-state.store';
 import { useSimklStore } from '~/stores/data/simkl.store';
-import { useAuthSettingsStore } from '~/stores/settings/auth.store';
+import { type SaveLogin, useAuthSettingsStore } from '~/stores/settings/auth.store';
 import { useExtensionSettingsStore } from '~/stores/settings/extension.store';
 import { useUserSettingsStore } from '~/stores/settings/user.store';
 import { CachePrefix, TraktChromeCacheStore } from '~/utils/cache.utils';
@@ -144,11 +145,12 @@ export class TraktService {
     this.caches.simkl.prefix = `simkl-cache-${user}`;
   }
 
-  static async getUserSettings() {
-    const response = await this.traktClient.users.settings.cached(undefined, undefined, {
-      cacheKey: (_key: string) => `${_key}-${this.auth.trakt?.access_token}`,
-    });
-    return response.json();
+  static async getUserSettings(client = this.traktClient) {
+    const request = client.users.settings();
+    return withSessionTimeout(
+      Promise.resolve(request).then(response => response.json()),
+      () => request.cancel(),
+    );
   }
 
   static changeRetention({ trakt, tmdb, simkl }: Record<keyof SettingsCaches, number>) {
@@ -157,31 +159,16 @@ export class TraktService {
     if (simkl !== undefined) this.caches.simkl.retention = simkl;
   }
 
-  private static async saveAuth(
-    auth: SettingsAuth = this.auth,
-    prev: SettingsAuth = useAuthSettingsStore().auth,
-  ): Promise<{ auth: SettingsAuth; settings: { trakt: UserSetting; simkl?: SimklUserSettings } }> {
-    const _settings = { trakt: useUserSettingsStore().userSetting, simkl: useSimklStore().userSetting };
-
-    if (auth.trakt?.access_token && auth.trakt?.access_token !== prev?.trakt?.access_token) {
-      const userSettings = await useUserSettingsStore().fetchUserSettings();
-      await useAuthSettingsStore().setCurrentUser(userSettings?.user?.name, false);
-    }
-    if (auth.simkl?.access_token && auth.simkl?.access_token !== prev?.simkl?.access_token) {
-      await useSimklStore().fetchUserSettings();
-    }
-
-    await useAuthSettingsStore().setAuth(auth);
-
-    return { auth, settings: _settings };
+  static async renewGrant(token: string): Promise<NonNullable<SettingsAuth['trakt']>> {
+    return exchangeToken({ refresh_token: token });
   }
 
-  static async importAuthentication({ trakt, tmdb, simkl }: SettingsAuth = {}): Promise<SettingsAndAuth> {
-    const auth = { trakt, simkl, tmdb };
-    if (trakt) auth.trakt = await this.traktClient.importAuthentication(trakt);
-    if (simkl) auth.simkl = this.simklClient.importAuthentication(simkl);
-    if (tmdb) auth.tmdb = this.tmdbClient.importAuthentication(tmdb);
-    return this.saveAuth(auth);
+  /** Only install a completed restore. An unchanged session needs no profile lookup or write. */
+  static async importAuthentication({ trakt, tmdb, simkl }: SettingsAuth = {}) {
+    if (trakt && expired(trakt)) throw new Error('Expired Trakt grant');
+    this.simklClient.importAuthentication(simkl ?? {});
+    this.tmdbClient.importAuthentication(tmdb ?? {});
+    await this.traktClient.importAuthentication(trakt ?? {});
   }
 
   static async approve(params: TraktAuthenticationApprove = {}) {
@@ -192,24 +179,39 @@ export class TraktService {
     window.location.href = url;
   }
 
-  static async login(token: string): Promise<SettingsAndAuth> {
-    const trakt = await this.traktClient.exchangeCodeForToken(token);
-    return this.saveAuth({ trakt });
+  private static async finishLogin(trakt: NonNullable<SettingsAuth['trakt']>, save: SaveLogin) {
+    if (expired(trakt) || !validToken(trakt.refresh_token)) throw new Error('Invalid sign-in response');
+    const candidate = new TraktClient({ ...traktClientSettings }, trakt, traktUsedApi);
+    const profile = await this.getUserSettings(candidate);
+    await save(trakt, { ...profile, isStaging: candidate.isStaging });
   }
 
-  static device = {
-    code: () => TraktService.traktClient.getDeviceCode(),
-    poll: (deviceAuth: TraktDeviceAuthentication) => TraktService.traktClient.pollWithDeviceCode(deviceAuth),
-    login: async (trakt: TraktAuthentication) => {
-      return this.saveAuth({ trakt });
-    },
-  };
+  static async login(code: string, signal?: AbortSignal) {
+    const save = useAuthSettingsStore().beginLogin(signal);
+    const trakt = await exchangeToken({ code });
+    return this.finishLogin(trakt, save);
+  }
+
+  static async loginDevice(signal: AbortSignal, showCode: (code: TraktDeviceAuthentication) => void) {
+    const save = useAuthSettingsStore().beginLogin(signal);
+    const client = new DeviceClient({ ...traktClientSettings });
+    const code = await client.getDeviceCode();
+    if (signal.aborted) return;
+    showCode(code);
+    const pending = client.pollWithDeviceCode(code);
+    signal.addEventListener('abort', pending.cancel, { once: true });
+    try {
+      await pending;
+      if (!signal.aborted) await this.finishLogin(client.auth, save);
+    } finally {
+      signal.removeEventListener('abort', pending.cancel);
+    }
+  }
 
   static async logout(account?: string) {
     await useAuthSettingsStore().setAuth(undefined, account);
     await useUserSettingsStore().setUserSetting(undefined, account);
     this.evict.trakt().catch(err => Logger.error('Failed to evict trakt cache', err));
-    return this.traktClient.importAuthentication({});
   }
 
   static async loadingBar<T>(query: Promise<T> | CancellablePromise<T>) {
@@ -226,25 +228,25 @@ export class TraktService {
 
   static listen(subs: (() => void)[] = []) {
     subs.push(
-      this.traktClient.onAuthChange(async _auth => {
-        Logger.debug('TraktClient.onAuthChange', { ..._auth });
+      this.traktClient.onAuthChange(async () => {
+        Logger.debug('TraktClient.onAuthChange');
       }),
       this.traktClient.onCall(async call => {
-        Logger.debug('TraktClient.onCall', call);
+        Logger.debug('TraktClient.onCall');
         await this.loadingBar(call.query);
       }),
-      this.simklClient.onAuthChange(async _auth => {
-        Logger.debug('SimklClient.onAuthChange', { ..._auth });
+      this.simklClient.onAuthChange(async () => {
+        Logger.debug('SimklClient.onAuthChange');
       }),
       this.simklClient.onCall(async call => {
-        Logger.debug('SimklClient.onCall', call);
+        Logger.debug('SimklClient.onCall');
         await this.loadingBar(call.query);
       }),
-      this.tmdbClient.onAuthChange(async _auth => {
-        Logger.debug('TmdbClient.onAuthChange', { ..._auth });
+      this.tmdbClient.onAuthChange(async () => {
+        Logger.debug('TmdbClient.onAuthChange');
       }),
       this.tmdbClient.onCall(async call => {
-        Logger.debug('TmdbClient.onCall', call);
+        Logger.debug('TmdbClient.onCall');
         try {
           await call.query;
         } catch (error) {
@@ -640,7 +642,10 @@ export class TraktService {
     },
     login: async (code: string): Promise<SettingsAndAuth> => {
       const simkl = await this.simklClient.exchangeCodeForToken({ code });
-      return this.saveAuth({ simkl });
+      const settings = { trakt: useUserSettingsStore().userSetting, simkl: useSimklStore().userSetting };
+      if (simkl.access_token && simkl.access_token !== useAuthSettingsStore().auth?.simkl?.access_token) await useSimklStore().fetchUserSettings();
+      await useAuthSettingsStore().setAuth({ simkl });
+      return { auth: { simkl }, settings };
     },
     logout: async (account?: string) => {
       await useAuthSettingsStore().setAuth({ simkl: null }, account);
