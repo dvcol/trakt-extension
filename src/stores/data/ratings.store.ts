@@ -1,36 +1,27 @@
 import { debounce } from '@dvcol/common-utils/common/debounce';
-import { type TraktExtendedRatings, type TraktRatingRequest, TraktRatingType, type TraktRatingTypes } from '@dvcol/trakt-http-client/models';
+import { type TraktExtendedRatings, TraktRatingType, type TraktRatingTypes } from '@dvcol/trakt-http-client/models';
 import { defineStore, storeToRefs } from 'pinia';
 import { computed, reactive, ref } from 'vue';
 
-import type { PersonalRating } from '~/models/personal-page.model';
-
 import { episodeIndex } from '~/models/media-summary.model';
 import { PageSize } from '~/models/page-size.model';
-import { pageLoaded, pageNotLoaded, type StorePagination } from '~/models/pagination.model';
 
 import { ErrorService } from '~/services/error.service';
 import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
 import { TraktService } from '~/services/trakt.service';
+import { usePersonalRatings } from '~/stores/composable/use-personal-ratings';
 import { storage } from '~/utils/browser/browser-storage.utils';
-import { useI18n } from '~/utils/i18n.utils';
-import { ErrorCount, type ErrorDictionary, shouldRetry } from '~/utils/retry.utils';
+import { ErrorCount, type ErrorDictionary } from '~/utils/retry.utils';
 
 import { clearProxy } from '~/utils/vue.utils';
 
-type RatingsLoadingDictionary = Partial<Record<TraktRatingTypes, boolean> & { [key: string]: boolean }>;
-type RatingsDictionary = Partial<Record<TraktRatingTypes, Record<string, PersonalRating>>>;
-type RatingByType = { [Rating in PersonalRating as `${Rating['type']}s`]: Rating };
+type RatingsLoadingDictionary = Partial<Record<string, boolean>>;
 type RatingsExtendedDictionary<T extends TraktRatingTypes = TraktRatingTypes> = Partial<Record<T, Record<string, TraktExtendedRatings>>>;
-type RatingsPaginationDictionary = Partial<Record<TraktRatingTypes, StorePagination>>;
 type RatingsExtendedQuery = { id: string | number; season?: number; episode?: number };
 
-function scoreKey(rating: PersonalRating) {
-  if (rating.type === 'movie') return rating.movie.ids.trakt;
-  if (rating.type === 'show') return rating.show.ids.trakt;
-  if (rating.type === 'episode') return `${rating.show.ids.trakt}-${rating.episode.ids.trakt}`;
-  return `${rating.show.ids.trakt}-${rating.season.ids.trakt}`;
+function ratingKey(type: TraktRatingTypes, { id, season, episode }: RatingsExtendedQuery) {
+  return JSON.stringify({ type, id, season, episode });
 }
 
 type RatingsState = {
@@ -42,17 +33,14 @@ const RatingsStoreConstants = {
 } as const;
 
 export const useRatingsStore = defineStore(RatingsStoreConstants.Store, () => {
-  const ratings = reactive<RatingsDictionary>({});
   const extended = reactive<RatingsExtendedDictionary>({});
   const loading = reactive<RatingsLoadingDictionary>({});
   const errors = reactive<ErrorDictionary>({});
 
   const pageSize = ref(PageSize.p500);
-  const paginations = reactive<RatingsPaginationDictionary>({});
+  const personal = usePersonalRatings(pageSize);
 
   ErrorService.registerDictionary('ratings', errors);
-
-  const i18n = useI18n('rating');
 
   const saveState = async () =>
     storage.local.set<RatingsState>(RatingsStoreConstants.Store, {
@@ -64,121 +52,15 @@ export const useRatingsStore = defineStore(RatingsStoreConstants.Store, () => {
   };
 
   const clearState = () => {
-    clearProxy(ratings);
+    personal.clear();
     clearProxy(extended);
     clearProxy(loading);
     clearProxy(errors);
-    clearProxy(paginations);
-  };
-
-  const assignScore = (item: PersonalRating) => {
-    const type: TraktRatingTypes = `${item.type}s`;
-    ratings[type] ??= {};
-    ratings[type][scoreKey(item)] = item;
-  };
-
-  const getQuery = (type: TraktRatingTypes) => ({ type, pagination: { page: (paginations[type]?.page ?? 0) + 1, limit: pageSize.value } });
-
-  const fetchRatings = async (type: TraktRatingTypes) => {
-    if (loading[type]) {
-      Logger.warn('Already fetching ratings', type);
-      return;
-    }
-
-    if (pageLoaded(paginations[type])) {
-      Logger.warn('Already fetched all ratings', type);
-      return;
-    }
-
-    Logger.debug('Fetching ratings', type);
-
-    loading[type] = true;
-
-    const query = getQuery(type);
-
-    try {
-      const { data, pagination } = await TraktService.ratings.get(query);
-
-      data.forEach(assignScore);
-      paginations[type] = pagination;
-      delete errors[JSON.stringify(query)];
-    } catch (error) {
-      Logger.error('Failed to fetch ratings', type);
-      NotificationService.error(`Failed to fetch ratings '${type}'.`, error);
-      errors[JSON.stringify(query)] = ErrorCount.fromDictionary(errors, JSON.stringify(query), error);
-      throw error;
-    } finally {
-      loading[type] = false;
-    }
-  };
-
-  const updateDictionary = (query: TraktRatingRequest, showId?: number) => {
-    const ratedAt = new Date().toISOString();
-    query.movies?.forEach(({ ids, rating, rated_at }) =>
-      assignScore({ type: 'movie', movie: { ids: { trakt: ids.trakt } }, rating, rated_at: rated_at ?? ratedAt }),
-    );
-    query.shows?.forEach(({ ids, rating, rated_at }) =>
-      assignScore({ type: 'show', show: { ids: { trakt: ids.trakt } }, rating, rated_at: rated_at ?? ratedAt }),
-    );
-    if (!showId) return;
-    const show = { ids: { trakt: showId } };
-    query.seasons?.forEach(({ ids, rating, rated_at }) =>
-      assignScore({ type: 'season', show, season: { ids: { trakt: ids.trakt } }, rating, rated_at: rated_at ?? ratedAt }),
-    );
-    query.episodes?.forEach(({ ids, rating, rated_at }) =>
-      assignScore({ type: 'episode', show, episode: { ids: { trakt: ids.trakt } }, rating, rated_at: rated_at ?? ratedAt }),
-    );
-  };
-
-  const addRating = async (type: TraktRatingTypes, query: TraktRatingRequest, showId?: number) => {
-    if (loading[type]) {
-      Logger.warn('Already fetching or adding ratings', type);
-      return;
-    }
-
-    Logger.debug('Adding ratings', query);
-
-    loading[type] = true;
-
-    try {
-      await TraktService.ratings.add(query);
-      updateDictionary(query, showId);
-      NotificationService.message.success(i18n('rating_added_success', 'common', 'rating'));
-    } catch (error) {
-      Logger.error('Failed to add ratings');
-      NotificationService.error(i18n('rating_added_error', 'common', 'rating'), error);
-      throw error;
-    } finally {
-      loading[type] = false;
-    }
-  };
-
-  const removeRating = async (type: TraktRatingTypes, query: TraktRatingRequest, showId?: number) => {
-    if (loading[type]) {
-      Logger.warn('Already fetching or removing ratings', type);
-      return;
-    }
-
-    Logger.debug('Removing ratings', query);
-
-    loading[type] = true;
-
-    try {
-      await TraktService.ratings.remove(query);
-      updateDictionary(query, showId);
-      NotificationService.message.success(i18n('rating_remove_success', 'common', 'rating'));
-    } catch (error) {
-      Logger.error('Failed to remove ratings');
-      NotificationService.error(i18n('rating_remove_error', 'common', 'rating'), error);
-      throw error;
-    } finally {
-      loading[type] = false;
-    }
   };
 
   const fetchRating = debounce(async (type: TraktRatingTypes, { id, season, episode }: RatingsExtendedQuery, force?: boolean) => {
     const query = { type, id, season, episode };
-    const strQuery = JSON.stringify(query);
+    const strQuery = ratingKey(type, query);
 
     if (loading[strQuery]) {
       Logger.warn('Already fetching rating', query);
@@ -221,13 +103,9 @@ export const useRatingsStore = defineStore(RatingsStoreConstants.Store, () => {
   });
 
   const getLoading = (type: TraktRatingTypes, query?: RatingsExtendedQuery) => {
-    if (!query) return !!loading[type];
-    return !!loading[JSON.stringify(query)];
+    if (!query) return personal.isLoading(type);
+    return !!loading[ratingKey(type, query)];
   };
-  function getRatings<Kind extends TraktRatingTypes>(type: Kind, id: string): RatingByType[Kind] | undefined;
-  function getRatings(type: TraktRatingTypes, id: string) {
-    return ratings[type]?.[id];
-  }
   const getRating = <T extends TraktRatingTypes, R = TraktExtendedRatings>(type: T, { id, season, episode }: RatingsExtendedQuery): R | undefined => {
     switch (type) {
       case TraktRatingType.Movies:
@@ -243,20 +121,6 @@ export const useRatingsStore = defineStore(RatingsStoreConstants.Store, () => {
     }
   };
 
-  const loadRatings = async (type: TraktRatingTypes, id: string): Promise<PersonalRating | undefined> => {
-    while (
-      pageNotLoaded(paginations[type]) &&
-      !getLoading(type) &&
-      !getRatings(type, id) &&
-      shouldRetry(errors[JSON.stringify(getQuery(type))], { error: `Ratings for ${type} - ${id.toString()}` })
-    ) {
-      // eslint-disable-next-line no-await-in-loop
-      await fetchRatings(type);
-    }
-
-    return getRatings(type, id);
-  };
-
   const initListStore = async () => {
     await restoreState();
   };
@@ -269,15 +133,16 @@ export const useRatingsStore = defineStore(RatingsStoreConstants.Store, () => {
         saveState().catch(err => Logger.error('Failed to save ratings settings', { value, err }));
       },
     }),
+    pageLifetime: personal.pageLifetime,
     clearState,
-    fetchRatings,
+    fetchRatings: personal.fetchRatings,
     fetchRating,
     getLoading,
-    getRatings,
+    getRatings: personal.getRatings,
     getRating,
-    loadRatings,
-    addRating,
-    removeRating,
+    loadRatings: personal.loadRatings,
+    addRating: personal.addRating,
+    removeRating: personal.removeRating,
     initListStore,
   };
 });

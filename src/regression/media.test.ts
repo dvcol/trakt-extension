@@ -10,7 +10,11 @@ import type { Pinia } from 'pinia';
 import PanelMovieStatistics from '~/components/common/panel/PanelMovieStatistics.vue';
 import { useImageStore } from '~/stores/data/image.store';
 
-const { posters, loadRatings, fetchRating } = vi.hoisted(() => ({ posters: vi.fn(), loadRatings: vi.fn(), fetchRating: vi.fn() }));
+const { posters, loadRatings, fetchRating } = vi.hoisted(() => ({
+  posters: vi.fn(),
+  loadRatings: vi.fn(async () => undefined),
+  fetchRating: vi.fn(async () => undefined),
+}));
 vi.mock('~/services/trakt.service', () => ({
   TraktService: {
     posters: { movie: posters },
@@ -20,7 +24,7 @@ vi.mock('~/services/trakt.service', () => ({
 vi.mock('~/services/logger.service', () => ({ Logger: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('~/services/error.service', () => ({ ErrorService: { registerDictionary: vi.fn() } }));
 vi.mock('~/stores/data/ratings.store', () => ({
-  useRatingsStore: () => ({ loadRatings, fetchRating, getRatings: vi.fn(), getRating: vi.fn(), getLoading: vi.fn() }),
+  useRatingsStore: () => ({ loadRatings, fetchRating, pageLifetime: vi.fn(), getRatings: vi.fn(), getRating: vi.fn(), getLoading: vi.fn() }),
 }));
 vi.mock('~/stores/data/simkl.store', () => ({
   useSimklStore: () => ({ getMovie: () => ref(), getMovieLoading: () => ref(false) }),
@@ -96,9 +100,7 @@ describe('movie posters and statistics', () => {
       await nextTick();
       await vi.advanceTimersByTimeAsync(1000);
       expect(wrapper.props('movie')?.ids.trakt).toBe(42);
-      expect([loadRatings.mock.calls.length, fetchRating.mock.calls.length]).toStrictEqual(
-        expectedOutcome({ baseline: timing === 'before' ? [0, 0] : [1, 1], target: [1, 1] }),
-      );
+      expect([loadRatings.mock.calls.length, fetchRating.mock.calls.length]).toStrictEqual([1, 1]);
     } finally {
       wrapper.unmount();
     }

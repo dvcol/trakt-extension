@@ -71,6 +71,21 @@ async function clearProfileCache(provider: Provider, account: string) {
   }
 }
 
+/** A confirmed write can finish after the view switched away. Only invalidate the original account's cached pages. */
+export async function invalidateStoredSnapshot(account: string, key: string, signal: AbortSignal) {
+  const prefix = cachePrefix('trakt', account);
+  return withStorageLock(
+    cacheLock(prefix),
+    async () => {
+      const saved = await storage.sync.get<SettingsAuth>(authKey(account));
+      if (signal.aborted || !saved?.trakt?.access_token) return;
+      const cache = new TraktChromeCacheStore<string>({ prefix });
+      await cache.set(key, { key, cachedAt: Date.now(), evictAt: Number.MAX_SAFE_INTEGER, value: crypto.randomUUID() });
+    },
+    signal,
+  );
+}
+
 /** The old mutable prefix cannot prove who owns a response. Never reuse those entries. */
 function removeLegacyCaches() {
   return storage.local.removeAll(/^(?:trakt|simkl)-cache(?:-.+?:|:\{)/u);

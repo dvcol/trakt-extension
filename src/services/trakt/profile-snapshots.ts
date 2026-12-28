@@ -1,6 +1,6 @@
 import { CacheRetention } from '@dvcol/common-utils/common/cache';
 
-import { checkProfile, ProfileChanged, ProfileGrantChanged, profileCache, readProfile } from './profile-cache';
+import { invalidateStoredSnapshot, checkProfile, ProfileChanged, ProfileGrantChanged, profileCache, readProfile } from './profile-cache';
 
 import type { ProfileClients } from './profile-clients';
 
@@ -32,6 +32,10 @@ type SnapshotGroup =
   | 'collaborations'
   | 'list-items'
   | 'ratings'
+  | 'ratings-movies'
+  | 'ratings-shows'
+  | 'ratings-seasons'
+  | 'ratings-episodes'
   | 'stats';
 
 export type SnapshotSource = {
@@ -99,6 +103,23 @@ export class ProfileSnapshots {
       timeout,
     );
     if (this.revision === current) this.invalidated = false;
+  }
+
+  async invalidateAfterEdit() {
+    if (!this.owner.signal.aborted) {
+      try {
+        await this.clear();
+        return;
+      } catch (error) {
+        if (!this.owner.signal.aborted) throw error;
+      }
+    }
+    // Advance only the cache revision. The retired client must never read or save another page.
+    await readWithDeadline(
+      signal => withStorageLock(this.lock, () => invalidateStoredSnapshot(this.owner.account, this.revisionKey, signal), signal),
+      new AbortController().signal,
+      timeout,
+    );
   }
 
   private async storage<T>(operation: (active: AbortSignal) => Promise<T>) {

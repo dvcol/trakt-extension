@@ -44,6 +44,7 @@ const props = defineProps({
 const { movie, movieLoading } = toRefs(props);
 
 const { enableRatings } = useExtensionSettingsStoreRefs();
+const ratingsStore = useRatingsStore();
 const {
   loadRatings,
   getRatings,
@@ -52,7 +53,7 @@ const {
   getLoading,
   addRating,
   removeRating,
-} = useRatingsStore();
+} = ratingsStore;
 
 const movieId = computed(() => movie?.value?.ids.trakt);
 const scoreLoading = computed(() => getLoading(TraktRatingType.Movies));
@@ -164,14 +165,26 @@ const onScoreEdit = async (_score: TraktSyncRatingValue) => {
 };
 
 onMounted(() => {
-  watch(movieId, () => {
-    if (!movieId.value) return;
-    if (!enableRatings.value) return;
-    Promise.all([
-      loadRatings(TraktRatingType.Movies, movieId.value.toString()),
-      fetchRating(TraktRatingType.Movies, { id: movieId.value }),
-    ]).catch(() => Logger.debug('Movie ratings unavailable'));
-  });
+  watch(
+    [movieId, enableRatings, () => ratingsStore.pageLifetime(TraktRatingType.Movies)],
+    ([id, enabled]) => {
+      if (!id || !enabled) return;
+      loadRatings(TraktRatingType.Movies, id.toString()).catch(() =>
+        Logger.debug('Personal rating unavailable'),
+      );
+    },
+    { immediate: true },
+  );
+  watch(
+    [movieId, enableRatings],
+    ([id, enabled]) => {
+      if (!id || !enabled) return;
+      fetchRating(TraktRatingType.Movies, { id }).catch(() =>
+        Logger.debug('Public rating unavailable'),
+      );
+    },
+    { immediate: true },
+  );
 });
 </script>
 

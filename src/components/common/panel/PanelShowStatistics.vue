@@ -58,6 +58,7 @@ const { mode, episode, season, show } = toRefs(props);
 
 const { getShowLoading, getSeasonsLoading, getEpisodesLoading } = useShowStore();
 
+const ratingsStore = useRatingsStore();
 const {
   loadRatings,
   getRatings,
@@ -66,7 +67,7 @@ const {
   getLoading,
   addRating,
   removeRating,
-} = useRatingsStore();
+} = ratingsStore;
 
 const { enableRatings } = useExtensionSettingsStoreRefs();
 
@@ -301,19 +302,26 @@ const onScoreEdit = async (_score: TraktSyncRatingValue) => {
 };
 
 onMounted(() => {
-  watch(scoreIds, ({ id, type }) => {
-    if (!id || !type) return;
-    loadRatings(type, id).catch(() => Logger.debug('Personal rating unavailable'));
-  });
-  watch([showId, seasonNb, episodeNb], () => {
-    if (!showId.value) return;
-    if (!enableRatings.value) return;
-    fetchRating(rType.value, {
-      id: showId.value,
-      season: seasonNb.value,
-      episode: episodeNb.value,
-    }).catch(() => Logger.debug('Public rating unavailable'));
-  });
+  watch(
+    [scoreIds, () => ratingsStore.pageLifetime(rType.value)],
+    ([{ id, type }]) => {
+      if (!id || !type) return;
+      loadRatings(type, id).catch(() => Logger.debug('Personal rating unavailable'));
+    },
+    { immediate: true },
+  );
+  watch(
+    [showId, seasonNb, episodeNb, rType, enableRatings],
+    () => {
+      if (!showId.value || !enableRatings.value) return;
+      fetchRating(rType.value, {
+        id: showId.value,
+        season: seasonNb.value,
+        episode: episodeNb.value,
+      }).catch(() => Logger.debug('Public rating unavailable'));
+    },
+    { immediate: true },
+  );
 });
 </script>
 

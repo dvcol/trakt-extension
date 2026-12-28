@@ -24,7 +24,7 @@ const transport = vi.hoisted(() => {
   return request;
 });
 vi.mock('~/services/logger.service', () => ({ Logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
-vi.mock('~/services/notification.service', () => ({ NotificationService: { error: vi.fn() } }));
+vi.mock('~/services/notification.service', () => ({ NotificationService: { error: vi.fn(), message: { success: vi.fn() } } }));
 vi.mock('~/utils/i18n.utils', () => ({ useI18n: () => (key: string) => key }));
 vi.mock('~/components/common/panel/PanelStatistics.vue', () => ({ default: { name: 'PanelStatistics', props: ['score'] } }));
 vi.mock('~/components/common/panel/PanelTrailers.vue', () => ({ default: { name: 'PanelTrailers' } }));
@@ -75,6 +75,7 @@ describe('personal page recovery', () => {
     transport.mockRejectedValue(new Error('Unexpected request'));
     await storage.sync.set('settings.last-user', account);
     await storage.sync.set(key, { trakt: grant(account) });
+    await storage.sync.set('settings.auth.second', { trakt: grant('second') });
     await useAuthSettingsStore().initAuthStore();
   });
   afterEach(() => {
@@ -340,7 +341,9 @@ describe('personal page recovery', () => {
   it('keeps the original rating query when a caller changes pages during the first read', async () => {
     expect.assertions(3);
     vi.spyOn(TraktService, 'renewGrant').mockResolvedValue(grant('renewed'));
-    transport.mockResolvedValueOnce(unauthorized()).mockResolvedValueOnce(page());
+    transport
+      .mockResolvedValueOnce(unauthorized())
+      .mockResolvedValueOnce(Response.json([], { headers: { ...headers, 'X-Pagination-Page': '2', 'X-Pagination-Page-Count': '2' } }));
     const query = { pagination: { page: 2, limit: 10 } };
     const pending = TraktService.ratings.get(query);
     query.pagination.page = 9;
@@ -351,8 +354,97 @@ describe('personal page recovery', () => {
     expect(urls[1].href).toBe(urls[0].href);
   });
 
+  it.each(['return', 'page size'])('reads the saved movie score after a pending edit and %s', async reason => {
+    expect.assertions(7);
+    useExtensionSettingsStore().enableRatings = true;
+    const scores = useRatingsStore();
+    const session = useAuthSettingsStore();
+    const held = Promise.withResolvers<Response>();
+    const reads: number[] = [];
+    let writes = 0;
+    let current = 8;
+    transport.mockImplementation(async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith('/sync/ratings') && init?.method === 'POST') {
+        writes += 1;
+        return held.promise;
+      }
+      if (path.includes('/sync/ratings/')) {
+        const rating = new Headers(init?.headers).get('authorization') === 'Bearer first' ? current : 4;
+        reads.push(rating);
+        return Response.json([{ type: 'movie', movie: FILM, rating, rated_at: '2026-03-01T04:05:06Z' }], {
+          headers: { ...headers, 'X-Pagination-Item-Count': '1' },
+        });
+      }
+      if (path.endsWith('/ratings')) return Response.json({ rating: 6, votes: 3 });
+      throw new Error('Unexpected request');
+    });
+    const wrapper = shallowMount(PanelMovieStatistics, { props: { movie: FILM } });
+    const displayed = () => wrapper.getComponent({ name: 'PanelStatistics' }).props('score');
+    try {
+      await vi.advanceTimersByTimeAsync(500);
+      expect(displayed()).toBe(8);
+      const edit = scores.addRating('movies', { movies: [{ ids: FILM.ids, rating: 7 }] });
+      await vi.advanceTimersByTimeAsync(10);
+      if (reason === 'return') {
+        await session.setCurrentUser('second');
+      } else scores.pageSize = 50;
+      await vi.advanceTimersByTimeAsync(500);
+      expect([displayed(), scores.getLoading('movies')]).toStrictEqual(reason === 'return' ? [4, false] : [undefined, true]);
+      if (reason === 'return') await session.setCurrentUser('first');
+      await vi.advanceTimersByTimeAsync(500);
+      current = 6;
+      held.resolve(Response.json({ added: { movies: 1 }, not_found: { movies: [] } }));
+      await edit;
+      await vi.advanceTimersByTimeAsync(500);
+      expect(displayed()).toBe(6);
+      await expect(scores.loadRatings('movies', '42')).resolves.toMatchObject({ rating: 6 });
+      expect(reads).toStrictEqual(reason === 'return' ? [8, 4, 6] : [8, 6]);
+      expect(writes).toBe(1);
+      expect(NotificationService.error).not.toHaveBeenCalled();
+    } finally {
+      held.resolve(Response.json({}, { status: 503 }));
+      wrapper.unmount();
+    }
+  });
+
+  it('updates a mounted movie for a new viewer without refetching the public score', async () => {
+    expect.assertions(5);
+    useExtensionSettingsStore().enableRatings = true;
+    const viewers: (string | null)[] = [];
+    const aggregate: string[] = [];
+    transport.mockImplementation(async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path.includes('/sync/ratings/')) {
+        const viewer = new Headers(init?.headers).get('authorization');
+        viewers.push(viewer);
+        const row = { type: 'movie', movie: FILM, rating: viewer === 'Bearer first' ? 8 : 4, rated_at: '2026-03-01T04:05:06Z' };
+        return Response.json([row], { headers: { ...headers, 'X-Pagination-Item-Count': '1' } });
+      }
+      if (path.endsWith('/ratings')) {
+        aggregate.push(path);
+        return Response.json({ rating: 6, votes: 3 });
+      }
+      throw new Error('Unexpected request');
+    });
+    const wrapper = shallowMount(PanelMovieStatistics, { props: { movie: FILM } });
+    const displayed = () => wrapper.getComponent({ name: 'PanelStatistics' }).props('score');
+    try {
+      await vi.advanceTimersByTimeAsync(500);
+      expect(displayed()).toBe(8);
+      await useAuthSettingsStore().setCurrentUser('second');
+      await vi.advanceTimersByTimeAsync(500);
+      expect(displayed()).toBe(4);
+      expect(viewers).toStrictEqual(['Bearer first', 'Bearer second']);
+      expect(aggregate).toHaveLength(1);
+      expect(NotificationService.error).not.toHaveBeenCalled();
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
   it.each(['movie', 'episode'])('keeps the %s panel usable when its personal score is unavailable', async kind => {
-    expect.assertions(8);
+    expect.assertions(10);
     useExtensionSettingsStore().enableRatings = true;
     const scores = useRatingsStore();
     const failing: string[] = [];
@@ -399,6 +491,12 @@ describe('personal page recovery', () => {
       const saved = await scores.loadRatings(kindType, id);
       expect(saved?.rating).toBe(8);
       expect(wrapper.getComponent({ name: 'PanelStatistics' }).props('score')).toBe(8);
+      expect(NotificationService.error).toHaveBeenCalledTimes(1);
+      const replacement = { ...(kind === 'movie' ? movie : episode), rating: 3 };
+      transport.mockResolvedValueOnce(Response.json([replacement], { headers: { ...headers, 'X-Pagination-Item-Count': '1' } }));
+      scores.pageSize = 50;
+      await vi.advanceTimersByTimeAsync(500);
+      expect([wrapper.getComponent({ name: 'PanelStatistics' }).props('score'), scores.getRatings(kindType, id)?.rating]).toStrictEqual([3, 3]);
       expect(NotificationService.error).toHaveBeenCalledTimes(1);
     } finally {
       wrapper.unmount();
