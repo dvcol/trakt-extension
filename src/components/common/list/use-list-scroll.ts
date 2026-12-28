@@ -13,6 +13,7 @@ import { calendarRows } from '~/models/calendar-occurrence.model';
 import { CustomLinkView, isAliasScope, isCustomLinkScope } from '~/models/link.model';
 import { ListScrollItemType } from '~/models/list-scroll.model';
 
+import { episodeIndex } from '~/models/media-summary.model';
 import { Logger } from '~/services/logger.service';
 import { RouterService } from '~/services/router.service';
 import { ResolveExternalLinks } from '~/settings/external.links';
@@ -158,10 +159,10 @@ const getEpisodeTypeTag = (episode: ListScrollSourceItem['episode']): ListScroll
 
 export const getTags = (
   source: Pick<ListScrollSourceItem, 'episode' | 'season' | 'show' | 'movie'>,
-  { id, type, title, meta }: Partial<ListScrollItem>,
+  { type, title, content, meta }: Partial<ListScrollItem>,
 ): ListScrollItem['tags'] => {
   const tags: ListScrollItem['tags'] = [];
-  if (type === 'episode' && source.episode) {
+  if (type === 'episode' && source.episode?.ids?.trakt && episodeIndex(source.episode.season) && episodeIndex(source.episode.number)) {
     tags.push({
       label: `${i18nSeason()} ${source.episode.season.toString().padStart(2, '0')} ${i18nEpisode()} ${source.episode.number
         .toString()
@@ -178,7 +179,7 @@ export const getTags = (
 
     const typeTag = getEpisodeTypeTag(source.episode);
     if (typeTag) tags.push(typeTag);
-  } else if (type === 'season' && source.season) {
+  } else if (type === 'season' && source.season?.ids?.trakt && episodeIndex(source.season.number)) {
     tags.push({
       label: `${i18nSeason()} ${source.season.number.toString().padStart(2, '0')}`,
       title: openInSeason(),
@@ -195,23 +196,28 @@ export const getTags = (
   if (type && isCustomLinkScope(type)) {
     const { getAlias, getLinks } = useLinksStore();
 
+    const series = type === 'episode' || type === 'season';
+    const scope = series ? 'show' : type;
+    const mediaId = meta?.ids?.[scope]?.trakt;
     let alias: string | undefined;
-    if (id && isAliasScope(type)) alias = getAlias(type, String(id));
-    alias ??= source.show?.title ?? source.movie?.title;
+    if (mediaId && isAliasScope(scope)) alias = getAlias(scope, String(mediaId)) || undefined;
+    alias ??= source.show?.title ?? source.movie?.title ?? (series ? content : undefined);
 
-    getLinks({ scope: type, view: CustomLinkView.List, genres: meta?.genres })?.forEach(link =>
+    getLinks({ scope: type, view: CustomLinkView.List, genres: meta?.genres })?.forEach(link => {
+      const url = resolveLinkUrl(link.url, {
+        ...meta?.ids?.[type],
+        alias,
+        season: meta?.number?.season,
+        episode: meta?.number?.episode,
+        title,
+      });
+      if (!url) return;
       tags.push({
         ...link,
-        url: resolveLinkUrl(link.url, {
-          ...meta?.ids,
-          alias,
-          season: meta?.number?.season,
-          episode: meta?.number?.episode,
-          title,
-        }),
+        url,
         iconImgProps: { disabled: true },
-      }),
-    );
+      });
+    });
   }
 
   return tags;

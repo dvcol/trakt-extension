@@ -114,7 +114,7 @@ const country = computed(() => {
 
 const { getAliasRef } = useLinksStore();
 const movieId = computed(() => movie?.value?.ids?.trakt.toString());
-const alias = getAliasRef('show', movieId);
+const alias = getAliasRef('movie', movieId);
 const movieAlias = computed(() => alias.value || movie?.value?.title);
 const movieTitle = computed(() => deCapitalise(movie?.value?.title));
 </script>

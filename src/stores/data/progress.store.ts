@@ -4,7 +4,8 @@ import { ref, type Ref } from 'vue';
 
 import type { ListScrollItem, ListScrollItemMeta, ListScrollSourceItem } from '~/models/list-scroll.model';
 
-import { getContent, getContentLink, getTags, getTitle } from '~/components/common/list/use-list-scroll';
+import { getContentLink, getTags } from '~/components/common/list/use-list-scroll';
+import { episodeIndex } from '~/models/media-summary.model';
 import { type ProgressItem } from '~/models/progress.model';
 import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
@@ -26,45 +27,50 @@ export type ProgressListItem = Omit<
 
 const titleRegex = /(.*)\s\d+x\d+\s"([^"]+)"/;
 
+/** On Deck uses HTML attributes. Empty strings, exponents and fractions are not episode numbers. */
+function decimal(value?: string) {
+  const digits = value?.trim();
+  if (!digits || !/^\d+$/u.test(digits)) return;
+  const parsed = Number(digits);
+  if (episodeIndex(parsed)) return parsed;
+}
+
 export const progressToListItem = (progress: ProgressItem, index: number): ProgressListItem => {
   const match = titleRegex.exec(progress.fullTitle);
+  const title = match ? match[2] : progress.fullTitle;
+  const series = match ? match[1] : progress.fullTitle;
+  const season = decimal(progress.seasonNumber);
+  const number = decimal(progress.episodeNumber);
+  const episodeId = decimal(progress.episodeId) || undefined;
+  const seasonId = decimal(progress.seasonId) || undefined;
+  const showId = decimal(progress.showId) || undefined;
 
-  const episode: ListScrollSourceItem['episode'] = {
-    ids: {
-      trakt: Number(progress.episodeId),
-    },
-    title: match ? match[2] : progress.fullTitle,
-    season: Number(progress.seasonNumber),
-    number: Number(progress.episodeNumber),
-    episode_type: progress.episodeTypeLabel,
-    first_aired: progress.firstAired,
-    runtime: Number(progress.runtime),
-  };
-
-  const show: ListScrollSourceItem['show'] = {
-    ids: {
-      trakt: Number(progress.showId),
-    },
-    title: match ? match[1] : progress.fullTitle,
-  };
+  const episode =
+    episodeId && season !== undefined && number !== undefined
+      ? {
+          ids: { trakt: episodeId },
+          title,
+          season,
+          number,
+          episode_type: progress.episodeTypeLabel,
+          first_aired: progress.firstAired,
+          runtime: decimal(progress.runtime),
+        }
+      : undefined;
+  const show = showId ? { ids: { trakt: showId }, title: series } : undefined;
 
   const poster = progress.fanart ?? progress.screenshot;
-
-  const id = Number(progress.episodeId ?? progress.seasonId ?? progress.showId);
-  const title = getTitle({ show, episode });
+  const id = episodeId ?? seasonId ?? showId ?? progress.fullTitle;
   const meta = {
     source: progress,
     episode,
     show,
     ids: {
-      show: { trakt: progress.showId ? Number(progress.showId) : undefined },
-      season: { trakt: progress.seasonId ? Number(progress.seasonId) : undefined },
-      episode: { trakt: progress.episodeId ? Number(progress.episodeId) : undefined },
+      show: show?.ids,
+      season: seasonId ? { trakt: seasonId } : undefined,
+      episode: episodeId ? { trakt: episodeId } : undefined,
     },
-    number: {
-      season: progress.seasonNumber?.trim() ? episode.season : undefined,
-      episode: progress.episodeNumber?.trim() ? episode.number : undefined,
-    },
+    number: { season, episode: number },
   };
   const { type } = progress;
   const aired = progress.firstAired ? new Date(progress.firstAired) : undefined;
@@ -74,19 +80,21 @@ export const progressToListItem = (progress: ProgressItem, index: number): Progr
     index,
     key: `${index}-${id}`,
     title,
-    content: getContent({ show, episode }),
+    content: series,
     contentLink: getContentLink({ show, type }),
     poster,
-    getProgressQuery: () => ({
-      id: show?.ids?.trakt,
-      cacheOptions: {
-        retention: CacheRetention.Day,
-      },
-    }),
+    getProgressQuery: showId
+      ? () => ({
+          id: showId,
+          cacheOptions: {
+            retention: CacheRetention.Day,
+          },
+        })
+      : undefined,
     date: aired && Number.isFinite(aired.getTime()) ? { current: aired } : undefined,
     type,
     meta,
-    tags: getTags({ episode, show }, { id, type, title, meta }),
+    tags: getTags({ episode, show }, { type, title, content: series, meta }),
   };
 };
 

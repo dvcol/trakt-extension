@@ -1,52 +1,36 @@
 import { defineStore, storeToRefs } from 'pinia';
 
-import { reactive, ref, watch } from 'vue';
+import { computed, onScopeDispose, reactive, ref, shallowRef, watch } from 'vue';
 
-import type { TraktSearch, TraktSearchResult, TraktSearchType } from '@dvcol/trakt-http-client/models';
+import type { TraktSearch, TraktSearchType } from '@dvcol/trakt-http-client/models';
 
+import type { ListScrollSourceItem } from '~/models/list-scroll.model';
 import type { StorePagination } from '~/models/pagination.model';
 import type { ErrorDictionary } from '~/utils/retry.utils';
 
-import { type ListScrollItem, ListScrollItemType } from '~/models/list-scroll.model';
 import { PageSize } from '~/models/page-size.model';
+import { searchRows } from '~/models/search-result.model';
 import { ErrorService } from '~/services/error.service';
 
 import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
 
 import { TraktService } from '~/services/trakt.service';
+import { libraryPreferences } from '~/stores/composable/library-preferences';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
+import { withStorageLock } from '~/utils/browser/storage-lock.utils';
 import { debounce } from '~/utils/debounce.utils';
+import { readWithDeadline } from '~/utils/read-deadline';
 import { ErrorCount } from '~/utils/retry.utils';
-import { debounceLoading, useLoadingPlaceholder } from '~/utils/store.utils';
+import { defaultDebounceLoadingDelay, useLoadingPlaceholder } from '~/utils/store.utils';
 import { clearProxy } from '~/utils/vue.utils';
 
-export type SearchResult = Omit<TraktSearchResult, 'type'> & {
-  id: ListScrollItem['id'];
-  type: ListScrollItem['type'];
-};
+export type SearchResult = ListScrollSourceItem;
 
 export const SupportedSearchType: TraktSearchType[] = ['episode', 'show', 'movie', 'person'];
 export const DefaultSearchType: TraktSearchType[] = ['show', 'movie'];
 export const minSearchLength = 3;
-
-const getSearchId = (result: TraktSearchResult) => {
-  if (!result) return;
-  switch (result.type) {
-    case 'person':
-      return result.person?.ids.trakt;
-    case 'movie':
-      return result.movie?.ids.trakt;
-    case 'episode':
-      return result.episode?.ids.trakt;
-    case 'show':
-      return result.show?.ids.trakt;
-    case 'list':
-      return result.list?.ids.trakt;
-    default:
-  }
-};
 
 const SearchStoreConstants = {
   Store: 'data.search',
@@ -54,8 +38,19 @@ const SearchStoreConstants = {
   LocalLast: 'data.search.last',
 } as const;
 
+type SearchPreferences = { types?: TraktSearchType[]; query?: boolean; pageSize?: number };
+
+// Bound both waiting for the lock and the storage read holding it. Writes must still finish in order.
+function readPreference<T>(key: string, signal?: AbortSignal) {
+  return readWithDeadline(
+    waiting => withStorageLock(key, () => libraryPreferences<T>(key, waiting), waiting),
+    signal ?? new AbortController().signal,
+    3000,
+  ).catch(() => undefined);
+}
+
 export const useSearchStore = defineStore(SearchStoreConstants.Store, () => {
-  const types = ref<TraktSearchType[]>(DefaultSearchType);
+  const types = ref<TraktSearchType[]>([...DefaultSearchType]);
   const query = ref(false);
   const search = ref('');
 
@@ -63,17 +58,46 @@ export const useSearchStore = defineStore(SearchStoreConstants.Store, () => {
   ErrorService.registerDictionary('search', searchErrors);
 
   const pageSize = ref(PageSize.p100);
-  const pagination = ref<StorePagination>({});
+  const { user, isAuthenticated } = useAuthSettingsStoreRefs();
+  const confirmed = shallowRef<{ owner: string; pagination: StorePagination; rows: SearchResult[] }>();
+  const pagination = computed(() => confirmed.value?.pagination ?? {});
+  const active = shallowRef<{ key: string; controller: AbortController }>();
+  const loading = computed(() => !!active.value);
+  const loadingPlaceholder = useLoadingPlaceholder<SearchResult>(pageSize);
+  const showPlaceholder = ref(false);
+  const searchResults = computed(() => {
+    const rows = confirmed.value?.rows ?? [];
+    return showPlaceholder.value ? [...rows, ...loadingPlaceholder.value] : rows;
+  });
 
-  const loading = ref(false);
-  const firstLoad = ref(true);
+  let lifetime: AbortSignal | undefined;
+  let disposed = false;
+  let ready = false;
+  let revision = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function stopRequest() {
+    clearTimeout(timer);
+    showPlaceholder.value = false;
+    active.value?.controller.abort();
+    active.value = undefined;
+  }
 
-  const searchResults = ref<SearchResult[]>([]);
+  function resetResults() {
+    revision += 1;
+    stopRequest();
+    confirmed.value = undefined;
+  }
 
   const history = ref<Set<string>>(new Set());
 
   const saveHistory = debounce(() => storage.local.set(SearchStoreConstants.LocalHistory, [...history.value]), 1000);
-  const saveSearch = debounce(() => storage.local.set(SearchStoreConstants.LocalLast, { value: search.value, date: Date.now() }), 200);
+
+  // A cleared field must win over an earlier write already waiting for storage.
+  const saveSearch = (value: string) =>
+    withStorageLock(SearchStoreConstants.LocalLast, async () => {
+      if (value.length < minSearchLength) await storage.local.remove(SearchStoreConstants.LocalLast);
+      else await storage.local.set(SearchStoreConstants.LocalLast, { value, date: Date.now() });
+    }).catch(() => Logger.warn('Unable to save the last search'));
 
   const addToHistory = debounce((value: string = search.value) => {
     if (!value || value.trim().length < minSearchLength) return;
@@ -85,124 +109,131 @@ export const useSearchStore = defineStore(SearchStoreConstants.Store, () => {
     } else {
       history.value = new Set(newArray);
     }
-    return Promise.all([saveHistory(), saveSearch()]);
+    return saveHistory();
   }, 3000);
 
   const clearState = () => {
-    types.value = DefaultSearchType;
-    query.value = false;
-    pagination.value = {};
     search.value = '';
+    types.value = [...DefaultSearchType];
+    query.value = false;
+    resetResults();
     history.value = new Set();
     clearProxy(searchErrors);
   };
 
-  const saveState = async () =>
-    storage.local.set(SearchStoreConstants.Store, {
-      types: [...types.value],
-      query: query.value,
-      pageSize: pageSize.value,
-      search: {
-        value: search.value,
-        date: new Date(),
-      },
-    });
+  function saveState() {
+    const preferences = { types: [...types.value], query: query.value, pageSize: pageSize.value };
+    return withStorageLock(SearchStoreConstants.Store, () => storage.local.set(SearchStoreConstants.Store, preferences));
+  }
 
-  const restoreState = async () => {
-    const [_state, _history, _search] = await Promise.all([
-      storage.local.get<{
-        types: TraktSearchType[];
-        query: boolean;
-        pageSize: number;
-      }>(SearchStoreConstants.Store),
-      storage.local.get<string[]>(SearchStoreConstants.LocalHistory),
-      storage.local.get<{
-        value: string;
-        date: Date;
-      }>(SearchStoreConstants.LocalLast),
+  async function restoreState(signal?: AbortSignal) {
+    const started = revision;
+    const [state, savedHistory, last] = await Promise.all([
+      readPreference<SearchPreferences>(SearchStoreConstants.Store, signal),
+      libraryPreferences<string[]>(SearchStoreConstants.LocalHistory, signal),
+      readPreference<{ value: string; date: number }>(SearchStoreConstants.LocalLast, signal),
     ]);
+    if (disposed || signal?.aborted || revision !== started) return;
 
-    if (_state?.types) types.value = _state.types;
-    if (_state?.query) query.value = _state.query;
-    if (_state?.pageSize !== undefined) pageSize.value = _state.pageSize;
-    if (_history) history.value = new Set(_history);
+    if (Array.isArray(state?.types) && state.types.every(type => SupportedSearchType.includes(type))) types.value = state.types;
+    query.value = state?.query === true;
+    if (state?.pageSize && Number.isSafeInteger(state.pageSize) && state.pageSize > 0 && state.pageSize <= PageSize.p1000)
+      pageSize.value = state.pageSize;
+    if (Array.isArray(savedHistory)) history.value = new Set(savedHistory.filter(value => typeof value === 'string'));
 
-    if (_search?.date) {
-      const day = new Date(_search.date).toLocaleDateString();
-      if (day === new Date().toLocaleDateString()) search.value = _search.value;
-    }
-  };
+    if (
+      typeof last?.value === 'string' &&
+      last.value.trim().length >= minSearchLength &&
+      typeof last.date === 'number' &&
+      new Date(last.date).toDateString() === new Date().toDateString()
+    )
+      search.value = last.value;
+  }
 
-  const loadingPlaceholder = useLoadingPlaceholder<SearchResult>(pageSize);
-
-  const { isAuthenticated } = useAuthSettingsStoreRefs();
-
-  const searching = ref<string>();
-  const fetchSearchResults = async ({ page, limit = pageSize.value }: { page?: number; limit?: number } = {}, _search = search.value?.trim()) => {
-    if (!isAuthenticated.value) {
-      Logger.error('Cannot fetch search results, user is not authenticated');
-      return;
-    }
-    if (!_search) {
-      pagination.value = {};
-      searchResults.value = [];
-      return;
+  const fetchSearchResults = async ({ page, limit = pageSize.value }: { page?: number; limit?: number } = {}, value = search.value) => {
+    if (disposed || !isAuthenticated.value) return false;
+    const text = value?.trim() ?? '';
+    if (text.length < minSearchLength) {
+      resetResults();
+      return false;
     }
 
-    const request: TraktSearch = { type: types.value, escape: !query.value, query: _search, pagination: { page, limit } };
-    const requestStr = JSON.stringify(request);
-    if (!firstLoad.value && loading.value) {
-      if (searching.value === requestStr) return Logger.warn('Already fetching search results', JSON.parse(searching.value ?? '{}'));
-      Logger.warn('Cancelling previous search request', JSON.parse(searching.value ?? '{}'));
+    const owner = JSON.stringify([user.value, text, query.value, types.value, limit]);
+    const append = page !== undefined && page > 1;
+    const current = confirmed.value;
+    if (append) {
+      const cursor = current?.pagination;
+      if (loading.value || current?.owner !== owner || !cursor?.page || !cursor.pageCount || page !== cursor.page + 1 || page > cursor.pageCount)
+        return false;
     }
+    const request: TraktSearch = { type: [...types.value], escape: !query.value, query: text, pagination: { page, limit } };
+    const key = JSON.stringify(request);
+    if (active.value?.key === key) return false;
 
-    if (firstLoad.value) firstLoad.value = false;
+    stopRequest();
+    if (current?.owner !== owner) confirmed.value = undefined;
+    const controller = new AbortController();
+    active.value = { key, controller };
+    if (append || !confirmed.value)
+      timer = setTimeout(() => {
+        showPlaceholder.value = true;
+      }, defaultDebounceLoadingDelay);
 
-    Logger.debug('Fetching search results', { types: types.value, query: query.value, search: _search });
-
-    loading.value = true;
-    const { clearLoading } = debounceLoading(searchResults, loadingPlaceholder, { clear: !page });
-    searching.value = requestStr;
     try {
-      const response = await TraktService.search(request);
-      delete searchErrors[JSON.stringify(request)];
-      if (searching.value !== requestStr) return;
-
-      const data = response.data.map((item, index) => ({
-        ...item,
-        id: getSearchId(item) ?? `${page ?? 0}-${index}`,
-      }));
-
-      pagination.value = response.pagination ?? {};
-      searchResults.value = page ? [...searchResults.value.filter(s => s.type !== ListScrollItemType.Loading), ...data] : data;
-    } catch (e) {
+      const response = await readWithDeadline(signal => TraktService.search(request, signal), controller.signal, 15000);
+      if (controller.signal.aborted) return false;
+      const data = searchRows(response.data);
+      delete searchErrors[key];
+      confirmed.value = {
+        owner,
+        pagination: response.pagination ?? {},
+        rows: append && current ? [...current.rows, ...data] : data,
+      };
+      return true;
+    } catch (error) {
+      if (controller.signal.aborted) return false;
       Logger.error('Failed to fetch search query');
-      NotificationService.error('Failed to fetch search query', e);
-      searchResults.value = searchResults.value.filter(s => s.type !== ListScrollItemType.Loading);
-      searchErrors[requestStr] = ErrorCount.fromDictionary(searchErrors, requestStr, e);
-      throw e;
+      NotificationService.error('Failed to fetch search query', error);
+      searchErrors[key] = ErrorCount.fromDictionary(searchErrors, key, error);
+      throw error;
     } finally {
-      if (searching.value === requestStr) {
-        clearLoading();
-        loading.value = false;
-      }
+      if (active.value?.controller === controller) stopRequest();
     }
   };
+
+  function dispose() {
+    disposed = true;
+    lifetime?.removeEventListener('abort', dispose);
+    resetResults();
+  }
+  onScopeDispose(dispose);
+  watch([user, isAuthenticated], resetResults, { flush: 'sync' });
+  watch([search, pageSize, types, query], resetResults, { deep: true, flush: 'sync' });
+
+  // Keep the watchers in Pinia's scope, including when restoration is asynchronous.
+  watch(
+    search,
+    async value => {
+      if (!ready || disposed) return;
+      await Promise.all([saveSearch(value?.trim() ?? ''), fetchSearchResults().catch(() => false)]);
+    },
+    { flush: 'sync' },
+  );
+  watch(
+    [pageSize, types, query],
+    async () => {
+      if (!ready || disposed) return;
+      await Promise.all([fetchSearchResults().catch(() => false), saveState().catch(() => Logger.warn('Unable to save search preferences'))]);
+    },
+    { deep: true, flush: 'sync' },
+  );
 
   const initSearchStore = async (signal?: AbortSignal) => {
-    await restoreState();
-    if (signal?.aborted) return;
-
-    watch(search, async () => {
-      if (!search.value || search.value.length < minSearchLength) return;
-      await fetchSearchResults();
-      saveSearch().catch(e => Logger.error('Failed to save search', e));
-    });
-
-    watch([pageSize, types], async () => {
-      await fetchSearchResults();
-      await saveState();
-    });
+    if (disposed || ready || signal?.aborted) return;
+    lifetime = signal;
+    lifetime?.addEventListener('abort', dispose, { once: true });
+    await restoreState(signal);
+    if (!disposed) ready = true;
   };
 
   return {

@@ -26,6 +26,7 @@ type SnapshotGroup =
   | 'show-watched'
   | 'show-collected'
   | 'watchlist'
+  | 'search'
   | 'favorites'
   | 'collection'
   | 'lists'
@@ -70,7 +71,7 @@ export class ProfileSnapshots {
 
   constructor(owner: ProfileClients, source: SnapshotGroup) {
     this.owner = owner;
-    this.requiresGrant = source !== 'public-ratings';
+    this.requiresGrant = source !== 'public-ratings' && source !== 'search';
     this.lock = `trakt-extension.${source}.${owner.account}`;
     this.prefix = `${source}:${owner.trakt.isStaging ? 'staging' : 'production'}:`;
     this.revisionKey = `meta:${this.prefix}revision`;

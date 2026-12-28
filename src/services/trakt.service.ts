@@ -65,6 +65,7 @@ import { parseMovieProgress, parseShowProgress } from '~/models/progress-snapsho
 import { parseOnDeck } from '~/models/progress.model';
 import { publicRating, type PublicRatingRequest } from '~/models/public-rating.model';
 import { ratingOutcome } from '~/models/rating-edit.model';
+import { searchPage } from '~/models/search-result.model';
 import { matchesViewing, watchingSnapshot, type Cancellation, type CheckinPayload, type PlaybackCommand } from '~/models/watching.model';
 import { ErrorService } from '~/services/error.service';
 import { LoadingBarService } from '~/services/loading-bar.service';
@@ -97,7 +98,7 @@ function readOptions(options: Pick<RequestInit, 'cache'> = {}) {
   return { ...options, [MANAGED_READ]: true };
 }
 
-type SnapshotResponse = Pick<Response, 'json' | 'text'> & { pagination?: unknown };
+type SnapshotResponse = Pick<Response, 'json' | 'text' | 'status'> & { pagination?: unknown };
 type SnapshotRequest = (options: ReturnType<typeof readOptions>) => CancellablePromise<SnapshotResponse>;
 type DecodeBody = (response: SnapshotResponse) => Promise<unknown>;
 type SnapshotOptions = {
@@ -568,9 +569,27 @@ export class TraktService {
     );
   }
 
-  static async search(query: TraktSearch) {
-    const response = await this.traktClient.search.text.cached(query, undefined, { retention: CacheRetention.Day });
-    return { data: await response.json(), pagination: response.pagination };
+  static async search(query: TraktSearch, signal: AbortSignal) {
+    const { profile } = TraktService;
+    const input = snapshotRequest(query);
+    const schema = searchPage(input.pagination?.page);
+    // Search is public. Rejection must not renew or invalidate the user's session.
+    return profile.snapshots.search.read({
+      load: active =>
+        loadSnapshot(
+          options => profile.trakt.search.text(input, options),
+          active,
+          async response => {
+            if (response.status !== 200) throw new Error('Incomplete search response');
+            return readViewingBody(response);
+          },
+        ),
+      signal,
+      key: JSON.stringify(input),
+      retention: CacheRetention.Day,
+      parse: value => schema.safeParse(value).data,
+      error: 'Invalid search response',
+    });
   }
 
   static progress = {
@@ -1088,7 +1107,7 @@ export class TraktService {
     shows: () => TraktService.traktClient.shows.summary.cached.evict(),
     seasons: () => Promise.all([TraktService.traktClient.seasons.summary.cached.evict(), TraktService.traktClient.seasons.season.cached.evict()]),
     episodes: () => TraktService.traktClient.episodes.summary.cached.evict(),
-    search: () => TraktService.traktClient.search.text.cached.evict(),
+    search: () => Promise.all([TraktService.profile.snapshots.search.clear(), TraktService.traktClient.search.text.cached.evict()]),
     list: () => Promise.all([TraktService.profile.snapshots.listItems.clear(), TraktService.traktClient.users.list.items.get.cached.evict()]),
     lists: () =>
       Promise.all([

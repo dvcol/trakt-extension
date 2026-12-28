@@ -97,7 +97,11 @@ const sendProgressBadge = async () => {
     items
       .map(item => {
         if (item.type === ListScrollItemType.Placeholder) return '—';
-        if (item.type === 'episode' && item.meta) return getEpisodeLine({ ...item.meta, episode: { ...item?.meta?.episode, title: '' } });
+        if (item.type === 'episode' && item.meta)
+          return getEpisodeLine({
+            show: { title: item.content ?? item.meta.show?.title ?? item.title ?? '' },
+            episode: { season: item.meta.number?.season, number: item.meta.number?.episode },
+          });
         if (item.type === 'show') return `show  |  ${item.title}`;
         if (item.type === 'movie') return `movie |  ${item.title}`;
         return undefined;

@@ -140,7 +140,7 @@ describe('lists and search', () => {
     expect(store.searchResults.map(row => row.id)).toStrictEqual([42]);
     store.search = '';
     await nextTick();
-    expect(store.searchResults.map(row => row.id)).toStrictEqual(expectedOutcome({ baseline: [42], target: [] }));
+    expect(store.searchResults.map(row => row.id)).toStrictEqual([]);
   });
 
   it('#202 ignores results arriving after clearing the search', async () => {
@@ -153,7 +153,7 @@ describe('lists and search', () => {
     held.resolve(PAGE);
     await first;
     expect(search).toHaveBeenCalledTimes(1);
-    expect(store.searchResults.map(row => row.id)).toStrictEqual(expectedOutcome({ baseline: [42], target: [] }));
+    expect(store.searchResults.map(row => row.id)).toStrictEqual([]);
   });
 
   it('#203 keeps the newest search when a slower query inserts placeholders', async () => {
@@ -168,6 +168,6 @@ describe('lists and search', () => {
     held.resolve({ ...PAGE, data: [] });
     await original;
     expect(before).toStrictEqual([42]);
-    expect(store.searchResults.slice(0, 2).map(row => row.id)).toStrictEqual(expectedOutcome({ baseline: [-1, -2], target: [42] }));
+    expect(store.searchResults.slice(0, 2).map(row => row.id)).toStrictEqual([42]);
   });
 });
