@@ -8,11 +8,10 @@ import type { SettingsAuth, UserSetting } from '~/models/trakt-service.model';
 import { isLoginAuthResponseSuccess } from '~/models/login/login-auth-response';
 import { Logger } from '~/services/logger.service';
 import { authPrefix, changeAuth, restoreAuth, SignInRequired } from '~/services/trakt/grant-store';
+import { commitLogin, readAccounts, readSelection, selectProfile } from '~/services/trakt/profile-store';
 import { TraktService } from '~/services/trakt.service';
 import { useRouterStore, useRouterStoreRefs } from '~/stores/router.store';
 import { defaultUser, useUserSettingsStore } from '~/stores/settings/user.store';
-import { storage } from '~/utils/browser/browser-storage.utils';
-import { debounce } from '~/utils/debounce.utils';
 import { useWaitReady } from '~/utils/store.utils';
 
 export type SaveLogin = (trakt: NonNullable<SettingsAuth['trakt']>, profile: UserSetting) => Promise<void>;
@@ -27,7 +26,6 @@ type SettingsAuths = Record<string, SettingsAuth>;
 
 const AuthStoreConstants = {
   Store: 'settings.auth',
-  SyncLastUser: 'settings.last-user',
 } as const;
 
 export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => {
@@ -39,6 +37,7 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
 
   let generation = 0;
   let loginAttempt = 0;
+  let selection = 0;
   const sessionOwner = (signal?: AbortSignal) => {
     const owner = user.value;
     const request = generation;
@@ -54,21 +53,6 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
   }));
   const isAuthenticated = computed(() => !!authenticated.value.trakt);
   const isSimklAuthenticated = computed(() => !!authenticated.value.simkl);
-
-  /**
-   * Save the current user settings to chrome storage
-   * @param account
-   */
-  const syncSetLastUser = debounce((account: string = user.value) => {
-    return storage.sync.set(AuthStoreConstants.SyncLastUser, account);
-  });
-
-  /**
-   * Clear the last user from chrome storage
-   */
-  const syncClearLastUser = debounce(() => {
-    return storage.sync.remove(AuthStoreConstants.SyncLastUser);
-  });
 
   const updateSnapshot = (account: string, value?: SettingsAuth) => {
     if (value) auths[account] = value;
@@ -108,29 +92,36 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
     }
   };
 
-  /**
-   * Change the current user
-   * @param account
-   * @param _import
-   */
-  const setCurrentUser = (account?: string, _import: boolean = true, signal?: AbortSignal) => {
-    if (!account) account = Object.keys(auths).find(_account => _account !== defaultUser);
+  const fallbackUser = () => Object.keys(auths).find(account => auths[account]?.trakt?.access_token) ?? defaultUser;
 
-    user.value = account ?? defaultUser;
-    TraktService.changeUser(user.value);
-    if (defaultUser === user.value) syncClearLastUser().catch(err => Logger.error('Failed to clear last user', err));
-    else syncSetLastUser().catch(err => Logger.error('Failed to set last user', err));
-    if (!_import) return;
+  const activate = (account: string, signal?: AbortSignal) => {
+    restoring.value = true;
+    user.value = account;
+    TraktService.changeUser(account);
     return importAuth(signal);
   };
 
-  /**
-   * Restore a specific user from chrome storage
-   */
+  /** Publish the new account only after the selection survives a restart. */
+  const setCurrentUser = async (account = fallbackUser()) => {
+    selection += 1;
+    loginAttempt += 1;
+    const request = selection;
+    loading.value = true;
+    try {
+      await selectProfile(account === defaultUser ? undefined : account, () => request === selection);
+      if (request !== selection) throw new DOMException('Selection superseded', 'AbortError');
+      await activate(account);
+    } finally {
+      if (request === selection) loading.value = false;
+    }
+  };
+
+  /** Restoring an existing choice should never overwrite a later choice in another view. */
   const syncRestoreUser = async (signal?: AbortSignal) => {
-    const account = await storage.sync.get<string>(AuthStoreConstants.SyncLastUser);
-    if (signal?.aborted) return;
-    return setCurrentUser(account, true, signal);
+    const request = selection;
+    const account = await readSelection(signal);
+    if (signal?.aborted || request !== selection) return;
+    return activate(account ?? fallbackUser(), signal);
   };
 
   /** Merge companion credentials with the latest saved session, including another page's rotation. */
@@ -193,12 +184,13 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
       if (typeof account !== 'string' || !account.trim() || account !== account.trim() || account === defaultUser || account in Object.prototype) {
         throw new Error('Missing Trakt profile');
       }
-      const saved = await changeAuth(account, previous => ({ ...previous, trakt }), ownsLogin);
       if (!ownsLogin()) throw new DOMException('Sign-in cancelled', 'AbortError');
-      await profiles.setUserSetting(profile, account);
+      selection += 1;
+      const saved = await commitLogin({ account, profile, trakt, current: ownsLogin });
       if (!ownsLogin()) throw new DOMException('Sign-in cancelled', 'AbortError');
+      profiles.userSettings[account] = profile;
       updateSnapshot(account, saved);
-      await setCurrentUser(account);
+      await activate(account, signal);
     };
   };
 
@@ -207,10 +199,10 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
   const { setRouteParam } = useRouterStore();
   const { routeParam } = useRouterStoreRefs();
 
-  const syncRestoreAuths = async () => {
-    const _auths = await storage.sync.getAll<SettingsAuths>(authPrefix);
+  const syncRestoreAuths = async (signal?: AbortSignal) => {
+    const _auths = await readAccounts(signal);
 
-    if (!_auths) return auths;
+    if (signal?.aborted || !_auths) return auths;
 
     Object.entries(_auths).forEach(([key, value]) => {
       if (!value || Object.keys(value).length < 1) return;
@@ -248,7 +240,7 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
 
   let unsub: (() => void) | undefined;
   const initAuthStore = async (signal?: AbortSignal) => {
-    await syncRestoreAuths();
+    await syncRestoreAuths(signal);
     if (signal?.aborted) return;
 
     const query: RecursiveRecord = { ...routeParam.value };
@@ -268,6 +260,7 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
   };
 
   const destroyAuthStore = () => {
+    selection += 1;
     generation += 1;
     resetReady();
     unsub?.();

@@ -231,7 +231,7 @@ describe('session persistence and request ownership', () => {
     const beforeTeardown = await storage.sync.get(SELECTION_KEY);
     await vi.advanceTimersByTimeAsync(500);
     await expect(storage.sync.get(SELECTION_KEY)).resolves.toBe('second');
-    expect(beforeTeardown).toBe(expectedOutcome({ baseline: 'first', target: 'second' }));
+    expect(beforeTeardown).toBe('second');
   });
 
   /** Dispatch under the first identity and change the session while fetch is in flight. */
