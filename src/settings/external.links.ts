@@ -52,7 +52,11 @@ export const ResolveExternalLinks = {
       if (type === 'season') return `${base}shows/${slug}/seasons/${season}${suffix ?? ''}`;
       return `${base}${type}/${slug}${suffix ?? ''}`;
     },
-    query: (query: string) => `${ExternaLinks.trakt.production}search?query=${query}`,
+    query: (query: string) => {
+      const url = new URL('search', ExternaLinks.trakt.production);
+      url.searchParams.set('query', query);
+      return url.href;
+    },
     watchlist: (user: string) => `${ExternaLinks.trakt.production}users/${user}/watchlist`,
     favorites: (user: string) => `${ExternaLinks.trakt.production}users/${user}/favorites`,
     list: (user: string, list: string) => `${ExternaLinks.trakt.production}users/${user}/lists/${list}`,
