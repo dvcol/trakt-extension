@@ -85,15 +85,19 @@ export function useHistoryPages(user: Ref<string>, placeholders: Ref<HistoryPlay
 
     const load = async () => {
       try {
-        const loaded = new Set(append ? history.value.map(play => play.id) : []);
+        const loaded = new Map(append ? history.value.map(play => [play.id, play] as const) : []);
         const response = await readWithDeadline(signal => TraktService.history(query, force, signal, loaded), controller.signal, READ_TIMEOUT);
         if (controller.signal.aborted) return;
-        if (!validHistoryPage(response, query)) throw new Error('Unexpected History page');
+        if (!validHistoryPage(response, query, loaded)) throw new Error('Unexpected History page');
         const received = response.pagination?.page ?? (page || 1);
         if (append) {
-          const fresh = response.data.filter(play => !loaded.has(play.id));
-          if (response.data.length && !fresh.length) throw new Error('Repeated History page');
-          history.value = [...history.value, ...fresh];
+          // Commit only validated rows. A later page may be the first to identify how a play was recorded.
+          response.data.forEach(row => {
+            const previous = loaded.get(row.id);
+            if (!previous) loaded.set(row.id, row);
+            else if (!previous.action && row.action) loaded.set(row.id, { ...previous, action: row.action });
+          });
+          history.value = [...loaded.values()];
         } else history.value = response.data;
         retry = undefined;
         pagination.value = response.pagination ?? {};

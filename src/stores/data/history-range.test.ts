@@ -56,7 +56,7 @@ describe('history date selection', () => {
     await store.setHistoryRange({ first: day, last: day });
     expect(store.historyStart?.toISOString()).toBe(start);
     expect(store.historyEnd?.toISOString()).toBe(end);
-    expect(history).toHaveBeenCalledWith(expect.objectContaining({ start_at: start, end_at: end }), false, expect.any(AbortSignal), new Set());
+    expect(history).toHaveBeenCalledWith(expect.objectContaining({ start_at: start, end_at: end }), false, expect.any(AbortSignal), new Map());
   });
 
   it('uses the entire last day on every page and clears saved bounds', async () => {
@@ -65,13 +65,13 @@ describe('history date selection', () => {
     await store.setHistoryRange(pickedDays(new Date(2026, 11, 11, 9), new Date(2026, 11, 16, 0)));
     await store.fetchHistory({ page: 2 });
     const dates = { start_at: '2026-12-10T23:00:00.000Z', end_at: '2026-12-16T22:59:59.999Z' };
-    expect(history).toHaveBeenNthCalledWith(1, expect.objectContaining(dates), false, expect.any(AbortSignal), new Set());
+    expect(history).toHaveBeenNthCalledWith(1, expect.objectContaining(dates), false, expect.any(AbortSignal), new Map());
     expect(history).toHaveBeenNthCalledWith(
       2,
       expect.objectContaining({ ...dates, pagination: expect.objectContaining({ page: 2 }) }),
       false,
       expect.any(AbortSignal),
-      new Set(),
+      new Map(),
     );
     await expect(storage.local.get('data.history')).resolves.toMatchObject({
       historyDays: days,
@@ -83,7 +83,7 @@ describe('history date selection', () => {
       expect.objectContaining({ start_at: undefined, end_at: undefined }),
       false,
       expect.any(AbortSignal),
-      new Set(),
+      new Map(),
     );
     const next = await reopen();
     expect(next.historyStart).toBeUndefined();
@@ -107,7 +107,7 @@ describe('history date selection', () => {
       }),
       false,
       expect.any(AbortSignal),
-      new Set(),
+      new Map(),
     );
   });
 
@@ -255,7 +255,7 @@ describe('history date selection', () => {
       expect.objectContaining({ start_at: undefined, end_at: undefined }),
       false,
       expect.any(AbortSignal),
-      new Set(),
+      new Map(),
     );
   });
 });

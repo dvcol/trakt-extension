@@ -53,7 +53,7 @@ import type {
 
 import type { ZodType } from 'zod';
 import type { CalendarQuery, CalendarFeed, CalendarVariant } from '~/models/calendar.model';
-import type { HistoryId } from '~/models/history-page.model';
+import type { LoadedHistory } from '~/models/history-page.model';
 import type { ImagePayload } from '~/models/poster.model';
 import type { RatingEdit } from '~/models/rating-edit.model';
 import type { SettingsAuth, UserSetting } from '~/models/trakt-service.model';
@@ -441,7 +441,7 @@ export class TraktService {
     },
   };
 
-  static async history(query: TraktHistoryGetQuery, force?: boolean, signal?: AbortSignal, loaded?: ReadonlySet<HistoryId>) {
+  static async history(query: TraktHistoryGetQuery, force?: boolean, signal?: AbortSignal, loaded?: LoadedHistory) {
     const owner = TraktService.profile;
     const input = snapshotRequest(query);
     // The full feed and filtered history use different routes. Never silently drop a filter.
