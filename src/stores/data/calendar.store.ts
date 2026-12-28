@@ -42,6 +42,7 @@ export const useCalendarStore = defineStore(CalendarStoreConstants.Store, () => 
   const filter = ref('');
   const coverage = useCalendarWindow({
     source: 'calendar',
+    canRead: () => !filter.value,
     center,
     weeks,
     read: ({ startDate, days }, _signal, retry) => {

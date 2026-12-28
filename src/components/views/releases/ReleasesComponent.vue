@@ -40,7 +40,8 @@ const { listRef, onClick, onScrollTop, onScrollBottom, reload, refresh, retry } 
     failed,
   });
 
-const { run } = useCalendarRoute({
+const { run, onPendingScroll } = useCalendarRoute({
+  edges: { start: onScrollTop, end: onScrollBottom },
   center,
   rows: releases,
   loading,
@@ -77,7 +78,7 @@ const onMovieClick = async ({
       :progress="progress"
       :loading="loading"
       :empty="!list.length || !!list[0]?.loading"
-      @retry="run(retry)"
+      @retry="run(retry, failed)"
     />
     <ListScroll
       v-if="!failed || list.length"
@@ -93,8 +94,9 @@ const onMovieClick = async ({
       @on-item-click="onMovieClick"
       @on-scroll-into-view="e => onScrollIntoOutOfView(false, e.ref)"
       @on-scroll-out-of-view="e => onScrollIntoOutOfView(true, e.ref)"
-      @on-scroll-top="run(onScrollTop)"
-      @on-scroll-bottom="run(onScrollBottom)"
+      @on-pending-scroll="onPendingScroll"
+      @on-scroll-top="run(onScrollTop, 'start')"
+      @on-scroll-bottom="run(onScrollBottom, 'end')"
     />
     <FloatingButton
       :show="!footerOpen && scrolledOut && !!centerItem"
