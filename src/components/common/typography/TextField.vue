@@ -5,8 +5,9 @@ import type { PropType } from 'vue';
 import type { TagLink } from '~/models/tag.model';
 
 import TagLinkComponent from '~/components/common/buttons/TagLink.vue';
-import { openLink } from '~/stores/composable/use-links';
+import { useOpenLink } from '~/stores/composable/use-links';
 
+const openLink = useOpenLink();
 defineProps({
   label: {
     type: String,
