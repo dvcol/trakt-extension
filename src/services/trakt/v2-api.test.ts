@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { authKey, SignInRequired } from './grant-store';
 
 import { TraktService } from '~/services/trakt.service';
+import { useWatchingStore } from '~/stores/data/watching.store';
 import { useAuthSettingsStore } from '~/stores/settings/auth.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
 
@@ -38,7 +39,7 @@ function grant(name: string) {
   };
 }
 
-describe('opt-in activity reads', () => {
+describe('opt-in Trakt reads', () => {
   let pinia: Pinia;
   beforeEach(async () => {
     pinia = createPinia();
@@ -46,6 +47,7 @@ describe('opt-in activity reads', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(before));
     vi.stubEnv('VITE_TRAKT_V2_ACTIVITY', 'true');
+    vi.stubEnv('VITE_TRAKT_V2_WATCHING', 'false');
     vi.stubGlobal('fetch', transport);
     transport.mockRejectedValue(new Error('Unexpected request'));
     await storage.sync.set('settings.last-user', account);
@@ -380,6 +382,126 @@ describe('opt-in activity reads', () => {
     expect(transport).toHaveBeenCalledTimes(1);
     expect(JSON.parse(String(transport.mock.calls[0][1]?.body))).toStrictEqual({
       movies: [{ ids: { trakt: 11, slug: 'demo', imdb: 'tt1000011', tmdb: 111 } }],
+    });
+  });
+
+  describe('watching', () => {
+    const checkin = { action: 'checkin', started_at: before, expires_at: '2026-12-28T01:00:00Z' };
+    const movie = { ...checkin, type: 'movie', movie: { title: 'Moonrise', year: null, ids: { trakt: 801, tmdb: null }, runtime: 120 } };
+    const episode = {
+      ...checkin,
+      type: 'episode',
+      action: 'scrobble',
+      show: { title: 'Late night', ids: { trakt: 1 } },
+      episode: { title: null, season: 0, number: 1, ids: { trakt: 9 } },
+    };
+
+    beforeEach(() => vi.stubEnv('VITE_TRAKT_V2_WATCHING', 'true'));
+
+    it.each([movie, episode])('returns the same $type and extended fields on both transports', async value => {
+      expect.assertions(5);
+      transport.mockImplementation(async () => Response.json(value));
+      vi.stubEnv('VITE_TRAKT_V2_WATCHING', 'false');
+      await expect(TraktService.checkin.watching(account, true)).resolves.toStrictEqual(value);
+      vi.stubEnv('VITE_TRAKT_V2_WATCHING', 'true');
+      await expect(TraktService.checkin.watching(account, true)).resolves.toStrictEqual(value);
+      expect(transport).toHaveBeenCalledTimes(2);
+      const [input, init] = transport.mock.calls[1];
+      expect(String(input)).toBe('https://api.trakt.tv/users/first/watching?extended=full');
+      expect(init?.redirect).toBe('error');
+    });
+
+    it('clears a 204 without trying v1 or reading a body, including when activity stays on v1', async () => {
+      expect.assertions(4);
+      vi.stubEnv('VITE_TRAKT_V2_ACTIVITY', 'false');
+      transport.mockResolvedValueOnce(new Response(null, { status: 204 }));
+      await expect(TraktService.checkin.watching('a b')).resolves.toBeUndefined();
+      expect(transport).toHaveBeenCalledTimes(1);
+      const [input, init] = transport.mock.calls[0];
+      expect(String(input)).toBe('https://api.trakt.tv/users/a%20b/watching');
+      expect(init?.redirect).toBe('error');
+    });
+
+    it.each([
+      { ...movie, movie: null },
+      { ...movie, movie: { ...movie.movie, title: '   ' } },
+      { ...episode, show: { ...episode.show, title: '' } },
+      { ...movie, expires_at: before },
+      { ...episode, show: undefined },
+      { ...episode, episode: null },
+      { ...episode, episode: { ...episode.episode, ids: { trakt: 0 } } },
+      { ...movie, started_at: '1970-01-01' },
+      { ...movie, expires_at: '2026-12-27T00:00:00Z' },
+      { ...movie, action: 'other' },
+      null,
+    ])('rejects unusable check-in %# on both transports', async value => {
+      expect.assertions(3);
+      transport.mockImplementation(async () => Response.json(value));
+      await expect(TraktService.checkin.watching(account)).rejects.toBeInstanceOf(Error);
+      vi.stubEnv('VITE_TRAKT_V2_WATCHING', 'false');
+      await expect(TraktService.checkin.watching(account)).rejects.toBeInstanceOf(Error);
+      expect(transport).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([202, 401, 503])('does not fall back on unexpected status %i', async status => {
+      expect.assertions(3);
+      const refresh = vi.spyOn(TraktService, 'renewGrant').mockResolvedValueOnce(grant('renewed'));
+      transport.mockImplementation(async () => Response.json(movie, { status }));
+      await expect(TraktService.checkin.watching(account)).rejects.toBeInstanceOf(Error);
+      expect(transport).toHaveBeenCalledTimes(status === 401 ? 2 : 1);
+      expect(refresh).toHaveBeenCalledTimes(status === 401 ? 1 : 0);
+    });
+
+    it.each(['true', 'false'])('keeps the previous check-in on a malformed episode and clears it only on 204, v2 %s', async enabled => {
+      expect.assertions(4);
+      vi.stubEnv('VITE_TRAKT_V2_WATCHING', enabled);
+      vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+      transport
+        .mockResolvedValueOnce(Response.json(movie))
+        .mockResolvedValueOnce(Response.json({ ...episode, show: null }))
+        .mockResolvedValueOnce(new Response(null, { status: 204 }));
+      const store = useWatchingStore();
+      await store.initWatchingStore();
+      await vi.dynamicImportSettled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(store.watching).toStrictEqual(movie);
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(1);
+      expect(store.watching).toStrictEqual(movie);
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(1);
+      expect(store.watching).toBeUndefined();
+      expect(transport).toHaveBeenCalledTimes(3);
+    });
+
+    it('shares one rotation across both v2 endpoints', async () => {
+      expect.assertions(3);
+      const refresh = vi.spyOn(TraktService, 'renewGrant').mockResolvedValueOnce(grant('renewed'));
+      transport.mockImplementation(async (input, init) => {
+        const request = new Request(input, init);
+        if (request.headers.get('authorization') === 'Bearer first') return unauthorized();
+        return Response.json(request.url.includes('/watching') ? episode : activity);
+      });
+      const results = await Promise.all([TraktService.activity(), TraktService.checkin.watching(account)]);
+      expect(results).toStrictEqual([activity, episode]);
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(transport).toHaveBeenCalledTimes(4);
+    });
+
+    it('discards a late watching response when the profile changes', async () => {
+      expect.assertions(2);
+      const started = Promise.withResolvers<Request>();
+      const gate = Promise.withResolvers<Response>();
+      transport.mockImplementationOnce((input, init) => {
+        started.resolve(new Request(input, init));
+        return gate.promise;
+      });
+      const result = Promise.allSettled([TraktService.checkin.watching(account)]);
+      const request = await started.promise;
+      await useAuthSettingsStore().setAuth({ trakt: grant('replacement') });
+      gate.resolve(Response.json(movie));
+      await expect(result).resolves.toMatchObject([{ status: 'rejected', reason: { name: 'AbortError' } }]);
+      expect(request.signal.aborted).toBeTruthy();
     });
   });
 });

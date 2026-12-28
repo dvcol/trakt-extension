@@ -4,8 +4,9 @@ import { useDialog } from 'naive-ui';
 
 import { computed, onBeforeMount, ref, watch } from 'vue';
 
-import type { TraktApiIds, TraktCheckinRequest, TraktWatching } from '@dvcol/trakt-http-client/models';
+import type { TraktApiIds, TraktCheckinRequest } from '@dvcol/trakt-http-client/models';
 import type { Ref } from 'vue';
+import type { Watching } from '~/models/watching.model';
 
 import { isEpisodeOrMovie } from '~/models/list-scroll.model';
 import { NotificationService } from '~/services/notification.service';
@@ -14,10 +15,10 @@ import { useShowStore } from '~/stores/data/show.store';
 import { useWatchingStore } from '~/stores/data/watching.store';
 import { useI18n } from '~/utils/i18n.utils';
 
-export const isWatchingMovie = (watching: TraktWatching): watching is TraktWatching<'movie'> => watching.type === 'movie';
-export const isWatchingShow = (watching: TraktWatching): watching is TraktWatching<'episode'> => watching.type === 'episode';
+export const isWatchingMovie = (watching: Watching): watching is Extract<Watching, { type: 'movie' }> => watching.type === 'movie';
+export const isWatchingShow = (watching: Watching): watching is Extract<Watching, { type: 'episode' }> => watching.type === 'episode';
 
-export const useWatchingProgress = (watching: Ref<TraktWatching | undefined>) => {
+export const useWatchingProgress = (watching: Ref<Watching | undefined>) => {
   const now = ref(new Date());
 
   const elapsed = computed(() => {
@@ -68,7 +69,7 @@ export type CheckinQuery<T extends 'episode' | 'movie' = 'episode' | 'movie'> = 
 export const isEpisodeQuery = (query: CheckinQuery<'episode' | 'movie'>): query is CheckinQuery<'episode'> => query.type === 'episode';
 export const isMovieQuery = (query: CheckinQuery<'episode' | 'movie'>): query is CheckinQuery<'movie'> => query.type === 'movie';
 
-export const useCancelWatching = (action: TraktWatching['action'] = 'checkin') => {
+export const useCancelWatching = (action: Watching['action'] = 'checkin') => {
   const { cancel, checkin } = useWatchingStore();
   const { fetchShowProgress } = useShowStore();
   const { fetchMovieWatched } = useMovieStore();

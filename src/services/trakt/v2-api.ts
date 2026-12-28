@@ -7,11 +7,19 @@ import { IncompleteGrant, projectGrant, providerSnapshot } from './v2-session';
 import type { ProfileClients } from './profile-clients';
 
 import { activitySnapshot } from '~/models/activity.model';
+import { watchingSnapshot } from '~/models/watching.model';
+
 import { traktClientSettings } from '~/settings/trakt.api';
 import { useAuthSettingsStore } from '~/stores/settings/auth.store';
 
+type ReadResult<Result> = { data: Result } | { renewed: boolean };
+
 /** Choose the adapter before dispatch. Never turn a failed v2 read into a second v1 request. */
-async function readActivity(owner: ProfileClients, signal?: AbortSignal) {
+async function read<Result>(
+  owner: ProfileClients,
+  signal: AbortSignal | undefined,
+  request: (client: ReturnType<typeof createTraktApi>) => Promise<Result>,
+): Promise<ReadResult<Result>> {
   const auth = useAuthSettingsStore();
   const current = auth.sessionOwner(owner.signal);
 
@@ -22,7 +30,7 @@ async function readActivity(owner: ProfileClients, signal?: AbortSignal) {
   }
 
   const initial = active();
-  if (signal?.aborted) throw new DOMException('Activity cancelled', 'AbortError');
+  if (signal?.aborted) throw new DOMException('Read cancelled', 'AbortError');
   if (!providerSnapshot(initial)) return { renewed: false };
   const renewed = expired(initial);
   if (renewed) await waitForRenewal(auth.renewSession(initial), signal, owner.signal);
@@ -61,11 +69,10 @@ async function readActivity(owner: ProfileClients, signal?: AbortSignal) {
   });
 
   try {
-    const response = await client.sync.lastActivities({ signal });
+    const data = await request(client);
     active();
-    if (signal?.aborted) throw new DOMException('Activity cancelled', 'AbortError');
-    if (response.status !== 200) throw new Error('Unexpected Trakt activity status');
-    return { data: activitySnapshot.parse(response.data) };
+    if (signal?.aborted) throw new DOMException('Read cancelled', 'AbortError');
+    return { data };
   } catch (error) {
     if (current() && !signal?.aborted && rejected && error instanceof HttpError && error.response.status === 401) {
       await auth.rejectRead(rejected, error);
@@ -74,4 +81,23 @@ async function readActivity(owner: ProfileClients, signal?: AbortSignal) {
   }
 }
 
-export { readActivity };
+function readActivity(owner: ProfileClients, signal?: AbortSignal) {
+  return read(owner, signal, async client => {
+    const response = await client.sync.lastActivities({ signal });
+    if (response.status !== 200) throw new Error('Unexpected Trakt activity status');
+    return activitySnapshot.parse(response.data);
+  });
+}
+
+/** An empty check-in clears the previous item. A malformed response must leave it untouched. */
+function readWatching(owner: ProfileClients, id: string, extended?: boolean, signal?: AbortSignal) {
+  return read(owner, signal, async client => {
+    const params = extended ? { extended: 'full' } : undefined;
+    const response = await client.users.watching(id, params, { signal });
+    if (response.status === 204) return;
+    if (response.status !== 200) throw new Error('Unexpected Trakt watching status');
+    return watchingSnapshot.parse(response.data);
+  });
+}
+
+export { readActivity, readWatching };
