@@ -74,6 +74,7 @@ const props = defineProps({
     required: false,
   },
   watchConflict: Boolean,
+  watchStale: Boolean,
   watchLoading: {
     type: Boolean,
     required: false,
@@ -226,7 +227,9 @@ const collectConfirmOptions = computed<PopselectProps | undefined>(() => {
   };
 });
 
-const onCheckin = () => emit('onCheckin', watching.value);
+const onCheckin = () => {
+  if (!props.watchStale && !props.watchLoading) emit('onCheckin', watching.value);
+};
 
 onMounted(() => fetchLists());
 </script>
@@ -318,6 +321,7 @@ onMounted(() => fetchLists());
       <PanelButtonProgress
         :percentage="watching ? watchProgress : 0"
         :loading="watchLoading"
+        :disabled="watchStale || watchLoading"
         :icon="watching ? IconCancel : IconConfirmCircle"
         :type="watching ? 'warning' : 'error'"
         @click="onCheckin"

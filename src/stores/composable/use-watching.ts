@@ -2,9 +2,8 @@ import { useDialog } from 'naive-ui';
 
 import { computed, onActivated, onBeforeMount, onDeactivated, onScopeDispose, ref, watch } from 'vue';
 
-import type { TraktApiIds, TraktCheckinRequest } from '@dvcol/trakt-http-client/models';
 import type { Ref } from 'vue';
-import type { Watching } from '~/models/watching.model';
+import type { Watching, CheckinIds } from '~/models/watching.model';
 
 import { isEpisodeOrMovie } from '~/models/list-scroll.model';
 import { matchesViewing, viewingMatch, viewingTarget } from '~/models/watching.model';
@@ -78,7 +77,7 @@ export const useWatchingProgress = (watching: Ref<Watching | undefined>) => {
 };
 
 export type CheckinQuery<T extends 'episode' | 'movie' = 'episode' | 'movie'> = {
-  ids?: Pick<TraktApiIds, 'trakt'> & Partial<TraktApiIds>;
+  ids?: CheckinIds;
   type: T;
   showId?: string | number;
   seasonNumber?: number;
@@ -94,7 +93,7 @@ export const useCancelWatching = () => {
   const { fetchShowProgress } = useShowStore();
   const { fetchMovieWatched } = useMovieStore();
 
-  const onReset = async <T extends 'episode' | 'movie'>({ type, ids, showId }: CheckinQuery<T>) => {
+  const refreshProgress = async <T extends 'episode' | 'movie'>({ type, ids, showId }: CheckinQuery<T>) => {
     if (!isEpisodeOrMovie(type)) return;
     if (type === 'episode' && showId) return fetchShowProgress(showId.toString(), { force: true });
     if (type === 'movie' && ids?.trakt) return fetchMovieWatched(true);
@@ -107,7 +106,7 @@ export const useCancelWatching = () => {
 
   /** Keep the guard active through any wait between a positive click and the actual DELETE. */
   const onCancel = async (query: CheckinQuery) => {
-    if (!store.watching || !auth.isAuthenticated || store.loading) return false;
+    if (!store.watching || !auth.isAuthenticated || store.loading || store.stale) return false;
     if (viewingMatch(store.watching, query) !== 'current') return false;
     const target = viewingTarget(store.watching);
     const account = auth.user;
@@ -164,11 +163,11 @@ export const useCancelWatching = () => {
         };
       });
       close = undefined;
-      if (!confirmed || !current() || store.loading) return false;
-      const cancelled = await store.cancel({ account, target, ownsSession, current });
-      if (!cancelled || !ownsSession()) return false;
-      await onReset({ type: target.type, ids: { trakt: target.id }, showId: target.showId });
-      return true;
+      if (!confirmed || !current() || store.loading || store.stale) return false;
+      const cancelled = await store.cancel({ account, target, ownsSession, current }, () =>
+        refreshProgress({ type: target.type, ids: { trakt: target.id }, showId: target.showId }),
+      );
+      return cancelled && ownsSession();
     } finally {
       stop();
       if (dismiss === invalidate) dismiss = undefined;
@@ -176,11 +175,17 @@ export const useCancelWatching = () => {
   };
 
   const onCheckin = async <T extends 'episode' | 'movie'>(query: CheckinQuery<T>, before?: () => void) => {
-    if (viewingMatch(store.watching, query) === 'conflict') return false;
+    if (!auth.isAuthenticated || store.loading || store.stale || viewingMatch(store.watching, query) === 'conflict') return false;
     if (!query.ids) return NotificationService.error(i18n('checkin_failed', 'watching'), new Error(`Missing ${query.type} id`));
+    const current = auth.sessionOwner();
+    const ids = { ...query.ids };
+    const selected = { ...query, ids };
     before?.();
-    await store.checkin({ [query.type]: { ids: query.ids } } as unknown as TraktCheckinRequest);
-    return onReset(query);
+    if (!current()) return false;
+    const saved = await store.checkin(selected.type === 'movie' ? { movie: { ids } } : { episode: { ids } }, undefined, () =>
+      current() ? refreshProgress(selected) : Promise.resolve(),
+    );
+    return saved && current();
   };
   return { cancel: onCancel, checkin: onCheckin };
 };

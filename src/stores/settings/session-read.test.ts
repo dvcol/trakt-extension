@@ -7,6 +7,7 @@ import { useAuthSettingsStore } from './auth.store';
 import type { Pinia } from 'pinia';
 
 import { dayKey, releaseDay } from '~/models/calendar-day.model';
+import { viewingTarget } from '~/models/watching.model';
 import { ErrorService } from '~/services/error.service';
 import { SignInRequired } from '~/services/trakt/grant-store';
 import { TraktService } from '~/services/trakt.service';
@@ -549,8 +550,19 @@ describe('foreground session recovery', () => {
   it('never retries a rejected mutation', async () => {
     expect.assertions(4);
     const refresh = vi.spyOn(TraktService, 'renewGrant');
+    const watching = {
+      type: 'movie',
+      movie: { title: 'Moonrise', ids: { trakt: 42 } },
+      action: 'checkin',
+      started_at: '2026-12-27T11:00:00Z',
+      expires_at: '2026-12-27T13:00:00Z',
+    } as const;
+    vi.spyOn(TraktService.checkin, 'watching').mockResolvedValueOnce(watching);
     transport.mockResolvedValueOnce(unauthorized());
-    await expect(TraktService.checkin.cancel()).rejects.toBeInstanceOf(TraktApiResponseError);
+    const confirmation = { account, target: viewingTarget(watching), ownsSession: () => true, current: () => true };
+    await expect(TraktService.checkin.cancel(confirmation, { account, signal: new AbortController().signal })).rejects.toBeInstanceOf(
+      TraktApiResponseError,
+    );
     expect(ErrorService.errors).toHaveLength(1);
     expect(transport).toHaveBeenCalledTimes(1);
     expect(refresh).not.toHaveBeenCalled();

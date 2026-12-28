@@ -12,6 +12,7 @@ type PollOptions<T> = {
   label: string;
   interval: Ref<number>;
   restore: (signal: AbortSignal) => Promise<void>;
+  profile?: (account: string) => AbortSignal | undefined;
   read: (account: string, signal: AbortSignal) => Promise<T>;
   apply: (data: T, account: string) => void | Promise<void>;
   reset?: () => void;
@@ -27,7 +28,7 @@ export function useSessionPoll<T>(options: PollOptions<T>) {
   const { user, isAuthenticated } = useAuthSettingsStoreRefs();
   const loading = ref(false);
   let lifetime = new AbortController();
-  let active: { task: Promise<void>; controller: AbortController } | undefined;
+  let active: { task: Promise<void>; controller: AbortController; retryOnFailure?: boolean } | undefined;
   let failed = false;
   const connection = createConnectionStatus();
 
@@ -41,13 +42,25 @@ export function useSessionPoll<T>(options: PollOptions<T>) {
     if (!isAuthenticated.value || !user.value || lifetime.signal.aborted) return Promise.resolve();
     if (active) return active.task;
     const owner = user.value;
+    // Mounting another view can retire this client even when both views display the same username.
+    const profile = options.profile?.(owner);
+    if (options.profile && (!profile || profile.aborted)) return Promise.reject(new DOMException('Session changed', 'AbortError'));
     const controller = new AbortController();
+    const retire = () => controller.abort();
+    profile?.addEventListener('abort', retire, { once: true });
     const { signal } = controller;
     const release = watch([user, isAuthenticated], cancelRead, { flush: 'sync' });
     const task = async () => {
       loading.value = true;
       try {
-        const data = await readWithDeadline(request => options.read(owner, request), signal, pollTimeout);
+        const read = () => readWithDeadline(request => options.read(owner, request), signal, pollTimeout);
+        let data: T;
+        try {
+          data = await read();
+        } catch (error) {
+          if (signal.aborted || !active?.retryOnFailure || document.hidden || !connection.online) throw error;
+          data = await read();
+        }
         if (signal.aborted) return;
         failed = false;
         return options.apply(data, owner);
@@ -56,6 +69,7 @@ export function useSessionPoll<T>(options: PollOptions<T>) {
         failed = true;
         throw error;
       } finally {
+        profile?.removeEventListener('abort', retire);
         release();
         if (active?.controller === controller) {
           active = undefined;
@@ -65,6 +79,12 @@ export function useSessionPoll<T>(options: PollOptions<T>) {
     };
     active = { controller, task: task() };
     return active.task;
+  }
+
+  /** A request that began before a write cannot confirm its outcome. */
+  function refreshAfterWrite() {
+    cancelRead();
+    return refresh();
   }
 
   function update() {
@@ -100,6 +120,8 @@ export function useSessionPoll<T>(options: PollOptions<T>) {
     function reconnect() {
       if (connection.online && !failed) return;
       connection.update(true);
+      // Reconnect may join a read that went out while offline. Give a failed read one fresh attempt.
+      if (active) active.retryOnFailure = true;
       reconcile();
     }
     const session = ref(0);
@@ -164,5 +186,5 @@ export function useSessionPoll<T>(options: PollOptions<T>) {
     if (!current.aborted) subscribe(current);
   }
 
-  return { init, destroy, refresh, loading };
+  return { init, destroy, refresh, refreshAfterWrite, loading, stopped: () => lifetime.signal.aborted };
 }

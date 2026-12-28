@@ -407,7 +407,7 @@ const onWatchedUpdate = async (
   });
 };
 
-const { watching, loading: checkinLoading } = useWatchingStoreRefs();
+const { watching, loading: checkinLoading, stale: watchStale } = useWatchingStoreRefs();
 const { progress } = useWatchingProgress(watching);
 
 const selectedEpisode = computed<CheckinQuery<'episode'>>(() => ({
@@ -439,7 +439,6 @@ const onCheckin = async (_cancel: boolean) => {
     }
   } catch (error) {
     Logger.error('Failed to checkin', error);
-    NotificationService.error(i18n('checkin_failed', 'watching'), error);
   }
 };
 
@@ -539,6 +538,7 @@ onMounted(() => {
       :watch-conflict="match === 'conflict'"
       :watch-progress="progress"
       :watch-loading="checkinLoading"
+      :watch-stale="watchStale"
       @on-list-update="onListUpdate"
       @on-collection-update="onCollectionUpdate"
       @on-watched-update="onWatchedUpdate"

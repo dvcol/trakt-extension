@@ -21,7 +21,9 @@ const { activity, watching, checkin, cancel, read, save, success } = vi.hoisted(
   success: vi.fn(),
 }));
 let user: Ref<string>;
-vi.mock('~/services/trakt.service', () => ({ TraktService: { activity, checkin: { watching, checkin, cancel } } }));
+vi.mock('~/services/trakt.service', () => ({
+  TraktService: { activity, checkin: { lifetime: () => new AbortController().signal, watching, checkin, cancel } },
+}));
 vi.mock('~/services/logger.service', () => ({ Logger: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('~/services/notification.service', () => ({ NotificationService: { error: vi.fn(), message: { success } } }));
 vi.mock('~/stores/settings/auth.store', () => ({ useAuthSettingsStoreRefs: () => ({ isAuthenticated: ref(true), user }) }));
@@ -206,12 +208,7 @@ describe('activity and watching lifecycle', () => {
       held.resolve();
       await Promise.all([first, duplicate]);
       expect(Boolean(useWatchingStore().loading)).toBeFalsy();
-      expect({ busy, writes: service.mock.calls.length }).toStrictEqual(
-        expectedOutcome({
-          baseline: { busy: false, writes: 2 },
-          target: { busy: true, writes: 1 },
-        }),
-      );
+      expect({ busy, writes: service.mock.calls.length }).toStrictEqual({ busy: true, writes: 1 });
     });
 
     it('#238 preserves write success when only the follow-up read fails', async () => {
@@ -225,7 +222,7 @@ describe('activity and watching lifecycle', () => {
       );
       expect(service).toHaveBeenCalledTimes(1);
       expect(success).toHaveBeenCalledTimes(1);
-      expect(result).toBe(expectedOutcome({ baseline: offline, target: undefined }));
+      expect(result).toBeUndefined();
     });
   });
 });

@@ -16,7 +16,7 @@ import {
   useCancelWatching,
   useWatchingProgress,
 } from '~/stores/composable/use-watching';
-import { useWatchingStoreRefs } from '~/stores/data/watching.store';
+import { useWatchingStore, useWatchingStoreRefs } from '~/stores/data/watching.store';
 import { useI18n } from '~/utils/i18n.utils';
 import { watchMedia } from '~/utils/window.utils';
 
@@ -34,7 +34,10 @@ const props = defineProps({
 
 const i18n = useI18n('watching');
 
-const { isWatching, watching, cancelling } = useWatchingStoreRefs();
+const { isWatching, watching, loading, stale, refreshing } = useWatchingStoreRefs();
+const { fetchWatching } = useWatchingStore();
+const retry = () =>
+  fetchWatching().catch(() => Logger.warn('Unable to refresh playback'));
 
 const isTiny = watchMedia('(max-width: 600px)');
 
@@ -180,10 +183,20 @@ const onClick = (e: MouseEvent | KeyboardEvent) => {
   <div class="wrapper">
     <div
       class="container"
-      :class="{ watching: isWatching, offset: offset, reverse: reverse }"
+      :class="{ watching: isWatching || stale, offset: offset, reverse: reverse }"
     >
+      <NButton
+        v-if="stale"
+        class="button"
+        block
+        quaternary
+        :loading="refreshing"
+        @click="retry"
+      >
+        {{ i18n('retry') }}
+      </NButton>
       <button
-        v-if="isWatching"
+        v-else-if="isWatching"
         type="button"
         class="details"
         :aria-label="detailsLabel"
@@ -222,7 +235,7 @@ const onClick = (e: MouseEvent | KeyboardEvent) => {
             quaternary
             type="tertiary"
             :aria-label="i18n('cancel', 'common', 'button')"
-            :disabled="cancelling"
+            :disabled="loading"
             @click="onCancel"
           >
             <template #icon>
