@@ -61,6 +61,7 @@ import type {
 import type { ImagePayload } from '~/models/poster.model';
 import type { SettingsAuth, UserSetting } from '~/models/trakt-service.model';
 
+import { watchingSnapshot } from '~/models/watching.model';
 import { ErrorService } from '~/services/error.service';
 import { LoadingBarService } from '~/services/loading-bar.service';
 import { Logger } from '~/services/logger.service';
@@ -518,7 +519,7 @@ export class TraktService {
       const { readActivity } = await import('./trakt/v2-api');
       const result = await readActivity(owner, signal);
       if (owner.signal.aborted || signal?.aborted) throw new DOMException('Activity cancelled', 'AbortError');
-      if (result.data) return result.data;
+      if ('data' in result) return result.data;
       renewed = result.renewed;
     }
     return readSession(
@@ -641,18 +642,32 @@ export class TraktService {
 
   static checkin = {
     watching: async (id: string, extended?: boolean, signal?: AbortSignal) => {
-      return readSession(async () => {
-        const request = TraktService.traktClient.users.watching({ id, extended: extended ? TraktApiExtended.Full : undefined }, readOptions());
-        const cancel = () => request.cancel();
-        signal?.addEventListener('abort', cancel, { once: true });
-        try {
-          const response = await request;
-          if (response.status === 204) return;
-          return await response.json();
-        } finally {
-          signal?.removeEventListener('abort', cancel);
-        }
-      }, signal);
+      const owner = TraktService.profile;
+      let renewed = false;
+      if (import.meta.env.VITE_TRAKT_V2_WATCHING === 'true' && !TraktService.isStaging) {
+        const { readWatching } = await import('./trakt/v2-api');
+        const result = await readWatching(owner, id, extended, signal);
+        if (owner.signal.aborted || signal?.aborted) throw new DOMException('Watching cancelled', 'AbortError');
+        if ('data' in result) return result.data;
+        renewed = result.renewed;
+      }
+      return readSession(
+        async () => {
+          const request = owner.trakt.users.watching({ id, extended: extended ? TraktApiExtended.Full : undefined }, readOptions());
+          const cancel = () => request.cancel();
+          signal?.addEventListener('abort', cancel, { once: true });
+          try {
+            const response = await request;
+            if (response.status === 204) return;
+            if (response.status !== 200) throw new Error('Unexpected Trakt watching status');
+            return watchingSnapshot.parse(await response.json());
+          } finally {
+            signal?.removeEventListener('abort', cancel);
+          }
+        },
+        signal,
+        { renewed, lifetime: owner.signal },
+      );
     },
     checkin: async (query: TraktCheckinRequest) => {
       const response = await TraktService.traktClient.checkin.add(query);
