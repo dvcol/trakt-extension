@@ -44,7 +44,10 @@ export class ProfileTraktClient extends TraktClient {
   }
 
   protected override _call<P extends RecursiveRecord, O extends BaseTemplateOptions>(template: BaseTemplate<P, O>, params?: P, init?: BaseInit) {
-    const enabled = import.meta.env.VITE_TRAKT_V2_ACTIVITY === 'true' || import.meta.env.VITE_TRAKT_V2_WATCHING === 'true';
+    const enabled =
+      import.meta.env.VITE_TRAKT_V2_ACTIVITY === 'true' ||
+      import.meta.env.VITE_TRAKT_V2_WATCHING === 'true' ||
+      import.meta.env.VITE_TRAKT_V2_CALENDAR === 'true';
     if (!enabled || this.isStaging) return super._call(template, params, init);
 
     const input = snapshot(params);

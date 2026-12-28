@@ -391,28 +391,42 @@ export class TraktService {
 
   static async calendar(query: CalendarQuery, type: CalendarFeed = 'shows', variant?: CalendarVariant): Promise<unknown[]> {
     const input = type === 'shows' ? { ...query, ...airingWindow(query.start_date, query.days) } : { ...query };
-    return readSession(async () => {
-      return TraktService.readPersonal(async client => {
-        if (type === 'movies') {
-          const response = await client.calendars.my.movies.cached(input, readOptions({ cache: 'reload' }));
+    const owner = TraktService.profile;
+    let renewed = false;
+    if (import.meta.env.VITE_TRAKT_V2_CALENDAR === 'true' && !TraktService.isStaging) {
+      const lifetime = owner.calendar.signal;
+      const { readCalendar } = await import('./trakt/v2-api');
+      const result = await readCalendar(owner, input, type, lifetime, type === 'shows' ? variant : undefined);
+      if ('data' in result) return result.data;
+      renewed = result.renewed;
+    }
+    return readSession(
+      async () => {
+        return readProfile(owner, async () => {
+          const client = owner.trakt;
+          if (type === 'movies') {
+            const response = await client.calendars.my.movies.cached(input, readOptions({ cache: 'reload' }));
+            return response.json();
+          }
+          if (variant === 'new') {
+            const response = await client.calendars.my.shows.new.cached(input, readOptions({ cache: 'reload' }));
+            return response.json();
+          }
+          if (variant === 'premieres') {
+            const response = await client.calendars.my.shows.premieres.cached(input, readOptions({ cache: 'reload' }));
+            return response.json();
+          }
+          if (variant === 'finales') {
+            const response = await client.calendars.my.shows.finales.cached(input, readOptions({ cache: 'reload' }));
+            return response.json();
+          }
+          const response = await client.calendars.my.shows.get.cached(input, readOptions({ cache: 'reload' }));
           return response.json();
-        }
-        if (variant === 'new') {
-          const response = await client.calendars.my.shows.new.cached(input, readOptions({ cache: 'reload' }));
-          return response.json();
-        }
-        if (variant === 'premieres') {
-          const response = await client.calendars.my.shows.premieres.cached(input, readOptions({ cache: 'reload' }));
-          return response.json();
-        }
-        if (variant === 'finales') {
-          const response = await client.calendars.my.shows.finales.cached(input, readOptions({ cache: 'reload' }));
-          return response.json();
-        }
-        const response = await client.calendars.my.shows.get.cached(input, readOptions({ cache: 'reload' }));
-        return response.json();
-      });
-    });
+        });
+      },
+      undefined,
+      { renewed, lifetime: owner.signal },
+    );
   }
 
   static async search(query: TraktSearch) {
@@ -785,7 +799,7 @@ export class TraktService {
 
   static evict = {
     tmdb: async () => TraktService.tmdbClient.clearCache(),
-    trakt: async () => TraktService.traktClient.clearCache(),
+    trakt: async () => Promise.all([TraktService.profile.calendar.clear(), TraktService.traktClient.clearCache()]),
     simkl: async () => TraktService.simklClient.clearCache(),
     images: () =>
       Promise.all([
@@ -820,6 +834,7 @@ export class TraktService {
       ]),
     calendar: () =>
       Promise.all([
+        TraktService.profile.calendar.clear(),
         TraktService.traktClient.calendars.my.movies.cached.evict(),
         TraktService.traktClient.calendars.my.shows.new.cached.evict(),
         TraktService.traktClient.calendars.my.shows.premieres.cached.evict(),
