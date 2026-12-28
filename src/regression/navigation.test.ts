@@ -240,7 +240,7 @@ describe('navigation and Chrome selections', () => {
     setActivePinia(pinia);
     const restored = await useRouterStore().restoreLastRoute();
     expect(restored?.name).toBe(route('99').name);
-    expect(restored?.fullPath).toBe(expectedOutcome({ baseline: route('42').fullPath, target: route('99').fullPath }));
+    expect(router.resolve(restored ?? '/').fullPath).toBe(route('99').fullPath);
   });
 
   it.each([true, false])('#228 opens the popup with receiver availability set to %s', async receiver => {
