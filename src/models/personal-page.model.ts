@@ -1,0 +1,64 @@
+import { z } from 'zod';
+
+import { episodeSummary, movieSummary, personSummary, seasonSummary, showSummary } from '~/models/media-summary.model';
+import { pageMetadata } from '~/models/pagination.model';
+
+const ids = z.object({ trakt: z.int().positive() });
+const media = z.object({ ids });
+const date = z.iso.datetime({ offset: true });
+// Membership is still valid when Trakt cannot supply its timestamp.
+const addedAt = date.optional().catch(undefined);
+const listed = {
+  id: z.union([z.int().positive(), z.string().regex(/^[1-9]\d*$/u)]),
+  listed_at: addedAt,
+};
+
+const listRow = z.discriminatedUnion('type', [
+  z.object({ ...listed, type: z.literal('movie'), movie: movieSummary }),
+  z.object({ ...listed, type: z.literal('show'), show: showSummary }),
+  z.object({ ...listed, type: z.literal('season'), season: seasonSummary, show: showSummary }),
+  z.object({ ...listed, type: z.literal('episode'), episode: episodeSummary, show: showSummary }),
+  z.object({ ...listed, type: z.literal('person'), person: personSummary }),
+]);
+
+// Collection rows have no list membership ID. The movie and show collections are separate lists.
+const collectedMovie = z
+  .object({ collected_at: addedAt, movie: movieSummary })
+  .transform(row => ({ ...row, type: 'movie' as const, id: row.movie.ids.trakt }));
+const collectedShow = z
+  .object({ last_collected_at: addedAt, show: showSummary })
+  .transform(row => ({ ...row, type: 'show' as const, id: row.show.ids.trakt }));
+
+const list = z.object({ ids, name: z.string().min(1), user: z.object({ username: z.string().min(1) }) });
+const score = z.object({ rating: z.literal([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]), rated_at: date });
+const rating = z.discriminatedUnion('type', [
+  score.extend({ type: z.literal('movie'), movie: media }),
+  score.extend({ type: z.literal('show'), show: media }),
+  score.extend({ type: z.literal('season'), season: media, show: media }),
+  score.extend({ type: z.literal('episode'), episode: media, show: media }),
+]);
+const count = z.int().nonnegative();
+const totals = z.object({ watched: count, ratings: count });
+const timed = totals.extend({ minutes: count, collected: count });
+const statistics = z.object({ movies: timed, episodes: timed, shows: totals, ratings: z.object({ total: count }) });
+
+// On a partially paginated response the v1 client converts a missing limit to zero.
+const pagination = pageMetadata.extend({ limit: z.preprocess(value => (value === 0 ? undefined : value), pageMetadata.shape.limit) }).optional();
+
+function matchesMedia(filter?: string | string[]) {
+  const requested = typeof filter === 'string' ? [filter] : filter;
+  return ({ data }: { data: { type: string }[] }) =>
+    !requested?.length || requested.includes('all') || data.every(item => requested.includes(item.type === 'person' ? 'person' : `${item.type}s`));
+}
+
+const listPage = z.object({ data: z.array(listRow), pagination });
+const collectionPage = z.object({ data: z.array(z.union([collectedMovie, collectedShow])), pagination });
+const lists = z.object({ data: z.array(list) });
+const scores = z.object({ data: z.array(rating), pagination });
+const stats = z.object({ data: statistics });
+
+type PersonalListItem = z.infer<typeof listRow> | z.infer<typeof collectedMovie> | z.infer<typeof collectedShow>;
+type PersonalRating = z.infer<typeof rating>;
+type PersonalStats = z.infer<typeof statistics>;
+
+export { matchesMedia, listPage, collectionPage, lists, scores, stats, type PersonalListItem, type PersonalRating, type PersonalStats };

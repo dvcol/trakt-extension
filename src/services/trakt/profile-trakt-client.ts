@@ -12,12 +12,12 @@ const quotas = new WeakMap<Pinia, Map<string, RateLimit>>();
 type Owner = { signal: AbortSignal; account: string };
 
 /** Trakt parameters may contain reactive objects, dates and explicit undefined overrides. */
-function snapshot<T>(value: T): T;
-function snapshot(value: unknown): unknown {
+export function snapshotRequest<Value>(value: Value): Value;
+export function snapshotRequest(value: unknown): unknown {
   if (value instanceof Date) return new Date(value);
-  if (Array.isArray(value)) return value.map(snapshot);
+  if (Array.isArray(value)) return value.map(snapshotRequest);
   if (!value || typeof value !== 'object') return value;
-  return Object.fromEntries(Object.entries(value).map(([field, item]) => [field, snapshot(item)]));
+  return Object.fromEntries(Object.entries(value).map(([field, item]) => [field, snapshotRequest(item)]));
 }
 
 /** During the transition both transports spend the selected profile's quota. Cache hits bypass _call. */
@@ -50,7 +50,7 @@ export class ProfileTraktClient extends TraktClient {
       import.meta.env.VITE_TRAKT_V2_CALENDAR === 'true';
     if (!enabled || this.isStaging) return super._call(template, params, init);
 
-    const input = snapshot(params);
+    const input = snapshotRequest(params);
     const options = init && { ...init, headers: init.headers ? { ...init.headers } : undefined };
     const view = new AbortController();
     const close = () => view.abort();

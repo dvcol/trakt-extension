@@ -42,16 +42,6 @@ type ListDictionaryItemLoading = Partial<Record<ListTypes, Partial<Record<ListIt
 type ListItemQuery = TraktWatchlistGetQuery | TraktFavoriteGetQuery | TraktCollectionGetQuery | TraktListItemsGetQuery;
 type ListQuery = { page?: number; limit?: number; list?: ListEntity };
 
-const getListId = (list: Record<string, { ids: Pick<TraktApiIds, 'trakt'> }>): string | number | undefined => {
-  if (!list) return;
-  if ('id' in list) return list.id?.ids?.trakt;
-  if ('person' in list) return list.person?.ids.trakt;
-  if ('movie' in list) return list.movie?.ids.trakt;
-  if ('episode' in list) return list.episode?.ids.trakt;
-  if ('season' in list) return list.season?.ids.trakt;
-  if ('show' in list) return list.show?.ids.trakt;
-};
-
 const ListStoreConstants = {
   Store: 'data.list',
   LocalPageSize: 'data.list.page-size',
@@ -187,10 +177,9 @@ export const useListStore = defineStore(ListStoreConstants.Store, () => {
 
     try {
       const response = await fetchItems(list, { pagination: { page, limit } }, force);
-      const newData = response.data.map<AnyList>((item, index) => {
-        updateDictionary(list, item as MinimalItem);
-        if ('id' in item) return item;
-        return { ...item, id: getListId(item as MinimalItem) || `${page ?? 0}-${index}` };
+      const newData = response.data;
+      newData.forEach(item => {
+        if (item.type !== 'person') updateDictionary(list, item);
       });
       if (updateState) {
         pagination.value = response.pagination ?? {};

@@ -1,0 +1,407 @@
+import { TraktApiResponseError } from '@dvcol/trakt-http-client/models';
+import { shallowMount } from '@vue/test-utils';
+import { createPinia, disposePinia, setActivePinia } from 'pinia';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { useAuthSettingsStore } from './auth.store';
+
+import type { Pinia } from 'pinia';
+
+import PanelMovieStatistics from '~/components/common/panel/PanelMovieStatistics.vue';
+import PanelShowStatistics from '~/components/common/panel/PanelShowStatistics.vue';
+import { FILM } from '~/regression/fixtures';
+import { ErrorService } from '~/services/error.service';
+import { NotificationService } from '~/services/notification.service';
+import { TraktService } from '~/services/trakt.service';
+import { useRatingsStore } from '~/stores/data/ratings.store';
+import { useShowStore } from '~/stores/data/show.store';
+import { useExtensionSettingsStore } from '~/stores/settings/extension.store';
+import { storage } from '~/utils/browser/browser-storage.utils';
+
+const transport = vi.hoisted(() => {
+  const request = vi.fn<typeof fetch>();
+  vi.stubGlobal('fetch', request);
+  return request;
+});
+vi.mock('~/services/logger.service', () => ({ Logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+vi.mock('~/services/notification.service', () => ({ NotificationService: { error: vi.fn() } }));
+vi.mock('~/utils/i18n.utils', () => ({ useI18n: () => (key: string) => key }));
+vi.mock('~/components/common/panel/PanelStatistics.vue', () => ({ default: { name: 'PanelStatistics', props: ['score'] } }));
+vi.mock('~/components/common/panel/PanelTrailers.vue', () => ({ default: { name: 'PanelTrailers' } }));
+
+const account = 'first';
+const key = 'settings.auth.first';
+const grant = (token: string) => ({ access_token: token, refresh_token: token, expires: Date.now() + 3600000 });
+const unauthorized = () => Response.json({}, { status: 401 });
+const headers = { 'X-Pagination-Page': '1', 'X-Pagination-Page-Count': '1', 'X-Pagination-Limit': '10', 'X-Pagination-Item-Count': '0' };
+const statistics = (minutes: number) => {
+  const values = { watched: 1, ratings: 1, collected: 0, minutes };
+  return { movies: values, episodes: values, shows: { watched: 1, ratings: 1 }, ratings: { total: 2 } };
+};
+const page = (route = '') => (route === 'statistics' ? Response.json(statistics(0)) : Response.json([], { headers }));
+function version(route: string, id: number) {
+  const media = { title: 'Moon', ids: { trakt: id } };
+  const time = '2026-03-01T04:05:06Z';
+  const listed = { id, listed_at: time };
+  const row = (item: object) => Response.json([item], { headers: { ...headers, 'X-Pagination-Item-Count': '1' } });
+  if (route === 'statistics') return Response.json(statistics(id));
+  if (route === 'lists' || route === 'collaborations') return row({ ids: media.ids, name: 'Stars', user: { username: account } });
+  if (route === 'ratings') return row({ rating: id, rated_at: time, type: 'movie', movie: media });
+  if (route === 'favorites') return row({ ...listed, type: 'show', show: media });
+  if (route === 'collection') return row({ last_collected_at: time, show: media });
+  if (route === 'items') return row({ ...listed, type: 'season', show: media, season: { number: 0, ids: media.ids } });
+  return row({ ...listed, type: 'movie', movie: media });
+}
+const nextMorning = 12 * 60 * 60 * 1000;
+const routes = [
+  { name: 'watchlist', clear: () => TraktService.evict.watchlist(), read: () => TraktService.watchlist({ type: 'movies' }) },
+  { name: 'favorites', clear: () => TraktService.evict.favorites(), read: () => TraktService.favorites({ type: 'shows' }) },
+  { name: 'collection', clear: () => TraktService.evict.collection.show(), read: () => TraktService.collection({ type: 'shows' }) },
+  { name: 'lists', clear: () => TraktService.evict.lists(), read: () => TraktService.lists(account) },
+  { name: 'collaborations', clear: () => TraktService.evict.lists(), read: () => TraktService.lists(account, true) },
+  { name: 'items', clear: () => TraktService.evict.list(), read: () => TraktService.list({ id: account, list_id: '42' }) },
+  { name: 'ratings', clear: () => TraktService.evict.ratings(), read: () => TraktService.ratings.get({ type: 'movies' }) },
+  { name: 'statistics', clear: () => TraktService.evict.stats(), read: () => TraktService.stats.user(account) },
+];
+
+describe('personal page recovery', () => {
+  let pinia: Pinia;
+  beforeEach(async () => {
+    pinia = createPinia();
+    setActivePinia(pinia);
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-27T12:00:00Z'));
+    vi.stubGlobal('fetch', transport);
+    transport.mockRejectedValue(new Error('Unexpected request'));
+    await storage.sync.set('settings.last-user', account);
+    await storage.sync.set(key, { trakt: grant(account) });
+    await useAuthSettingsStore().initAuthStore();
+  });
+  afterEach(() => {
+    useAuthSettingsStore().destroyAuthStore();
+    disposePinia(pinia);
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    vi.mocked(NotificationService.error).mockClear();
+    transport.mockReset();
+    localStorage.clear();
+    ErrorService.clear();
+  });
+
+  describe.each(routes)('$name', ({ name, read, clear }) => {
+    it.each(['expiry', '401'])('loads the same page after %s', async reason => {
+      expect.assertions(6);
+      vi.setSystemTime(Date.now() + (reason === 'expiry' ? nextMorning : 1000));
+      const renew = vi.spyOn(TraktService, 'renewGrant').mockResolvedValue(grant('renewed'));
+      const users: (string | null)[] = [];
+      const requests: string[] = [];
+      transport.mockImplementation(async (input, init) => {
+        requests.push(String(input));
+        const active = new Headers(init?.headers).get('authorization');
+        users.push(active);
+        return active === 'Bearer first' ? unauthorized() : page(name);
+      });
+      const result = await read();
+      expect(result).toBeDefined();
+      expect(users).toStrictEqual(reason === 'expiry' ? ['Bearer renewed'] : ['Bearer first', 'Bearer renewed']);
+      expect(new Set(requests).size).toBe(1);
+      expect(renew).toHaveBeenCalledTimes(1);
+      expect(ErrorService.errors).toHaveLength(0);
+      expect(useAuthSettingsStore().isAuthenticated).toBeTruthy();
+    });
+
+    it('can reuse the saved page offline after local expiry', async () => {
+      expect.assertions(3);
+      transport.mockResolvedValueOnce(page(name));
+      const response = await read();
+      const renew = vi.spyOn(TraktService, 'renewGrant').mockRejectedValue(new Error('offline'));
+      vi.setSystemTime(Date.now() + 3600001);
+      await expect(read()).resolves.toStrictEqual(response);
+      expect(transport).toHaveBeenCalledTimes(1);
+      expect(renew).not.toHaveBeenCalled();
+    });
+
+    it('respects a sign-out in another view before sending a request', async () => {
+      expect.assertions(2);
+      await storage.sync.remove(key);
+      await expect(read()).rejects.toMatchObject({ name: 'AbortError' });
+      expect(transport).not.toHaveBeenCalled();
+    });
+
+    it('uses the replacement saved in another window', async () => {
+      expect.assertions(3);
+      await storage.sync.set(key, { trakt: grant('other') });
+      const renew = vi.spyOn(TraktService, 'renewGrant');
+      transport.mockResolvedValueOnce(page(name));
+      await expect(read()).resolves.toBeDefined();
+      expect(new Headers(transport.mock.calls[0][1]?.headers).get('authorization')).toBe('Bearer other');
+      expect(renew).not.toHaveBeenCalled();
+    });
+
+    it('ends a repeated rejection after one retry', async () => {
+      expect.assertions(5);
+      const renew = vi.spyOn(TraktService, 'renewGrant').mockResolvedValue(grant('renewed'));
+      transport.mockImplementation(async () => unauthorized());
+      await expect(read()).rejects.toBeInstanceOf(TraktApiResponseError);
+      expect(renew).toHaveBeenCalledTimes(1);
+      expect(transport).toHaveBeenCalledTimes(2);
+      expect(useAuthSettingsStore().recovery).toBe('retry');
+      expect(ErrorService.errors).toHaveLength(0);
+    });
+
+    it.each(['sign-out', 'timeout'])('cancels the request and its caller on %s before the server replies', async reason => {
+      expect.assertions(4);
+      const started = Promise.withResolvers<void>();
+      const held = Promise.withResolvers<Response>();
+      transport.mockImplementationOnce(() => {
+        started.resolve();
+        return held.promise;
+      });
+      const stopped = Promise.allSettled([read()]);
+      await started.promise;
+      try {
+        if (reason === 'sign-out') await useAuthSettingsStore().setAuth();
+        else await vi.advanceTimersByTimeAsync(15_000);
+        expect(transport.mock.calls[0][1]?.signal?.aborted).toBeTruthy();
+        await expect(stopped).resolves.toMatchObject([{ status: 'rejected', reason: { name: 'AbortError' } }]);
+        expect(transport).toHaveBeenCalledTimes(1);
+        expect(useAuthSettingsStore().isAuthenticated).toBe(reason === 'timeout');
+      } finally {
+        held.resolve(page(name));
+      }
+    });
+
+    it.each(['success', 'outage'])('keeps renewed data after an older %s response', async outcome => {
+      expect.assertions(5);
+      const held = Promise.withResolvers<Response>();
+      const renew = vi.spyOn(TraktService, 'renewGrant').mockResolvedValue(grant('renewed'));
+      transport.mockReturnValueOnce(held.promise).mockResolvedValueOnce(unauthorized()).mockResolvedValueOnce(version(name, 2));
+      const first = read();
+      await vi.advanceTimersByTimeAsync(10);
+      try {
+        const latest = await read();
+        expect(latest).toBeDefined();
+        held.resolve(outcome === 'success' ? version(name, 1) : Response.json({}, { status: 503 }));
+        const failure = { status: 'rejected', reason: expect.any(TraktApiResponseError) };
+        const success = { status: 'fulfilled', value: latest };
+        await expect(Promise.allSettled([first])).resolves.toStrictEqual([outcome === 'success' ? success : failure]);
+        await expect(read()).resolves.toStrictEqual(latest);
+        expect(transport).toHaveBeenCalledTimes(3);
+        expect(renew).toHaveBeenCalledTimes(1);
+      } finally {
+        held.resolve(page(name));
+      }
+    });
+
+    it('refetches after a profile cache eviction', async () => {
+      expect.assertions(4);
+      transport.mockResolvedValueOnce(version(name, 1)).mockResolvedValueOnce(version(name, 2));
+      const saved = await read();
+      await expect(read()).resolves.toStrictEqual(saved);
+      await clear();
+      const fresh = await read();
+      expect(fresh).not.toStrictEqual(saved);
+      await expect(read()).resolves.toStrictEqual(fresh);
+      expect(transport).toHaveBeenCalledTimes(2);
+    });
+
+    it('never saves a malformed page as the last good response', async () => {
+      expect.assertions(3);
+      transport.mockResolvedValueOnce(Response.json([{ id: 1 }], { headers })).mockResolvedValueOnce(version(name, 2));
+      await expect(read()).rejects.toThrow('Invalid');
+      await expect(read()).resolves.toBeDefined();
+      expect(transport).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not renew during a service outage', async () => {
+      expect.assertions(4);
+      const renew = vi.spyOn(TraktService, 'renewGrant');
+      transport.mockResolvedValueOnce(Response.json({}, { status: 503 }));
+      await expect(read()).rejects.toBeInstanceOf(TraktApiResponseError);
+      expect(renew).not.toHaveBeenCalled();
+      expect(transport).toHaveBeenCalledTimes(1);
+      expect(ErrorService.errors).toHaveLength(1);
+    });
+  });
+
+  it('keeps collection membership with missing dates and a partial pagination header', async () => {
+    expect.assertions(5);
+    const movie = { title: 'Moon', ids: { trakt: 1 } };
+    const other = { title: 'Sun', ids: { trakt: 2 } };
+    const date = '2026-03-01T04:05:06Z';
+    transport.mockResolvedValueOnce(
+      Response.json(
+        [
+          { movie, collected_at: null },
+          { movie: other, collected_at: date },
+        ],
+        { headers: { 'X-Pagination-Page': '1', 'X-Pagination-Page-Count': '1', 'X-Pagination-Item-Count': '2' } },
+      ),
+    );
+    const read = () => TraktService.collection({ type: 'movies' });
+    const result = await read();
+    expect(result.data).toMatchObject([
+      { id: 1, movie },
+      { id: 2, movie: other, collected_at: date },
+    ]);
+    expect(result.pagination?.page).toBe(1);
+    expect(result.pagination?.limit).toBeUndefined();
+    await expect(read()).resolves.toMatchObject({
+      data: [
+        { id: 1, movie },
+        { id: 2, movie: other, collected_at: date },
+      ],
+      pagination: { page: 1 },
+    });
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a show score out of the movie dictionary and cache even when their IDs match', async () => {
+    expect.assertions(5);
+    const scores = useRatingsStore();
+    const wrong = { type: 'show', show: { ids: { trakt: 2 } }, rating: 9, rated_at: '2026-03-01T04:05:06Z' };
+    transport.mockResolvedValueOnce(Response.json([wrong], { headers })).mockResolvedValueOnce(version('ratings', 2));
+    await expect(scores.loadRatings('movies', '2')).rejects.toThrow('Invalid ratings response');
+    expect(scores.getRatings('movies', '2')).toBeUndefined();
+    expect(scores.getRatings('shows', '2')).toBeUndefined();
+    await expect(scores.loadRatings('movies', '2')).resolves.toMatchObject({ type: 'movie', movie: { ids: { trakt: 2 } }, rating: 2 });
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a forced refresh ahead of a delayed retry and a later outage', async () => {
+    expect.assertions(5);
+    const held = Promise.withResolvers<Response>();
+    const renew = vi.spyOn(TraktService, 'renewGrant').mockResolvedValue(grant('renewed'));
+    transport
+      .mockResolvedValueOnce(unauthorized())
+      .mockReturnValueOnce(held.promise)
+      .mockResolvedValueOnce(version('watchlist', 2))
+      .mockResolvedValueOnce(Response.json({}, { status: 503 }));
+    const read = (force = false) => TraktService.watchlist({ type: 'movies' }, force);
+    const first = read();
+    await vi.advanceTimersByTimeAsync(10);
+    try {
+      const current = await read(true);
+      expect(current.data[0].id).toBe(2);
+      held.resolve(version('watchlist', 1));
+      await expect(first).resolves.toStrictEqual(current);
+      await expect(read(true)).rejects.toBeInstanceOf(TraktApiResponseError);
+      await expect(read()).resolves.toStrictEqual(current);
+      expect(renew).toHaveBeenCalledTimes(1);
+    } finally {
+      held.resolve(page());
+    }
+  });
+
+  it('limits concurrent rejected reads to one shared renewal', async () => {
+    expect.assertions(4);
+    transport.mockImplementation(async () => unauthorized());
+    const renew = vi.spyOn(TraktService, 'renewGrant').mockResolvedValue(grant('renewed'));
+    const attempts = await Promise.allSettled(routes.map(({ read }) => read()));
+    expect(attempts.every(attempt => attempt.status === 'rejected')).toBeTruthy();
+    expect(renew).toHaveBeenCalledTimes(1);
+    expect(transport.mock.calls.length).toBeLessThanOrEqual(routes.length * 2);
+    expect(useAuthSettingsStore().recovery).toBe('retry');
+  });
+
+  it('shares the renewal with concurrent progress and History reads', async () => {
+    expect.assertions(4);
+    vi.setSystemTime(Date.now() + nextMorning);
+    const renew = vi.spyOn(TraktService, 'renewGrant').mockResolvedValue(grant('renewed'));
+    transport.mockImplementation(async input => page(String(input).endsWith('/stats') ? 'statistics' : ''));
+    const results = await Promise.all([
+      ...routes.map(({ read }) => read()),
+      TraktService.history({ pagination: { page: 1, limit: 10 } }),
+      TraktService.progress.movie.watched(),
+    ]);
+    expect(results).toHaveLength(10);
+    expect(transport).toHaveBeenCalledTimes(10);
+    expect(renew).toHaveBeenCalledTimes(1);
+    expect(ErrorService.errors).toHaveLength(0);
+  });
+
+  it('snapshots list media filters before checking the selected profile', async () => {
+    expect.assertions(3);
+    vi.spyOn(TraktService, 'renewGrant').mockResolvedValue(grant('renewed'));
+    transport.mockResolvedValueOnce(unauthorized()).mockResolvedValueOnce(page());
+    const type: ('movies' | 'shows')[] = ['movies'];
+    const pending = TraktService.list({ id: account, list_id: '42', type });
+    type[0] = 'shows';
+    await pending;
+    const urls = transport.mock.calls.map(([url]) => String(url));
+    expect(urls).toHaveLength(2);
+    expect(urls[0]).toContain('movies');
+    expect(urls[1]).toBe(urls[0]);
+  });
+
+  it('keeps the original rating query when a caller changes pages during the first read', async () => {
+    expect.assertions(3);
+    vi.spyOn(TraktService, 'renewGrant').mockResolvedValue(grant('renewed'));
+    transport.mockResolvedValueOnce(unauthorized()).mockResolvedValueOnce(page());
+    const query = { pagination: { page: 2, limit: 10 } };
+    const pending = TraktService.ratings.get(query);
+    query.pagination.page = 9;
+    await pending;
+    const urls = transport.mock.calls.map(([url]) => new URL(String(url)));
+    expect(urls).toHaveLength(2);
+    expect(urls[0].searchParams.get('page')).toBe('2');
+    expect(urls[1].href).toBe(urls[0].href);
+  });
+
+  it.each(['movie', 'episode'])('keeps the %s panel usable when its personal score is unavailable', async kind => {
+    expect.assertions(8);
+    useExtensionSettingsStore().enableRatings = true;
+    const scores = useRatingsStore();
+    const failing: string[] = [];
+    transport.mockImplementation(async input => {
+      const path = new URL(String(input)).pathname;
+      if (path.includes('/sync/ratings/')) {
+        failing.push(path);
+        return Response.json({}, { status: 503 });
+      }
+      if (path.endsWith('/shows/31')) return Response.json({ title: 'North', ids: { trakt: 31, slug: 'north' } });
+      if (path.endsWith('/shows/31/seasons')) return Response.json([{ number: 0, ids: { trakt: 33 } }]);
+      if (path.endsWith('/episodes/1')) return Response.json({ season: 0, number: 1, ids: { trakt: 42 } });
+      if (path.endsWith('/ratings')) return Response.json({ rating: 6, votes: 3 });
+      throw new Error('Unexpected request');
+    });
+    const kindType = kind === 'movie' ? 'movies' : 'episodes';
+    const id = kind === 'movie' ? '42' : '31-42';
+    const wrapper = kind === 'movie' ? shallowMount(PanelMovieStatistics) : shallowMount(PanelShowStatistics, { props: { mode: 'episode' } });
+    try {
+      if (kind === 'movie') await wrapper.setProps({ movie: FILM });
+      else {
+        const store = useShowStore();
+        await store.fetchShow('31');
+        await store.fetchShowSeasons('31');
+        await store.fetchShowEpisode('31', 0, 1);
+        await wrapper.setProps({
+          show: store.getShow(31),
+          season: store.getShowSeasons(31)?.[0],
+          episode: store.getShowEpisode({ id: 31, season: 0, episode: 1 }),
+        });
+      }
+      await vi.advanceTimersByTimeAsync(500);
+      expect(failing).toHaveLength(1);
+      expect(failing[0]).toContain(`/sync/ratings/${kindType}`);
+      expect(NotificationService.error).toHaveBeenCalledTimes(1);
+      expect(scores.getRatings(kindType, id)).toBeUndefined();
+      expect(scores.getLoading(kindType)).toBeFalsy();
+      const rating = { rating: 8, rated_at: '2026-03-01T04:05:06Z' };
+      const movie = { ...rating, type: 'movie', movie: FILM };
+      const episode = { ...rating, type: 'episode', show: { ids: { trakt: 31 } }, episode: { ids: { trakt: 42 } } };
+      transport.mockResolvedValueOnce(
+        Response.json([kind === 'movie' ? movie : episode], { headers: { ...headers, 'X-Pagination-Item-Count': '1' } }),
+      );
+      const saved = await scores.loadRatings(kindType, id);
+      expect(saved?.rating).toBe(8);
+      expect(wrapper.getComponent({ name: 'PanelStatistics' }).props('score')).toBe(8);
+      expect(NotificationService.error).toHaveBeenCalledTimes(1);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+});

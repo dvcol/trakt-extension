@@ -19,6 +19,7 @@ import {
   normalizeSource,
   sortSources,
 } from '~/models/source.model';
+import { Logger } from '~/services/logger.service';
 import { ResolveExternalLinks } from '~/settings/external.links';
 import { useRatingsStore } from '~/stores/data/ratings.store';
 import { useSimklStore } from '~/stores/data/simkl.store';
@@ -166,8 +167,10 @@ onMounted(() => {
   watch(movieId, () => {
     if (!movieId.value) return;
     if (!enableRatings.value) return;
-    loadRatings(TraktRatingType.Movies, movieId.value.toString());
-    fetchRating(TraktRatingType.Movies, { id: movieId.value });
+    Promise.all([
+      loadRatings(TraktRatingType.Movies, movieId.value.toString()),
+      fetchRating(TraktRatingType.Movies, { id: movieId.value }),
+    ]).catch(() => Logger.debug('Movie ratings unavailable'));
   });
 });
 </script>

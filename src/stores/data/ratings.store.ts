@@ -1,15 +1,9 @@
 import { debounce } from '@dvcol/common-utils/common/debounce';
-import {
-  type TraktApiIds,
-  type TraktExtendedRatings,
-  type TraktRating,
-  type TraktRatingRequest,
-  TraktRatingType,
-  type TraktRatingTypes,
-  type TraktSyncRatingValue,
-} from '@dvcol/trakt-http-client/models';
+import { type TraktExtendedRatings, type TraktRatingRequest, TraktRatingType, type TraktRatingTypes } from '@dvcol/trakt-http-client/models';
 import { defineStore, storeToRefs } from 'pinia';
 import { computed, reactive, ref } from 'vue';
+
+import type { PersonalRating } from '~/models/personal-page.model';
 
 import { episodeIndex } from '~/models/media-summary.model';
 import { PageSize } from '~/models/page-size.model';
@@ -25,48 +19,19 @@ import { ErrorCount, type ErrorDictionary, shouldRetry } from '~/utils/retry.uti
 
 import { clearProxy } from '~/utils/vue.utils';
 
-type TraktRatingsReturn<T extends TraktRatingTypes> = T extends 'movies'
-  ? TraktRating<'movie'>
-  : T extends 'shows'
-    ? TraktRating<'show'>
-    : T extends 'seasons'
-      ? TraktRating<'season'>
-      : T extends 'episodes'
-        ? TraktRating<'episode'>
-        : TraktRating;
-
 type RatingsLoadingDictionary = Partial<Record<TraktRatingTypes, boolean> & { [key: string]: boolean }>;
-type RatingsDictionary<T extends TraktRatingTypes = TraktRatingTypes> = Partial<Record<T, Record<string, TraktRatingsReturn<T>>>>;
+type RatingsDictionary = Partial<Record<TraktRatingTypes, Record<string, PersonalRating>>>;
+type RatingByType = { [Rating in PersonalRating as `${Rating['type']}s`]: Rating };
 type RatingsExtendedDictionary<T extends TraktRatingTypes = TraktRatingTypes> = Partial<Record<T, Record<string, TraktExtendedRatings>>>;
 type RatingsPaginationDictionary = Partial<Record<TraktRatingTypes, StorePagination>>;
 type RatingsExtendedQuery = { id: string | number; season?: number; episode?: number };
 
-const isMovieRating = (rating: TraktRating): rating is TraktRating<'movie'> => rating.type === 'movie';
-const isShowRating = (rating: TraktRating): rating is TraktRating<'show'> => rating.type === 'show';
-const isSeasonRating = (rating: TraktRating): rating is TraktRating<'season'> => rating.type === 'season';
-const isEpisodeRating = (rating: TraktRating): rating is TraktRating<'episode'> => rating.type === 'episode';
-
-const updateRatings = (rating: TraktRating, score: TraktSyncRatingValue) => {
-  rating.rating = score;
-  rating.rated_at = new Date().toISOString();
-};
-
-const createRatings = <T extends 'movie' | 'show' | 'season' | 'episode'>(
-  dictionary: RatingsDictionary,
-  ratingTypes: TraktRatingTypes,
-  ids: Pick<TraktApiIds, 'trakt'>,
-  rating: TraktSyncRatingValue,
-  ratingType: T,
-  prefix?: string | number,
-) => {
-  if (!dictionary[ratingTypes]) dictionary[ratingTypes] = {};
-  dictionary[ratingTypes]![prefix ? `${prefix}-${ids.trakt}` : ids.trakt] = {
-    rated_at: new Date().toISOString(),
-    rating,
-    [ratingTypes]: { ids },
-    type: ratingType,
-  } as never;
-};
+function scoreKey(rating: PersonalRating) {
+  if (rating.type === 'movie') return rating.movie.ids.trakt;
+  if (rating.type === 'show') return rating.show.ids.trakt;
+  if (rating.type === 'episode') return `${rating.show.ids.trakt}-${rating.episode.ids.trakt}`;
+  return `${rating.show.ids.trakt}-${rating.season.ids.trakt}`;
+}
 
 type RatingsState = {
   pageSize: number;
@@ -106,6 +71,12 @@ export const useRatingsStore = defineStore(RatingsStoreConstants.Store, () => {
     clearProxy(paginations);
   };
 
+  const assignScore = (item: PersonalRating) => {
+    const type: TraktRatingTypes = `${item.type}s`;
+    ratings[type] ??= {};
+    ratings[type][scoreKey(item)] = item;
+  };
+
   const getQuery = (type: TraktRatingTypes) => ({ type, pagination: { page: (paginations[type]?.page ?? 0) + 1, limit: pageSize.value } });
 
   const fetchRatings = async (type: TraktRatingTypes) => {
@@ -128,18 +99,7 @@ export const useRatingsStore = defineStore(RatingsStoreConstants.Store, () => {
     try {
       const { data, pagination } = await TraktService.ratings.get(query);
 
-      data.forEach(rating => {
-        if (!ratings[type]) ratings[type] = {};
-        if (isMovieRating(rating)) {
-          ratings[type]![rating.movie.ids.trakt] = rating;
-        } else if (isShowRating(rating)) {
-          ratings[type]![rating.show.ids.trakt] = rating;
-        } else if (isSeasonRating(rating)) {
-          ratings[type]![`${rating.show.ids.trakt}-${rating.season.ids.trakt}`] = rating;
-        } else if (isEpisodeRating(rating)) {
-          ratings[type]![`${rating.show.ids.trakt}-${rating.episode.ids.trakt}`] = rating;
-        }
-      });
+      data.forEach(assignScore);
       paginations[type] = pagination;
       delete errors[JSON.stringify(query)];
     } catch (error) {
@@ -153,36 +113,21 @@ export const useRatingsStore = defineStore(RatingsStoreConstants.Store, () => {
   };
 
   const updateDictionary = (query: TraktRatingRequest, showId?: number) => {
-    if (query.movies) {
-      query.movies.forEach(movie => {
-        const _rating = ratings[TraktRatingType.Movies]?.[movie.ids.trakt];
-        if (_rating) return updateRatings(_rating, movie.rating);
-        return createRatings(ratings, TraktRatingType.Movies, movie.ids, movie.rating, 'movie');
-      });
-    }
-    if (query.shows) {
-      query.shows.forEach(show => {
-        const _rating = ratings[TraktRatingType.Shows]?.[show.ids.trakt];
-        if (_rating) return updateRatings(_rating, show.rating);
-        return createRatings(ratings, TraktRatingType.Shows, show.ids, show.rating, 'show');
-      });
-    }
-    if (query.seasons) {
-      query.seasons.forEach(season => {
-        if (!showId) return;
-        const _rating = ratings[TraktRatingType.Seasons]?.[`${showId}-${season.ids.trakt}`];
-        if (_rating) return updateRatings(_rating, season.rating);
-        return createRatings(ratings, TraktRatingType.Seasons, season.ids, season.rating, 'season', showId);
-      });
-    }
-    if (query.episodes) {
-      query.episodes.forEach(episode => {
-        if (!showId) return;
-        const _rating = ratings[TraktRatingType.Episodes]?.[`${showId}-${episode.ids.trakt}`];
-        if (_rating) return updateRatings(_rating, episode.rating);
-        return createRatings(ratings, TraktRatingType.Episodes, episode.ids, episode.rating, 'episode', showId);
-      });
-    }
+    const ratedAt = new Date().toISOString();
+    query.movies?.forEach(({ ids, rating, rated_at }) =>
+      assignScore({ type: 'movie', movie: { ids: { trakt: ids.trakt } }, rating, rated_at: rated_at ?? ratedAt }),
+    );
+    query.shows?.forEach(({ ids, rating, rated_at }) =>
+      assignScore({ type: 'show', show: { ids: { trakt: ids.trakt } }, rating, rated_at: rated_at ?? ratedAt }),
+    );
+    if (!showId) return;
+    const show = { ids: { trakt: showId } };
+    query.seasons?.forEach(({ ids, rating, rated_at }) =>
+      assignScore({ type: 'season', show, season: { ids: { trakt: ids.trakt } }, rating, rated_at: rated_at ?? ratedAt }),
+    );
+    query.episodes?.forEach(({ ids, rating, rated_at }) =>
+      assignScore({ type: 'episode', show, episode: { ids: { trakt: ids.trakt } }, rating, rated_at: rated_at ?? ratedAt }),
+    );
   };
 
   const addRating = async (type: TraktRatingTypes, query: TraktRatingRequest, showId?: number) => {
@@ -279,7 +224,10 @@ export const useRatingsStore = defineStore(RatingsStoreConstants.Store, () => {
     if (!query) return !!loading[type];
     return !!loading[JSON.stringify(query)];
   };
-  const getRatings = <T extends TraktRatingTypes, R = TraktRatingsReturn<T> | undefined>(type: T, id: string): R => ratings[type]?.[id] as R;
+  function getRatings<Kind extends TraktRatingTypes>(type: Kind, id: string): RatingByType[Kind] | undefined;
+  function getRatings(type: TraktRatingTypes, id: string) {
+    return ratings[type]?.[id];
+  }
   const getRating = <T extends TraktRatingTypes, R = TraktExtendedRatings>(type: T, { id, season, episode }: RatingsExtendedQuery): R | undefined => {
     switch (type) {
       case TraktRatingType.Movies:
@@ -295,7 +243,7 @@ export const useRatingsStore = defineStore(RatingsStoreConstants.Store, () => {
     }
   };
 
-  const loadRatings = async <T extends TraktRatingTypes>(type: T, id: string): Promise<TraktRatingsReturn<T> | undefined> => {
+  const loadRatings = async (type: TraktRatingTypes, id: string): Promise<PersonalRating | undefined> => {
     while (
       pageNotLoaded(paginations[type]) &&
       !getLoading(type) &&

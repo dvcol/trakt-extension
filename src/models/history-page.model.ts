@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { TraktHistoryGetQuery } from '@dvcol/trakt-http-client/models';
 
 import { episodeSummary, movieSummary, showSummary } from '~/models/media-summary.model';
+import { pageMetadata } from '~/models/pagination.model';
 
 const play = {
   id: z.number().positive().refine(Number.isInteger),
@@ -14,17 +15,7 @@ const historyPlay = z.discriminatedUnion('type', [
   z.object({ ...play, type: z.literal('episode'), episode: episodeSummary, show: showSummary }),
 ]);
 
-const pageNumber = z.int().positive();
-const count = z.int().nonnegative();
-const pagination = z.object({
-  page: pageNumber,
-  pageCount: count,
-  // The legacy client fills in nulls when the service omits pagination headers.
-  itemCount: count.nullish().transform(value => value ?? undefined),
-  limit: pageNumber.nullish().transform(value => value ?? undefined),
-});
-
-const historyPage = z.object({ data: z.array(historyPlay), pagination: pagination.optional() });
+const historyPage = z.object({ data: z.array(historyPlay), pagination: pageMetadata.optional() });
 type HistoryPage = z.infer<typeof historyPage>;
 type HistoryPlay = z.infer<typeof historyPlay>;
 

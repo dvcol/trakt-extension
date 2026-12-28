@@ -19,6 +19,21 @@ function started(value: unknown) {
     return value.started;
 }
 
+type SnapshotGroup =
+  | 'history'
+  | 'movie-watched'
+  | 'movie-collected'
+  | 'show-watched'
+  | 'show-collected'
+  | 'watchlist'
+  | 'favorites'
+  | 'collection'
+  | 'lists'
+  | 'collaborations'
+  | 'list-items'
+  | 'ratings'
+  | 'stats';
+
 export type SnapshotSource = {
   load: (signal: AbortSignal) => Promise<unknown>;
   reconcile?: (signal: AbortSignal) => Promise<void>;
@@ -46,7 +61,7 @@ export class ProfileSnapshots {
   private revision = 0;
   private invalidated = false;
 
-  constructor(owner: ProfileClients, source: 'history' | 'movie-watched' | 'movie-collected' | 'show-watched' | 'show-collected') {
+  constructor(owner: ProfileClients, source: SnapshotGroup) {
     this.owner = owner;
     this.lock = `trakt-extension.${source}.${owner.account}`;
     this.prefix = `${source}:${owner.trakt.isStaging ? 'staging' : 'production'}:`;
