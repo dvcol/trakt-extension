@@ -13,6 +13,7 @@ import { ContextMenusHooks } from '~/models/context/context-menu-hooks.model';
 import { ContextMenuId } from '~/models/context/context-menu.model';
 import { RouterStorageKey } from '~/models/router.model';
 import { createRouter } from '~/router/create-router';
+import { routeKey } from '~/router/launch';
 import { useSearchStore } from '~/stores/data/search.store';
 import { useRouterStore } from '~/stores/router.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
@@ -202,7 +203,7 @@ describe('navigation and Chrome selections', () => {
     const { state } = window.history;
     const scope = effectScope();
     const app = createNavigationApp();
-    await storage.local.set(RouterStorageKey.LastRoute, { name: 'history' });
+    await storage.local.set(routeKey('viewer', { baseUrl: '/' }), { name: 'history' });
     window.history.replaceState(null, '', `/#${path}`);
     const router = scope.run(() => createRouter({ baseUrl: '/' }))!;
     try {
@@ -210,7 +211,7 @@ describe('navigation and Chrome selections', () => {
       app.use(router).mount(document.createElement('div'));
       await router.isReady();
       await vi.advanceTimersByTimeAsync(1);
-      expect(router.currentRoute.value.path).toBe(expectedOutcome({ baseline: '/history', target: path === '/' ? '/history' : path }));
+      expect(router.currentRoute.value.path).toBe(path === '/' ? '/history' : path);
     } finally {
       app.unmount();
       router.options.history.destroy();
