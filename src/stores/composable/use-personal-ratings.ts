@@ -4,7 +4,9 @@ import { onScopeDispose, reactive, shallowReactive, watch, type Ref } from 'vue'
 import type { TraktRatingRequest, TraktRatingTypes } from '@dvcol/trakt-http-client/models';
 import type { PersonalRating } from '~/models/personal-page.model';
 
+import { prepareRatingEdit, RatingCoverage } from '~/models/rating-edit.model';
 import { ErrorService } from '~/services/error.service';
+import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
 import { snapshotRequest } from '~/services/trakt/profile-trakt-client';
 import { TraktService } from '~/services/trakt.service';
@@ -35,6 +37,9 @@ export function usePersonalRatings(pageSize: Ref<number>) {
   const errors = reactive<ErrorDictionary>({});
   const pending = shallowReactive(new Map<TraktRatingTypes, Promise<void>>());
   const edits = shallowReactive(new Map<TraktRatingTypes, Promise<void>>());
+  const lookups = new Map<TraktRatingTypes, Set<Promise<unknown>>>();
+  const coverage = new Map<TraktRatingTypes, RatingCoverage>();
+  const unconfirmed = new Map<TraktRatingTypes, Set<string>>();
   const cursors = new Map<TraktRatingTypes, Cursor>();
   const i18n = useI18n('rating');
   const lifetimes = shallowReactive({
@@ -46,16 +51,21 @@ export function usePersonalRatings(pageSize: Ref<number>) {
   let selection = 0;
   ErrorService.registerDictionary('personalRatings', errors);
 
-  function resetPages(type: TraktRatingTypes) {
+  function resetPages(type: TraktRatingTypes, preserveScores = false) {
     const previous = lifetimes[type];
     lifetimes[type] = new AbortController();
     cursors.delete(type);
     pending.delete(type);
-    delete ratings[type];
+    coverage.delete(type);
+    lookups.delete(type);
+    if (!preserveScores) {
+      unconfirmed.delete(type);
+      delete ratings[type];
+    }
     previous.abort();
   }
   function resetAll() {
-    Object.values(TraktRatingType).forEach(resetPages);
+    Object.values(TraktRatingType).forEach(type => resetPages(type));
     clearProxy(errors);
   }
   function clear() {
@@ -73,7 +83,9 @@ export function usePersonalRatings(pageSize: Ref<number>) {
   const assignScore = (item: PersonalRating) => {
     const type: TraktRatingTypes = `${item.type}s`;
     ratings[type] ??= {};
-    ratings[type][scoreKey(item)] = item;
+    const key = String(scoreKey(item));
+    ratings[type][key] = item;
+    unconfirmed.get(type)?.delete(key);
   };
 
   function getRatings<Kind extends TraktRatingTypes>(type: Kind, id: string): RatingByType[Kind] | undefined;
@@ -94,26 +106,55 @@ export function usePersonalRatings(pageSize: Ref<number>) {
     if (!isAuthenticated.value || lifetimes[type].signal.aborted) return;
     const running = pending.get(type);
     if (running) return running;
-    const cursor = cursors.get(type);
-    if (cursor && cursor.page >= cursor.total) return;
-    const page = (cursor?.page ?? 0) + 1;
-    const query = { type, pagination: { page, limit: pageSize.value } };
-    const key = JSON.stringify(query);
-    shouldRetry(errors[key], { error: `Ratings for ${type} page ${page}` });
     return track(pending, type, async signal => {
+      const write = edits.get(type);
+      // A write can change the next page, even when it edits another title in this feed.
+      if (write) {
+        try {
+          await readWithDeadline(() => Promise.allSettled([write]), signal, LOOKUP_TIMEOUT);
+        } catch (error) {
+          if (signal.aborted) return;
+          NotificationService.error(`Failed to fetch ratings '${type}'.`, error);
+          throw error;
+        }
+      }
+      if (signal.aborted) return;
+      const cursor = cursors.get(type);
+      if (cursor && cursor.page >= cursor.total) return;
+      const page = (cursor?.page ?? 0) + 1;
+      const query = { type, pagination: { page, limit: pageSize.value } };
+      const key = JSON.stringify(query);
+      shouldRetry(errors[key], { error: `Ratings for ${type} page ${page}` });
       try {
-        const write = edits.get(type);
-        // Wait for this profile's cache eviction. An edit failure belongs to the editor alone.
-        if (write) await readWithDeadline(() => Promise.allSettled([write]), signal, LOOKUP_TIMEOUT);
-        if (signal.aborted) return;
-        const { data, pagination } = await TraktService.ratings.get(query, signal);
+        const stale = unconfirmed.get(type);
+        const { data, pagination } = await TraktService.ratings.get(query, signal, !!stale?.size);
         if (signal.aborted) return;
         if (pagination && pagination.page !== page) throw new Error('Invalid ratings response');
+        if (stale?.size) {
+          const seen = coverage.get(type) ?? new RatingCoverage();
+          seen.include(
+            data.map(item => String(scoreKey(item))),
+            pagination,
+          );
+          coverage.set(type, seen);
+        }
         data.forEach(assignScore);
-        cursors.set(type, { page, total: pagination?.pageCount ?? page });
+        const total = pagination?.pageCount ?? page;
+        cursors.set(type, { page, total });
+        if (stale && (!stale.size || page >= total)) {
+          coverage.delete(type);
+          stale.forEach(id => {
+            delete ratings[type]?.[id];
+          });
+          unconfirmed.delete(type);
+        }
         delete errors[key];
       } catch (error) {
         if (signal.aborted) return;
+        if (unconfirmed.get(type)?.size) {
+          cursors.delete(type);
+          coverage.delete(type);
+        }
         errors[key] = ErrorCount.fromDictionary(errors, key, error);
         NotificationService.error(`Failed to fetch ratings '${type}'.`, error);
         throw error;
@@ -121,14 +162,24 @@ export function usePersonalRatings(pageSize: Ref<number>) {
     });
   }
 
-  async function loadRatings(type: TraktRatingTypes, id: string): Promise<PersonalRating | undefined> {
+  function loadRatings(type: TraktRatingTypes, id: string) {
+    // One title lookup can span several shared page requests.
+    const active = lookups.get(type) ?? new Set<Promise<unknown>>();
+    lookups.set(type, active);
+    const lookup = findRating(type, id).finally(() => active.delete(lookup));
+    active.add(lookup);
+    return lookup;
+  }
+
+  async function findRating(type: TraktRatingTypes, id: string): Promise<PersonalRating | undefined> {
     const { signal } = lifetimes[type];
     const deadline = performance.now() + LOOKUP_TIMEOUT;
     let lastPage: number | undefined;
     while (!signal.aborted && isAuthenticated.value) {
       const score = getRatings(type, id);
-      const cursor = cursors.get(type);
-      if (score || (cursor && cursor.page >= cursor.total)) return score;
+      // A pending edit may move the last page. Take its bound from the first post-edit read.
+      const cursor = edits.has(type) ? undefined : cursors.get(type);
+      if ((score && !unconfirmed.get(type)?.has(id)) || (cursor && cursor.page >= cursor.total)) return score;
       lastPage ??= cursor?.total;
       if ((cursor && lastPage !== undefined && cursor.page >= lastPage) || performance.now() >= deadline) {
         const error = new Error('Rating lookup stopped before the last page');
@@ -141,38 +192,71 @@ export function usePersonalRatings(pageSize: Ref<number>) {
     }
   }
 
-  const updateDictionary = (query: TraktRatingRequest, showId?: number) => {
-    const ratedAt = new Date().toISOString();
-    query.movies?.forEach(({ ids, rating, rated_at }) =>
-      assignScore({ type: 'movie', movie: { ids: { trakt: ids.trakt } }, rating, rated_at: rated_at ?? ratedAt }),
-    );
-    query.shows?.forEach(({ ids, rating, rated_at }) =>
-      assignScore({ type: 'show', show: { ids: { trakt: ids.trakt } }, rating, rated_at: rated_at ?? ratedAt }),
-    );
-    if (!showId) return;
-    const show = { ids: { trakt: showId } };
-    query.seasons?.forEach(({ ids, rating, rated_at }) =>
-      assignScore({ type: 'season', show, season: { ids: { trakt: ids.trakt } }, rating, rated_at: rated_at ?? ratedAt }),
-    );
-    query.episodes?.forEach(({ ids, rating, rated_at }) =>
-      assignScore({ type: 'episode', show, episode: { ids: { trakt: ids.trakt } }, rating, rated_at: rated_at ?? ratedAt }),
-    );
-  };
+  function markUnconfirmed(type: TraktRatingTypes, keys: string[]) {
+    cursors.delete(type);
+    coverage.delete(type);
+    const stale = unconfirmed.get(type) ?? new Set<string>();
+    keys.forEach(key => stale.add(key));
+    unconfirmed.set(type, stale);
+  }
+
+  /** Let the returning viewer finish the whole lookup, including titles joining a shared page. */
+  function refreshOnReturn(type: TraktRatingTypes, viewer: string, keys: string[], invalidate?: () => Promise<void>): Promise<void> | undefined {
+    if (lifetimes[type].signal.aborted || viewer !== user.value || !isAuthenticated.value) return invalidate?.();
+    const current = new Set(lookups.get(type));
+    const page = pending.get(type);
+    const write = edits.get(type);
+    if (page) current.add(page);
+    if (write) current.add(write);
+    if (current.size) {
+      Promise.allSettled(current)
+        .then(() => refreshOnReturn(type, viewer, keys, invalidate))
+        .catch(() => Logger.warn('Failed to expire saved ratings'));
+      return;
+    }
+    // Reserve the feed while its cache changes. The mounted panel will recheck only the edited keys.
+    resetPages(type, true);
+    markUnconfirmed(type, keys);
+    if (invalidate) return track(edits, type, invalidate);
+  }
 
   async function edit(type: TraktRatingTypes, request: TraktRatingRequest, remove: boolean, showId?: number) {
     if (!isAuthenticated.value || lifetimes[type].signal.aborted || pending.has(type) || edits.has(type)) return;
-    const query = snapshotRequest(request);
     const viewer = user.value;
     const origin = selection;
-    return track(edits, type, async () => {
+    const reread: string[] = [];
+    await track(edits, type, async () => {
       try {
-        const counts = remove ? (await TraktService.ratings.remove(query)).deleted : await TraktService.ratings.add(query);
+        const change = prepareRatingEdit(type, snapshotRequest(request), remove, showId);
+        const { result, invalidate } = await TraktService.ratings.edit(change);
+        const changed = result.status === 'unknown' ? Array.from(change.targets.values()) : result.accepted;
+        const keys = changed.map(target => target.key);
         if (origin !== selection) {
-          // A returning viewer may have loaded the pre-edit snapshot. Refresh only the changed feed.
-          if (counts?.[type] > 0 && !lifetimes[type].signal.aborted && viewer === user.value && isAuthenticated.value) resetPages(type);
+          if (keys.length) await refreshOnReturn(type, viewer, keys, invalidate);
           return;
         }
-        updateDictionary(query, showId);
+
+        if (keys.length) {
+          await invalidate();
+          if (origin !== selection) {
+            await refreshOnReturn(type, viewer, keys);
+            return;
+          }
+          cursors.delete(type);
+          coverage.delete(type);
+        }
+        if (result.status === 'unknown') {
+          markUnconfirmed(type, keys);
+          reread.push(...keys);
+          NotificationService.message.warning(i18n('rating_unconfirmed', 'common', 'rating'));
+          return;
+        }
+        result.accepted.forEach(({ key, score }) => {
+          if (score) assignScore(score);
+          else delete ratings[type]?.[key];
+          unconfirmed.get(type)?.delete(key);
+        });
+        if (result.status === 'rejected') throw result.missing;
         NotificationService.message.success(i18n(remove ? 'rating_remove_success' : 'rating_added_success', 'common', 'rating'));
       } catch (error) {
         if (origin !== selection) return;
@@ -180,6 +264,8 @@ export function usePersonalRatings(pageSize: Ref<number>) {
         throw error;
       }
     });
+    // Release the editor before reading. A failed read is retried independently of the POST.
+    if (origin === selection && reread.length) await Promise.allSettled(reread.map(key => loadRatings(type, key)));
   }
 
   return {
