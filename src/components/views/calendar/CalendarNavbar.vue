@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { NDatePicker, NFlex, NIcon, NInput, NTooltip } from 'naive-ui';
 
-import { computed, defineProps, ref } from 'vue';
+import { computed, ref } from 'vue';
 
 import ButtonLinkExternal from '~/components/common/buttons/ButtonLinkExternal.vue';
 import IconCalendar from '~/components/icons/IconCalendar.vue';
@@ -29,10 +29,10 @@ const { reverse } = defineProps({
 
 const i18n = useI18n('navbar', 'calendar');
 
-const { filter, center, savedCenter, loading } = useCalendarStoreRefs();
+const { filter, filterReset, center, savedCenter, loading } = useCalendarStoreRefs();
 const { clearState } = useCalendarStore();
 
-const debouncedSearch = useDebouncedSearch(filter);
+const { input: searchInput } = useDebouncedSearch(filter, { reset: [filterReset] });
 
 const pickerValue = computed({
   get: () => (savedCenter.value ?? center.value).getTime(),
@@ -80,7 +80,7 @@ const open = ref(false);
       <span> {{ i18n('fetch_disable') }} </span>
       <template #trigger>
         <NInput
-          v-model:value="debouncedSearch"
+          v-bind="searchInput"
           class="search-input"
           :placeholder="i18n('filter', 'navbar')"
           autosize
