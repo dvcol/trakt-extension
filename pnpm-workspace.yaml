@@ -13,7 +13,7 @@ allowBuilds:
 patchedDependencies:
   # The transport and Trakt patches share the same cancellation helpers until both support older browsers.
   '@dvcol/open-api-fetch-client@1.1.0': patches/@dvcol__open-api-fetch-client@1.1.0.patch
-  # 2.1.0 keeps the PKCE verifier on the old page. Also remove the redirect hook once the client can resume it.
+  # Retire the Trakt patch once the client supports redirect resumption and externally managed account sessions.
   '@dvcol/trakt-http-client@2.1.0': patches/@dvcol__trakt-http-client@2.1.0.patch
   # The pure build still writes to __core-js_shared__ in the embedding page. Keep one private registry.
   core-js-pure@3.52.0: patches/core-js-pure@3.52.0.patch

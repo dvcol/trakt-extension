@@ -157,7 +157,7 @@ export class TraktService {
     return readProfile(profile, () => read(profile.trakt));
   }
 
-  static async getUserSettings(client = this.traktClient) {
+  static async getUserSettings(client: TraktClient = this.traktClient) {
     const request = client.users.settings();
     return withSessionTimeout(
       Promise.resolve(request).then(response => response.json()),
@@ -512,17 +512,30 @@ export class TraktService {
   }
 
   static async activity(signal?: AbortSignal) {
-    return readSession(async () => {
-      const request = this.traktClient.sync.lastActivities(undefined, readOptions());
-      const cancel = () => request.cancel();
-      signal?.addEventListener('abort', cancel, { once: true });
-      try {
-        const response = await request;
-        return await response.json();
-      } finally {
-        signal?.removeEventListener('abort', cancel);
-      }
-    }, signal);
+    const owner = this.profile;
+    let renewed = false;
+    if (import.meta.env.VITE_TRAKT_V2_ACTIVITY === 'true' && !this.isStaging) {
+      const { readActivity } = await import('./trakt/v2-api');
+      const result = await readActivity(owner, signal);
+      if (owner.signal.aborted || signal?.aborted) throw new DOMException('Activity cancelled', 'AbortError');
+      if (result.data) return result.data;
+      renewed = result.renewed;
+    }
+    return readSession(
+      async () => {
+        const request = owner.trakt.sync.lastActivities(undefined, readOptions());
+        const cancel = () => request.cancel();
+        signal?.addEventListener('abort', cancel, { once: true });
+        try {
+          const response = await request;
+          return await response.json();
+        } finally {
+          signal?.removeEventListener('abort', cancel);
+        }
+      },
+      signal,
+      { renewed, lifetime: owner.signal },
+    );
   }
 
   static add = {
