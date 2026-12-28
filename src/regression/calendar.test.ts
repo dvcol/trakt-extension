@@ -230,7 +230,7 @@ describe('calendar', () => {
       expect(store.center.getDate()).toBe(27);
       vi.setSystemTime(new Date(2026, 11, 28, 12));
       await store.fetchCalendar();
-      expect(store.center.getDate()).toBe(expectedOutcome({ baseline: 27, target: 28 }));
+      expect(store.center.getDate()).toBe(28);
     });
 
     it.each(['', 'no matches'])('#225 centers on the picked date after clearing filter "%s"', async filter => {
@@ -254,7 +254,7 @@ describe('calendar', () => {
         store.filter = '';
         await nextTick();
         await vi.advanceTimersByTimeAsync(500);
-        expect(centerItem.value?.date?.current.getDate()).toBe(expectedOutcome({ baseline: filter ? undefined : 14, target: 14 }));
+        expect(centerItem.value?.date?.current.getDate()).toBe(14);
       } finally {
         stop();
       }

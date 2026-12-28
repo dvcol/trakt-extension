@@ -75,13 +75,15 @@ function anchorIndex(rows: ListScrollItem[], anchor: ListScrollItem) {
   return nearest;
 }
 
-export const useCenterButton = ({ center, list }: { center: Ref<Date>; list: Ref<ListScrollItem[]> }) => {
+export const useCenterButton = ({ center, list, today }: { center: Ref<Date>; list: Ref<ListScrollItem[]>; today?: Ref<string> }) => {
   const centerItem = computed(() => {
-    return list.value.find(item => item.date?.current.toLocaleDateString() === center.value.toLocaleDateString());
+    const selected = dayKey(center.value);
+    return list.value.find(item => item.date && dayKey(item.date.current) === selected);
   });
 
   const centerIsToday = computed(() => {
-    return centerItem.value?.date?.current.toLocaleDateString() === new Date().toLocaleDateString();
+    const current = centerItem.value?.date?.current;
+    return !!current && dayKey(current) === (today?.value ?? dayKey(new Date()));
   });
 
   const scrolledOut = ref(false);
@@ -101,16 +103,21 @@ export const useCalendar = ({
   centerItem,
   fetchData,
   failed,
+  replacing: changingDate,
+  filter,
 }: {
   list: Ref<ListScrollItem[]>;
   centerItem: Ref<ListScrollItem | undefined>;
   fetchData: (mode?: CalendarDirection) => Promise<boolean | void>;
   failed?: Ref<CalendarDirection | undefined>;
+  replacing?: Ref<boolean>;
+  filter?: Ref<string>;
 }) => {
   const listRef = ref<{ list?: VirtualListRef; scrollToAnchor?: (top: number) => void }>();
   const surface = () => listRef.value?.list;
   let revision = 0;
   let active = true;
+  let filteredCenter = false;
   let pendingCenter: ListScrollItem[] | undefined;
 
   let lastTop = 0;
@@ -150,6 +157,13 @@ export const useCalendar = ({
     pendingCenter = undefined;
   };
 
+  const showCenter = () => {
+    filteredCenter = !!filter?.value;
+    if (filteredCenter || !centerItem.value) return;
+    pendingCenter = list.value;
+    centerWhenReady();
+  };
+
   const restoreView = () => {
     if (!active) return;
     if (pendingCenter) centerWhenReady();
@@ -158,6 +172,15 @@ export const useCalendar = ({
   };
 
   if (getCurrentScope()) {
+    // The chosen day may have loaded while a new search hid it.
+    if (filter)
+      watch(
+        filter,
+        value => {
+          if (!value && filteredCenter && !changingDate?.value) showCenter();
+        },
+        { flush: 'post' },
+      );
     // Capture the last visible row before a shorter response clamps the old offset.
     watch(
       list,
@@ -221,6 +244,7 @@ export const useCalendar = ({
 
   const begin = () => {
     revision += 1;
+    filteredCenter = false;
     pendingCenter = undefined;
     return revision;
   };
@@ -230,9 +254,7 @@ export const useCalendar = ({
     saved = undefined;
     if ((await fetchData()) === false) return;
     await nextTick();
-    if (request !== revision || !centerItem.value) return;
-    pendingCenter = list.value;
-    centerWhenReady();
+    if (request === revision) showCenter();
   };
 
   const onClick = () => recenter('smooth');
@@ -258,7 +280,7 @@ export const useCalendar = ({
   const onScrollBottom = async () => {
     await fetchData('end');
   };
-  const refresh = () => (list.value.length && surface() ? loadAtPosition('reload') : reload());
+  const refresh = () => (!changingDate?.value && list.value.length && surface() ? loadAtPosition('reload') : reload());
   const retry = async () => {
     if (failed?.value === 'start') return onScrollTop();
     if (failed?.value === 'end') return onScrollBottom();

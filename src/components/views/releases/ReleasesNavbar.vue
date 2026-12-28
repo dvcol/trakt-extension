@@ -24,17 +24,15 @@ const { reverse } = defineProps({
 
 const i18n = useI18n('navbar', 'releases');
 
-const { center, loading, region, regions, regionLoading, releaseType } =
+const { center, savedCenter, loading, region, regions, regionLoading, releaseType } =
   useReleasesStoreRefs();
 const { clearState, fetchRegions } = useReleasesStore();
 
 const pickerValue = computed({
-  get: () => center.value.getTime(),
-  set: (value: number) => {
-    if (!value) return clearState();
-    const newDate = value ? new Date(value) : new Date();
-    if (newDate.toLocaleDateString() === center.value.toLocaleDateString()) return;
-    clearState(newDate);
+  get: () => (savedCenter.value ?? center.value).getTime(),
+  set: (value: number | null) => {
+    if (value === null) return clearState();
+    clearState(new Date(value));
   },
 });
 
