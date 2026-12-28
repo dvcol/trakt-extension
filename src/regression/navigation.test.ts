@@ -49,6 +49,8 @@ vi.mock('~/services/notification.service', () => ({ NotificationService: { error
 vi.mock('~/settings/external.links', () => ({ ResolveExternalLinks: { trakt: { query: () => '' } } }));
 vi.mock('~/utils/i18n.utils', () => ({ useI18n: () => (key: string) => key }));
 
+const createNavigationApp = () => createApp({ name: 'NavigationTest', setup: () => () => null });
+
 const SELECTION = { selectionText: 'sample movie', menuItemId: 1, editable: false, pageUrl: 'https://example.test/' };
 const SEARCH = { name: 'search', query: { search: SELECTION.selectionText } };
 
@@ -122,12 +124,60 @@ describe('navigation and Chrome selections', () => {
     }
   });
 
+  it.each([
+    { name: 'options', path: '/views/options/index.html', view: { option: true, web: false }, baseUrl: '/' },
+    { name: 'popup', path: '/views/popup/index.html', view: { popup: true, web: false }, baseUrl: '/' },
+    { name: 'panel', path: '/views/panel/index.html', view: { panel: true, web: false }, baseUrl: '/' },
+    {
+      name: 'PWA',
+      initial: '/trakt-extension/index.html',
+      path: '/trakt-extension/',
+      view: { web: true, popup: true },
+      baseUrl: '/trakt-extension/',
+    },
+    { name: 'embedded popup', initial: '/host/index.html', path: '/host/', view: { popup: true }, baseUrl: '/host/' },
+    { name: 'embedded panel', initial: '/host/index.html', path: '/host/', view: { panel: true, web: false }, baseUrl: '/host/' },
+    { name: 'embedded app', initial: '/host/index.html', path: '/host/', view: undefined, baseUrl: '/host/' },
+  ])('#260 preserves the $name document on navigation after a callback', async ({ path, view, baseUrl, initial }) => {
+    expect.assertions(7);
+    const previous = window.location.href;
+    const { state } = window.history;
+    const base = document.createElement('base');
+    base.target = '_blank';
+    document.head.append(base);
+    window.history.replaceState(null, '', `${initial ?? path}?code=fixture#/search`);
+    const scope = effectScope();
+    const app = createNavigationApp();
+    const router = scope.run(() => createRouter({ baseUrl, view }))!;
+    try {
+      app.use(router).mount(document.createElement('div'));
+      await router.isReady();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(useRouterStore().baseUrl).toBe(baseUrl);
+      expect(useRouterStore().routeParam).toStrictEqual({ code: 'fixture' });
+      expect(window.location.pathname).toBe(path);
+      expect(window.location.search).toBe('');
+      await router.push('/history');
+      expect(window.location.href).toBe(new URL(`${path}#/history`, previous).href);
+      router.back();
+      await vi.advanceTimersByTimeAsync(20);
+      expect(window.location.href).toBe(new URL(`${path}#/search`, previous).href);
+      expect(router.currentRoute.value.path).toBe('/search');
+    } finally {
+      app.unmount();
+      router.options.history.destroy();
+      scope.stop();
+      base.remove();
+      window.history.replaceState(state, '', previous);
+    }
+  });
+
   it.each(['/', '/calendar'])('#226 retains an explicit destination when launching at %s', async path => {
     expect.assertions(2);
     const previous = window.location.href;
     const { state } = window.history;
     const scope = effectScope();
-    const app = createApp({ name: 'NavigationTest', setup: () => () => null });
+    const app = createNavigationApp();
     await storage.local.set(RouterStorageKey.LastRoute, { name: 'history' });
     window.history.replaceState(null, '', `/#${path}`);
     const router = scope.run(() => createRouter({ baseUrl: '/' }))!;
