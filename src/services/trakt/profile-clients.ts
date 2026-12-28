@@ -16,7 +16,6 @@ import { simklClientSettings } from '~/settings/simkl.api';
 import { simklUsedApi } from '~/settings/simkl.used.api';
 import { traktUsedApi } from '~/settings/trakt-used.api';
 import { traktClientSettings } from '~/settings/trakt.api';
-import { getCachedProgressEndpoint } from '~/utils/trakt-service.utils';
 
 type ProfileCaches = { trakt: TraktChromeCacheStore<TraktApiResponse>; simkl: TraktChromeCacheStore<SimklApiResponse> };
 
@@ -33,7 +32,6 @@ export class ProfileClients {
   readonly ratingPages;
   private companion = new AbortController();
   simkl: SimklClient;
-  readonly progress: ReturnType<typeof getCachedProgressEndpoint>;
 
   constructor(account: string, previous?: ProfileCaches) {
     this.account = account;
@@ -61,12 +59,12 @@ export class ProfileClients {
       ratings: new ProfileSnapshots(this, 'ratings'),
       publicRatings: new ProfileSnapshots(this, 'public-ratings'),
       stats: new ProfileSnapshots(this, 'stats'),
+      onDeck: new ProfileSnapshots(this, 'on-deck'),
       watchedMovies: new ProfileSnapshots(this, 'movie-watched'),
       collectedMovies: new ProfileSnapshots(this, 'movie-collected'),
       watchedShows: new ProfileSnapshots(this, 'show-watched'),
       collectedShows: new ProfileSnapshots(this, 'show-collected'),
     };
-    this.progress = getCachedProgressEndpoint(this.caches.trakt);
   }
 
   get auth(): SettingsAuth {

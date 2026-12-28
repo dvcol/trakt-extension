@@ -5,6 +5,7 @@ import { readHistoryBody } from './history-cache';
 import { renewRead } from './session-read';
 import { IncompleteGrant, projectGrant, providerSnapshot } from './v2-session';
 
+import type { SubmitOnce } from './history-removal';
 import type { ProfileClients } from './profile-clients';
 import type { TraktHistoryGetQuery } from '@dvcol/trakt-http-client/models';
 import type { CalendarFeed, CalendarQuery, CalendarVariant } from '~/models/calendar.model';
@@ -175,4 +176,23 @@ function readHistory(owner: ProfileClients, query: TraktHistoryGetQuery, signal:
   );
 }
 
-export { readActivity, readWatching, readCalendar, readHistory, type ReadContext, type ReadResult };
+/** A selected viewing has exactly one attempt. Reconciliation belongs to a subsequent read. */
+async function postRemoval(owner: ProfileClients, token: string, id: string, signal: AbortSignal, submit: SubmitOnce): Promise<unknown> {
+  const client = createTraktApi({
+    clientId: traktClientSettings.client_id,
+    limits: await owner.trakt.limits(),
+    session: {
+      getSignal: () => owner.signal,
+      getToken: () => token,
+      async refresh() {
+        throw new Error('Cannot replay a History removal');
+      },
+    },
+    fetch: (input, init) => submit(() => fetch(input, init)),
+  });
+  const response = await client.history.remove([id], signal);
+  if (response.status !== 200) throw new Error('Unexpected Trakt removal status');
+  return response.data;
+}
+
+export { postRemoval, readActivity, readWatching, readCalendar, readHistory, type ReadContext, type ReadResult };

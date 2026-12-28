@@ -53,7 +53,7 @@ import type {
 
 import type { ZodType } from 'zod';
 import type { CalendarQuery, CalendarFeed, CalendarVariant } from '~/models/calendar.model';
-import type { LoadedHistory } from '~/models/history-page.model';
+import type { HistoryId, LoadedHistory } from '~/models/history-page.model';
 import type { ImagePayload } from '~/models/poster.model';
 import type { RatingEdit } from '~/models/rating-edit.model';
 import type { SettingsAuth, UserSetting } from '~/models/trakt-service.model';
@@ -63,6 +63,7 @@ import type { ReadContext, ReadResult } from '~/services/trakt/v2-api';
 import { airingWindow, dayKey } from '~/models/calendar-day.model';
 import { matchesMedia, listPage, lists, ratingPage, stats, collectionPage } from '~/models/personal-page.model';
 import { parseMovieProgress, parseShowProgress } from '~/models/progress-snapshot.model';
+import { parseOnDeck } from '~/models/progress.model';
 import { publicRating, type PublicRatingRequest } from '~/models/public-rating.model';
 import { ratingOutcome } from '~/models/rating-edit.model';
 import { watchingSnapshot } from '~/models/watching.model';
@@ -71,6 +72,7 @@ import { LoadingBarService } from '~/services/loading-bar.service';
 import { Logger } from '~/services/logger.service';
 import { expired, validToken, withSessionTimeout } from '~/services/trakt/grant-store';
 import { readHistoryBody } from '~/services/trakt/history-cache';
+import { removeViewing } from '~/services/trakt/history-removal';
 import { clearProfileCache, ProfileChanged, readProfile, removeLegacyCaches } from '~/services/trakt/profile-cache';
 import { ProfileClients } from '~/services/trakt/profile-clients';
 import { SnapshotInvalidated } from '~/services/trakt/profile-snapshots';
@@ -88,7 +90,7 @@ import { useExtensionSettingsStore } from '~/stores/settings/extension.store';
 import { useUserSettingsStore } from '~/stores/settings/user.store';
 import { CachePrefix, TraktChromeCacheStore } from '~/utils/cache.utils';
 import { readWithDeadline } from '~/utils/read-deadline';
-import { cancellablePaginatedWriteJson, getSessionUser } from '~/utils/trakt-service.utils';
+import { cancellablePaginatedWriteJson, fetchOnDeck, getSessionUser } from '~/utils/trakt-service.utils';
 
 // The v1 client copies request options into its call event. Symbol keys stay out of HTTP headers and serialized cache keys.
 const MANAGED_READ = Symbol('session read');
@@ -198,9 +200,6 @@ export class TraktService {
   }
   private static get simklClient() {
     return this.profile.simkl;
-  }
-  private static get cachedProgress() {
-    return this.profile.progress;
   }
 
   static get auth(): SettingsAuth {
@@ -559,13 +558,28 @@ export class TraktService {
   static progress = {
     async onDeck() {
       const { profile } = TraktService;
-      return readProfile(profile, async () => {
-        const { progress } = profile;
-        const sessionUser = await getSessionUser();
-        const call = progress(sessionUser ? { headers: { 'X-session-user': sessionUser } } : undefined);
-        const [response] = await Promise.all([call, TraktService.loadingBar(call, { signal: profile.signal })]);
-        if (!response.ok) throw response;
-        return response.json();
+      return readWithDeadline(
+        async signal => {
+          const sessionUser = await getSessionUser();
+          const result = await profile.snapshots.onDeck.read({
+            key: JSON.stringify(sessionUser ?? null),
+            parse: parseOnDeck,
+            retention: CacheRetention.Hour * 2,
+            error: 'Invalid On Deck response',
+            signal,
+            load: async active => {
+              const call = fetchOnDeck(sessionUser, active);
+              const [response] = await Promise.all([call, TraktService.loadingBar(call, { signal: active })]);
+              return response;
+            },
+          });
+          return result.data;
+        },
+        profile.signal,
+        15000,
+      ).catch((error: unknown) => {
+        if (profile.signal.aborted) throw new ProfileChanged();
+        throw error;
       });
     },
 
@@ -744,7 +758,9 @@ export class TraktService {
       return response.json();
     },
 
-    async history(payload: TraktHistoryRemovedRequest) {
+    async history(payload: TraktHistoryRemovedRequest | { ids: [HistoryId] }) {
+      if ('ids' in payload)
+        return removeViewing(TraktService.profile, payload, import.meta.env.VITE_TRAKT_V2_HISTORY === 'true' && !TraktService.isStaging);
       const response = await TraktService.traktClient.sync.history.remove(payload);
       TraktService.evict.history().catch(err => Logger.error('Failed to evict history cache', { payload, err }));
       if ('movies' in payload) TraktService.evict.progress.movie().catch(err => Logger.error('Failed to evict movie cache', { payload, err }));
@@ -1026,7 +1042,7 @@ export class TraktService {
     progress: {
       all: () =>
         Promise.all([
-          TraktService.cachedProgress.evict(),
+          TraktService.profile.snapshots.onDeck.clear(),
           TraktService.profile.snapshots.watchedShows.clear(),
           TraktService.traktClient.shows.progress.watched.cached.evict(),
           TraktService.profile.snapshots.watchedMovies.clear(),
@@ -1035,7 +1051,7 @@ export class TraktService {
       show: () =>
         Promise.all([
           // Progress on deck
-          TraktService.cachedProgress.evict(),
+          TraktService.profile.snapshots.onDeck.clear(),
           // Progress for watched episodes
           TraktService.profile.snapshots.watchedShows.clear(),
           TraktService.traktClient.shows.progress.watched.cached.evict(),
@@ -1043,12 +1059,12 @@ export class TraktService {
       movie: () =>
         Promise.all([
           // Progress on deck
-          TraktService.cachedProgress.evict(),
+          TraktService.profile.snapshots.onDeck.clear(),
           // Progress for watched episodes
           TraktService.profile.snapshots.watchedMovies.clear(),
           TraktService.traktClient.sync.watched.cached.evict(),
         ]),
-      deck: () => TraktService.cachedProgress.evict(),
+      deck: () => TraktService.profile.snapshots.onDeck.clear(),
     },
     collection: {
       all: () => Promise.all([TraktService.evict.collection.show(), TraktService.profile.snapshots.collectedMovies.clear()]),

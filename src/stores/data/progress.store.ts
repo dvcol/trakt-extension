@@ -8,6 +8,8 @@ import { getContent, getContentLink, getTags, getTitle } from '~/components/comm
 import { type ProgressItem } from '~/models/progress.model';
 import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
+import { ProfileChanged } from '~/services/trakt/profile-cache';
+import { SnapshotInvalidated } from '~/services/trakt/profile-snapshots';
 import { TraktService } from '~/services/trakt.service';
 import { useActivityStore } from '~/stores/data/activity.store';
 import { debounceLoading, useLoadingPlaceholder } from '~/utils/store.utils';
@@ -65,6 +67,7 @@ export const progressToListItem = (progress: ProgressItem, index: number): Progr
     },
   };
   const { type } = progress;
+  const aired = progress.firstAired ? new Date(progress.firstAired) : undefined;
 
   return {
     id,
@@ -80,9 +83,7 @@ export const progressToListItem = (progress: ProgressItem, index: number): Progr
         retention: CacheRetention.Day,
       },
     }),
-    date: {
-      current: new Date(progress.firstAired),
-    },
+    date: aired && Number.isFinite(aired.getTime()) ? { current: aired } : undefined,
     type,
     meta,
     tags: getTags({ episode, show }, { id, type, title, meta }),
@@ -116,13 +117,17 @@ export const useProgressStore = defineStore('data.progress', () => {
 
     Logger.debug('Fetching progress');
     loading.value = true;
-    const { clearLoading } = debounceLoading(progress, loadingPlaceholder, { clear: true });
+    const placeholder = progress.value.length ? undefined : debounceLoading(progress, loadingPlaceholder, { clear: true });
     try {
       progress.value = await fetchProgressData();
+      loggedOut.value = false;
       evicted.progress = false;
     } catch (error) {
+      if (error instanceof ProfileChanged || error instanceof SnapshotInvalidated) {
+        if (error instanceof ProfileChanged || placeholder) progress.value = [];
+        return;
+      }
       progress.value = [];
-      loading.value = false;
 
       if (error instanceof Response && error.status === 401) {
         Logger.warn('User is not logged in', error);
@@ -134,7 +139,7 @@ export const useProgressStore = defineStore('data.progress', () => {
       NotificationService.error('Failed to fetch progress', error);
       throw error;
     } finally {
-      clearLoading();
+      placeholder?.clearLoading();
       loading.value = false;
     }
   };

@@ -126,11 +126,12 @@ async function ownership(provider: Provider, owner: Owner) {
 }
 
 /** Missing cache entries cannot prove that the profile is still active in another view. */
-export async function checkProfile(owner: Owner) {
+export async function checkProfile(owner: Owner, { requireSaved = false } = {}) {
   checkActive(owner.signal);
   const state = await ownership('trakt', owner);
   checkActive(owner.signal);
   if (state instanceof ProfileChanged) throw state;
+  if (requireSaved && state !== 'owned') throw new ProfileChanged();
 }
 
 /** The HTTP client caches a clone. Its caller may still be parsing the original body during a switch. */

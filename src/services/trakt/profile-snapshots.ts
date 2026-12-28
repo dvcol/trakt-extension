@@ -37,6 +37,7 @@ type SnapshotGroup =
   | 'ratings-shows'
   | 'ratings-seasons'
   | 'ratings-episodes'
+  | 'on-deck'
   | 'stats';
 
 export type SnapshotSource = {
@@ -109,20 +110,22 @@ export class ProfileSnapshots {
   }
 
   async invalidateAfterEdit() {
-    if (!this.owner.signal.aborted) {
-      try {
-        await this.clear();
-        return;
-      } catch (error) {
-        if (!this.owner.signal.aborted) throw error;
-      }
+    const hadGrant = !!this.owner.auth.trakt?.access_token;
+    const clearing = this.clear();
+    const { revision } = this;
+    try {
+      await clearing;
+      if (hadGrant) return;
+    } catch (error) {
+      if (!this.owner.signal.aborted && !(error instanceof ProfileChanged)) throw error;
     }
-    // Advance only the cache revision. The retired client must never read or save another page.
+    // A grant can rotate in another view while the write is in flight. Only advance the original account's revision.
     await readWithDeadline(
       signal => withStorageLock(this.lock, () => invalidateStoredSnapshot(this.owner.account, this.revisionKey, signal), signal),
       new AbortController().signal,
       timeout,
     );
+    if (this.revision === revision) this.invalidation = undefined;
   }
 
   private async storage<T>(operation: (active: AbortSignal) => Promise<T>) {
