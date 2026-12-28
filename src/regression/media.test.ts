@@ -3,7 +3,7 @@ import { createPinia, disposePinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { nextTick, ref } from 'vue';
 
-import { expectedOutcome, FILM } from './fixtures';
+import { FILM } from './fixtures';
 
 import type { Pinia } from 'pinia';
 
@@ -87,9 +87,7 @@ describe('movie posters and statistics', () => {
     const initial = failure === 'offline' ? 'offline' : undefined;
     await expect(read(false)).resolves.toBe(initial);
     const image = await read(true);
-    expect({ requests: posters.mock.calls.length, image }).toStrictEqual(
-      expectedOutcome({ baseline: { requests: 1, image: initial }, target: { requests: 2, image: { poster: POSTER_URL, backdrop: undefined } } }),
-    );
+    expect({ requests: posters.mock.calls.length, image }).toStrictEqual({ requests: 2, image: { poster: POSTER_URL, backdrop: undefined } });
   });
 
   it.each(['before', 'after'])('#242 loads both ratings when the movie arrives %s mounting', async timing => {

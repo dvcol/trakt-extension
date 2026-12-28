@@ -180,11 +180,16 @@ const shouldEvict = (cache?: CacheResponse<unknown>, date?: string | number | Da
   return new Date(date) > new Date();
 };
 
-const imageResponseEmpty = (payload: ImagePayload) => {
-  return Object.values(payload)
-    .filter(Array.isArray)
-    .every(v => !v?.length);
-};
+async function readPosterResponse(request: CancellablePromise<{ json: () => Promise<ImagePayload> }>, signal: AbortSignal) {
+  const cancel = () => request.cancel();
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    const response = await request;
+    return await response.json();
+  } finally {
+    signal.removeEventListener('abort', cancel);
+  }
+}
 
 type SettingsAndAuth = { auth: SettingsAuth; settings: { trakt: UserSetting; simkl?: SimklUserSettings } };
 type Retention = Record<keyof SettingsAuth, number>;
@@ -422,40 +427,26 @@ export class TraktService {
     }
   }
 
+  // Pinia persists selected artwork. SDK caching here would let an abandoned response overwrite a newer selection.
   static posters = {
-    async movie(movie_id: string | number, force?: boolean) {
-      const response = await TraktService.tmdbClient.v3.movies.images.cached({ movie_id }, undefined, { force });
-      const data = await response.json();
-      if (imageResponseEmpty(data) && shouldEvict(response.cache)) response.cache?.evict?.();
-      return data;
+    movie(movie_id: string | number, signal: AbortSignal) {
+      return readPosterResponse(TraktService.tmdbClient.v3.movies.images({ movie_id }), signal);
     },
 
-    async show(series_id: string | number, force?: boolean) {
-      const response = await TraktService.tmdbClient.v3.shows.images.cached({ series_id }, undefined, { force });
-      const data = await response.json();
-      if (imageResponseEmpty(data) && shouldEvict(response.cache)) response.cache?.evict?.();
-      return data;
+    show(series_id: string | number, signal: AbortSignal) {
+      return readPosterResponse(TraktService.tmdbClient.v3.shows.images({ series_id }), signal);
     },
 
-    async season(series_id: string | number, season_number: number, force?: boolean) {
-      const response = await TraktService.tmdbClient.v3.seasons.images.cached({ series_id, season_number }, undefined, { force });
-      const data = await response.json();
-      if (imageResponseEmpty(data) && shouldEvict(response.cache)) response.cache?.evict?.();
-      return data;
+    season(series_id: string | number, season_number: number, signal: AbortSignal) {
+      return readPosterResponse(TraktService.tmdbClient.v3.seasons.images({ series_id, season_number }), signal);
     },
 
-    async episode(series_id: string | number, season_number: number, episode_number: number, force?: boolean) {
-      const response = await TraktService.tmdbClient.v3.episodes.images.cached({ series_id, season_number, episode_number }, undefined, { force });
-      const data = await response.json();
-      if (imageResponseEmpty(data) && shouldEvict(response.cache)) response.cache?.evict?.();
-      return data;
+    episode(series_id: string | number, season_number: number, episode_number: number, signal: AbortSignal) {
+      return readPosterResponse(TraktService.tmdbClient.v3.episodes.images({ series_id, season_number, episode_number }), signal);
     },
 
-    async person(person_id: string | number, force?: boolean) {
-      const response = await TraktService.tmdbClient.v3.people.images.cached({ person_id }, undefined, { force });
-      const data = await response.json();
-      if (imageResponseEmpty(data) && shouldEvict(response.cache)) response.cache?.evict?.();
-      return data;
+    person(person_id: string | number, signal: AbortSignal) {
+      return readPosterResponse(TraktService.tmdbClient.v3.people.images({ person_id }), signal);
     },
   };
 
