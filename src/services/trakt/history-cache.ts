@@ -1,0 +1,164 @@
+import { CacheRetention } from '@dvcol/common-utils/common/cache';
+
+import { ProfileChanged, profileCache, readProfile } from './profile-cache';
+
+import type { ProfileClients } from './profile-clients';
+import type { TraktHistoryGetQuery } from '@dvcol/trakt-http-client/models';
+
+import { HistoryInvalidated, type HistoryPage, parseHistoryPage } from '~/models/history-page.model';
+import { withStorageLock } from '~/utils/browser/storage-lock.utils';
+import { readWithDeadline } from '~/utils/read-deadline';
+
+const timeout = 1500;
+let lastRequest = 0;
+// Use a comparable monotonic clock across windows. Distinguish requests issued within one clock tick.
+function requestTime() {
+  lastRequest = Math.max(lastRequest + 0.001, performance.timeOrigin + performance.now());
+  return lastRequest;
+}
+function started(value: unknown) {
+  if (value && typeof value === 'object' && 'started' in value && typeof value.started === 'number' && Number.isFinite(value.started))
+    return value.started;
+}
+
+/** Validate the original body before publication. A v1 cached request can save its clone after cancellation. */
+export class HistoryCache {
+  private readonly owner: ProfileClients;
+  private readonly store;
+  private readonly lock: string;
+  private readonly prefix: string;
+  private readonly revisionKey: string;
+  private revision = 0;
+  private invalidated = false;
+
+  constructor(owner: ProfileClients) {
+    this.owner = owner;
+    this.lock = `trakt-extension.history.${owner.account}`;
+    this.prefix = owner.trakt.isStaging ? 'history:staging:' : 'history:production:';
+    this.revisionKey = `meta:${this.prefix}revision`;
+    this.store = profileCache<unknown>('trakt', owner, CacheRetention.Week, { requireOwnership: true });
+  }
+
+  async clear(clearAll?: () => Promise<unknown>) {
+    this.revision += 1;
+    const current = this.revision;
+    if (!this.owner.auth.trakt?.access_token) {
+      await clearAll?.();
+      return;
+    }
+    this.invalidated = true;
+    await readWithDeadline(
+      signal =>
+        withStorageLock(
+          this.lock,
+          async () => {
+            if (clearAll) await clearAll();
+            else await this.store.clear(this.prefix);
+            if (signal.aborted) return;
+            await this.store.set(this.revisionKey, {
+              key: this.revisionKey,
+              cachedAt: Date.now(),
+              evictAt: Number.MAX_SAFE_INTEGER,
+              value: crypto.randomUUID(),
+            });
+          },
+          signal,
+        ),
+      this.owner.signal,
+      timeout,
+    );
+    if (this.revision === current) this.invalidated = false;
+  }
+
+  private async storage<T>(operation: (active: AbortSignal) => Promise<T>) {
+    try {
+      return await readWithDeadline(signal => withStorageLock(this.lock, () => operation(signal), signal), this.owner.signal, timeout);
+    } catch (error) {
+      if (error instanceof ProfileChanged || error instanceof HistoryInvalidated || this.owner.signal.aborted) throw error;
+      return undefined;
+    }
+  }
+
+  private async stamp() {
+    const value = (await this.store.get(this.revisionKey))?.value;
+    if (value === undefined) return 'initial';
+    if (typeof value === 'string') return value;
+    throw new Error('Invalid History revision');
+  }
+
+  async read(query: TraktHistoryGetQuery, load: () => Promise<unknown>, force = false, signal?: AbortSignal, loaded?: ReadonlySet<number>) {
+    const { revision } = this;
+    const current = () => !this.owner.signal.aborted && !signal?.aborted && revision === this.revision;
+    const check = () => {
+      if (signal?.aborted || this.owner.signal.aborted) throw new DOMException('History cancelled', 'AbortError');
+      if (!current()) throw new HistoryInvalidated();
+    };
+    const key =
+      this.prefix +
+      JSON.stringify([query.type, query.id, query.start_at, query.end_at, query.extended, query.pagination?.page || 1, query.pagination?.limit]);
+    const ttl = this.owner.caches.trakt.retention ?? CacheRetention.Week;
+
+    const parse = (input: unknown) => {
+      const page = parseHistoryPage(input, query);
+      if (page && (!loaded?.size || !page.data.length || page.data.some(play => !loaded.has(play.id)))) return page;
+    };
+    const requested = requestTime();
+    const result = await readProfile(this.owner, async () => {
+      check();
+      const saved = this.invalidated
+        ? undefined
+        : await this.storage(async () => {
+            const stamp = await this.stamp();
+            const entry = await this.store.get(key);
+            const snapshot: { stamp: string; previous?: number; page?: HistoryPage } = { stamp, previous: started(entry?.value) };
+            if (force || entry?.key !== key || entry.type !== stamp || !Number.isFinite(entry.cachedAt)) return snapshot;
+            const age = Date.now() - entry.cachedAt;
+            if (age < 0 || age >= ttl || typeof entry.evictAt !== 'number' || !(entry.evictAt > Date.now())) return snapshot;
+            return { ...snapshot, page: parse(entry.value) };
+          });
+      check();
+      if (saved?.page) return { page: saved.page, stamp: saved.stamp, version: saved.previous };
+
+      const response = await load();
+      check();
+      const page = parse(response);
+      if (!page) throw new Error('Unexpected History page');
+      if (saved && ttl > 0) {
+        const replacement = await this.storage(async active => {
+          const stamp = await this.stamp();
+          if (stamp !== saved.stamp) throw new HistoryInvalidated();
+          const existing = await this.store.get(key);
+          const newer = started(existing?.value);
+          // A later request in another window may already have published this page.
+          if (existing?.type === stamp && newer !== undefined && newer !== saved.previous && newer >= requested) {
+            const latest = parse(existing.value);
+            if (latest) return { page: latest, version: newer };
+            throw new HistoryInvalidated();
+          }
+          if (active.aborted || !current()) return;
+          const cachedAt = Date.now();
+          await this.store.set(key, { key, cachedAt, evictAt: cachedAt + ttl, type: stamp, value: { ...page, started: requested } });
+          if (!current()) await this.store.delete(key);
+        });
+        if (replacement) return { ...replacement, stamp: saved.stamp };
+      }
+      return { page, stamp: saved?.stamp, version: requested };
+    });
+    check();
+    // Another view can clear or replace this page during the final account check.
+    if (result.stamp) {
+      const latest = await this.storage(async () => {
+        if ((await this.stamp()) !== result.stamp) throw new HistoryInvalidated();
+        const entry = await this.store.get(key);
+        const version = started(entry?.value);
+        if (entry?.type !== result.stamp || version === undefined || (result.version !== undefined && version <= result.version)) return;
+        const replacement = parse(entry.value);
+        if (!replacement) throw new HistoryInvalidated();
+        return replacement;
+      });
+      check();
+      if (latest) return latest;
+    }
+    return result.page;
+  }
+}

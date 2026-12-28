@@ -1,27 +1,23 @@
 import { TraktApiExtended } from '@dvcol/trakt-http-client/models';
 
 import { defineStore, storeToRefs } from 'pinia';
-import { computed, reactive, ref, shallowRef, watch } from 'vue';
+import { computed, onScopeDispose, reactive, ref, shallowRef, watch } from 'vue';
 
-import type { TraktHistory, TraktHistoryGetQuery } from '@dvcol/trakt-http-client/models';
+import type { TraktHistoryGetQuery } from '@dvcol/trakt-http-client/models';
 
+import type { HistoryPlay } from '~/models/history-page.model';
 import type { HistoryDays, HistoryRange, HistoryTimes, SavedHistoryRange } from '~/models/history-range.model';
-import type { StorePagination } from '~/models/pagination.model';
-import type { ErrorDictionary } from '~/utils/retry.utils';
 
 import { dayRange, exactRange, restoreRange } from '~/models/history-range.model';
 import { PageSize } from '~/models/page-size.model';
-import { ErrorService } from '~/services/error.service';
 import { Logger } from '~/services/logger.service';
-import { NotificationService } from '~/services/notification.service';
-import { TraktService } from '~/services/trakt.service';
-import { useActivityStore } from '~/stores/data/activity.store';
+import { useHistoryPages } from '~/stores/composable/use-history-pages';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
-import { debounceLoading, useBelowThreshold, useLoadingPlaceholder, useSearchFilter } from '~/utils/store.utils';
+import { useBelowThreshold, useLoadingPlaceholder, useSearchFilter } from '~/utils/store.utils';
 import { clearProxy } from '~/utils/vue.utils';
 
-type IdDictionary = Record<string, TraktHistory>;
+type IdDictionary = Record<string, HistoryPlay>;
 
 type HistoryDictionary = {
   movie?: IdDictionary;
@@ -39,12 +35,13 @@ type HistoryState = SavedHistoryRange & {
 };
 
 export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
-  const firstLoad = ref(true);
-  const loading = ref(true);
+  const { user, isAuthenticated } = useAuthSettingsStoreRefs();
   const pageSize = ref(PageSize.p100);
-  const history = ref<TraktHistory[]>([]);
+  const loadingPlaceholder = useLoadingPlaceholder<HistoryPlay>(pageSize);
+  const { history, pagination, visible, loading, failed, read, reset } = useHistoryPages(user, loadingPlaceholder);
   const historyDictionary = reactive<HistoryDictionary>({});
-  const pagination = ref<StorePagination>({});
+  let ready = false;
+  let revision = 0;
   const extended = ref(false);
   const init = ref(false);
 
@@ -56,8 +53,9 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
 
   const threshold = ref(4);
 
-  const historyErrors = reactive<ErrorDictionary>({});
-  ErrorService.registerDictionary('history', historyErrors);
+  const canLoad = useBelowThreshold(threshold, pagination);
+  const belowThreshold = computed(() => !failed.value && canLoad.value);
+  const filteredHistory = useSearchFilter(visible, searchHistory, 'watched_at');
 
   const saveState = async () =>
     storage.local.set<HistoryState>(HistoryStoreConstants.Store, {
@@ -69,8 +67,10 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
       init: init.value,
     });
 
-  const restoreState = async () => {
+  const restoreState = async (signal?: AbortSignal) => {
+    const owner = revision;
     const restored = await storage.local.get<HistoryState>(HistoryStoreConstants.Store);
+    if (signal?.aborted || owner !== revision) return;
 
     if (restored?.pageSize !== undefined) pageSize.value = restored.pageSize;
     range.value = restoreRange(restored);
@@ -79,29 +79,18 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
   };
 
   const clearState = () => {
-    history.value = [];
-    pagination.value = {};
+    revision += 1;
+    reset();
     searchHistory.value = '';
     range.value = undefined;
-    clearProxy(historyErrors);
     clearProxy(historyDictionary);
   };
 
-  const belowThreshold = useBelowThreshold(threshold, pagination);
-  const loadingPlaceholder = useLoadingPlaceholder<TraktHistory>(pageSize);
-  const filteredHistory = useSearchFilter(history, searchHistory, 'watched_at');
+  watch([user, isAuthenticated], clearState, { flush: 'sync' });
+  onScopeDispose(clearState);
 
-  const { isAuthenticated } = useAuthSettingsStoreRefs();
-  const { evicted } = useActivityStore();
   const fetchHistory = async (options: HistoryTimes & { page?: number; limit?: number } = {}) => {
-    if (!isAuthenticated.value) {
-      Logger.error('Cannot fetch history, user is not authenticated');
-      return;
-    }
-    if (!firstLoad.value && loading.value) {
-      Logger.warn('Already fetching history');
-      return;
-    }
+    if (!isAuthenticated.value) return;
     let { page } = options;
     const { limit = pageSize.value } = options;
     if (range.value?.days) {
@@ -114,31 +103,22 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
     const times = exactRange({ start: options.start ?? historyStart.value, end: options.end ?? historyEnd.value });
     if (!times) return;
     const { start, end } = times;
-    if (firstLoad.value) firstLoad.value = false;
-
-    Logger.debug('Fetching History', { page, limit, start, end });
-    loading.value = true;
-    const { clearLoading } = debounceLoading(history, loadingPlaceholder, { clear: !page });
     const query: TraktHistoryGetQuery = {
       pagination: { page, limit },
       start_at: start?.toISOString(),
       end_at: end?.toISOString(),
     };
     if (extended.value) query.extended = TraktApiExtended.Full;
+    return read(query);
+  };
+
+  // UI and lifecycle callbacks have no caller to consume a rejected read.
+  const refreshHistory = async (options?: { page?: number }) => {
     try {
-      const response = await TraktService.history(query);
-      pagination.value = response.pagination ?? {};
-      history.value = page ? [...history.value.filter(h => h.id >= 0), ...response.data] : response.data;
-      delete historyErrors[JSON.stringify(query)];
-      evicted.history = false;
-    } catch (e) {
-      Logger.error('Failed to fetch history');
-      NotificationService.error('Failed to fetch history', e);
-      history.value = history.value.filter(h => h.id >= 0);
-      throw e;
-    } finally {
-      clearLoading();
-      loading.value = false;
+      return (await fetchHistory(options)) === true;
+    } catch {
+      Logger.debug('History refresh failed');
+      return false;
     }
   };
 
@@ -147,36 +127,43 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
     if (!next || (!next.start && !next.end && !historyStart.value && !historyEnd.value)) return;
     range.value = next;
     await fetchHistory();
-    await saveState();
+    if (range.value === next) await saveState();
   };
 
-  const getHistory = (id: number, type: TraktHistory['type']) => computed(() => historyDictionary[type]?.[id]);
+  const getHistory = (id: number, type: HistoryPlay['type']) => computed(() => historyDictionary[type]?.[id]);
   const getMovieHistory = (id: number) => getHistory(id, 'movie');
   const getEpisodeHistory = (id: number) => getHistory(id, 'episode');
 
-  const initHistoryStore = async (signal?: AbortSignal) => {
-    await restoreState();
-    if (signal?.aborted) return;
-
-    watch(pageSize, async () => {
-      await fetchHistory();
+  watch(
+    [pageSize, extended],
+    () => {
+      if (!ready) return;
       searchHistory.value = '';
-      await saveState();
-    });
+      refreshHistory();
+      saveState().catch(e => Logger.error('Failed to save history preferences', e));
+    },
+    { flush: 'sync' },
+  );
 
-    watch(history, newHistory => {
-      clearProxy(historyDictionary);
-      newHistory?.forEach(h => {
-        if (h.type === 'movie' && 'movie' in h) {
-          if (!historyDictionary.movie) historyDictionary.movie = {};
-          historyDictionary.movie[h.movie.ids.trakt] = h;
-        } else if (h.type === 'episode' && 'episode' in h) {
-          if (!historyDictionary.episode) historyDictionary.episode = {};
-          historyDictionary.episode[h.episode.ids.trakt] = h;
-        }
-      });
+  watch(history, newHistory => {
+    clearProxy(historyDictionary);
+    newHistory?.forEach(h => {
+      if (h.type === 'movie' && 'movie' in h) {
+        if (!historyDictionary.movie) historyDictionary.movie = {};
+        historyDictionary.movie[h.movie.ids.trakt] = h;
+      } else if (h.type === 'episode' && 'episode' in h) {
+        if (!historyDictionary.episode) historyDictionary.episode = {};
+        historyDictionary.episode[h.episode.ids.trakt] = h;
+      }
     });
+  });
 
+  const initHistoryStore = async (signal?: AbortSignal) => {
+    if (signal?.aborted) return;
+    signal?.addEventListener('abort', clearState, { once: true });
+    await restoreState(signal);
+    if (signal?.aborted) return;
+    ready = true;
     if (!init.value) return;
     if (!isAuthenticated.value) return;
     await fetchHistory();
@@ -191,6 +178,7 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
     pagination,
     pageSize,
     fetchHistory,
+    refreshHistory,
     searchHistory,
     filteredHistory,
     historyStart,
@@ -201,19 +189,13 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
     getEpisodeHistory,
     clearState,
     initHistoryStore,
-    extended: computed({
-      get: () => extended.value,
-      set: (value: boolean) => {
-        extended.value = value;
-        saveState().catch(e => Logger.error('Failed to save history extended state', e));
-      },
-    }),
+    extended,
     init: computed({
       get: () => init.value,
       set: (value: boolean) => {
         init.value = value;
         saveState().catch(e => Logger.error('Failed to save history init state', e));
-        if (value) return fetchHistory();
+        if (value) return refreshHistory();
       },
     }),
   };

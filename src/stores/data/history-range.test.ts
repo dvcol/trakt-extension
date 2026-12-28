@@ -54,7 +54,7 @@ describe('history date selection', () => {
     await store.setHistoryRange({ first: day, last: day });
     expect(store.historyStart?.toISOString()).toBe(start);
     expect(store.historyEnd?.toISOString()).toBe(end);
-    expect(history).toHaveBeenCalledWith(expect.objectContaining({ start_at: start, end_at: end }));
+    expect(history).toHaveBeenCalledWith(expect.objectContaining({ start_at: start, end_at: end }), false, expect.any(AbortSignal), new Set());
   });
 
   it('uses the entire last day on every page and clears saved bounds', async () => {
@@ -63,15 +63,26 @@ describe('history date selection', () => {
     await store.setHistoryRange(pickedDays(new Date(2026, 11, 11, 9), new Date(2026, 11, 16, 0)));
     await store.fetchHistory({ page: 2 });
     const dates = { start_at: '2026-12-10T23:00:00.000Z', end_at: '2026-12-16T22:59:59.999Z' };
-    expect(history).toHaveBeenNthCalledWith(1, expect.objectContaining(dates));
-    expect(history).toHaveBeenNthCalledWith(2, expect.objectContaining({ ...dates, pagination: expect.objectContaining({ page: 2 }) }));
+    expect(history).toHaveBeenNthCalledWith(1, expect.objectContaining(dates), false, expect.any(AbortSignal), new Set());
+    expect(history).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ ...dates, pagination: expect.objectContaining({ page: 2 }) }),
+      false,
+      expect.any(AbortSignal),
+      new Set(),
+    );
     await expect(storage.local.get('data.history')).resolves.toMatchObject({
       historyDays: days,
       historyStart: Date.parse(dates.start_at),
       historyEnd: Date.parse(dates.end_at),
     });
     await store.setHistoryRange();
-    expect(history).toHaveBeenLastCalledWith(expect.objectContaining({ start_at: undefined, end_at: undefined }));
+    expect(history).toHaveBeenLastCalledWith(
+      expect.objectContaining({ start_at: undefined, end_at: undefined }),
+      false,
+      expect.any(AbortSignal),
+      new Set(),
+    );
     const next = await reopen();
     expect(next.historyStart).toBeUndefined();
     expect(next.historyEnd).toBeUndefined();
@@ -92,6 +103,9 @@ describe('history date selection', () => {
         end_at: next.historyEnd?.toISOString(),
         pagination: expect.objectContaining({ page: undefined }),
       }),
+      false,
+      expect.any(AbortSignal),
+      new Set(),
     );
   });
 
@@ -144,6 +158,11 @@ describe('history date selection', () => {
     await store.fetchHistory();
     expect(store.historyStart).toBeUndefined();
     expect(store.historyEnd).toBeUndefined();
-    expect(history).toHaveBeenCalledWith(expect.objectContaining({ start_at: undefined, end_at: undefined }));
+    expect(history).toHaveBeenCalledWith(
+      expect.objectContaining({ start_at: undefined, end_at: undefined }),
+      false,
+      expect.any(AbortSignal),
+      new Set(),
+    );
   });
 });

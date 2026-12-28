@@ -354,10 +354,13 @@ export const useListScrollEvents = (
 ) => {
   const onScroll: OnScroll = async listRef => {
     const _listRef = isRef(listRef) ? listRef.value : listRef;
-    const { key } = data.value[data.value.length - 1];
-    await callback({
+    const last = data.value.at(-1);
+    if (!last) return;
+    const { key } = last;
+    const appended = await callback({
       page: pagination.value?.page ? pagination.value.page + 1 : 0,
     });
+    if (appended === false || active?.value === false || !data.value.some(item => item.key === key)) return;
     _listRef?.scrollTo({ key, debounce: true });
   };
 

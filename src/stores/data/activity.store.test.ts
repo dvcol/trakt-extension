@@ -93,6 +93,17 @@ describe('#261 activity snapshots across client versions', () => {
     expect(evict.ratings).not.toHaveBeenCalled();
   });
 
+  it('marks each History change while the first refresh is still pending', async () => {
+    expect.assertions(3);
+    const store = await restore();
+    await refresh(updated);
+    expect(store.historyRevision).toBe(1);
+    await refresh(previous);
+    await refresh(previous);
+    expect(store.evicted.history).toBeTruthy();
+    expect(store.historyRevision).toBe(2);
+  });
+
   it('handles a rollback and removes stale timestamps once', async () => {
     expect.assertions(4);
     await restore(updated);
