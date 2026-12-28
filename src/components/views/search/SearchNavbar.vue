@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import UFuzzy from '@leeoniya/ufuzzy';
 import {
   NAutoComplete,
   NFlex,
@@ -70,8 +69,6 @@ const typeOptions = ref<TraktSearchType[]>(SupportedSearchType);
 
 const debouncedSearch = useDebouncedSearch(search, 1000);
 const external = computed(() => ResolveExternalLinks.trakt.query(debouncedSearch.value));
-
-const fuzzy = new UFuzzy();
 
 const filteredHistory = computed(() => {
   const _search = debouncedSearch.value?.toLowerCase().trim();
