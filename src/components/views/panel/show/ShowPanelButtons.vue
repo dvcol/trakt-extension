@@ -73,6 +73,7 @@ const props = defineProps({
     type: Number,
     required: false,
   },
+  watchConflict: Boolean,
   watchLoading: {
     type: Boolean,
     required: false,
@@ -308,6 +309,7 @@ onMounted(() => fetchLists());
 
     <!--  Check-in  -->
     <NFlex
+      v-if="!watchConflict"
       class="button-container checkin"
       :class="{ visible: mode === 'episode' }"
       justify="center"

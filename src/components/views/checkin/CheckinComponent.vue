@@ -57,14 +57,16 @@ const offset = computed(() => {
 });
 
 const icon = computed(() => (watching.value?.type === 'movie' ? IconMovie : IconScreen));
-const title = computed(() => {
+const fullTitle = computed(() => {
   if (!watching.value) return '';
   if (isWatchingMovie(watching.value)) return watching.value.movie.title;
-  if (isWatchingShow(watching.value)) {
-    if (isTiny.value) return watching.value.show.title;
-    return watching.value.episode.title;
-  }
-  return '';
+  return watching.value.episode.title;
+});
+
+const title = computed(() => {
+  if (isTiny.value && watching.value && isWatchingShow(watching.value))
+    return watching.value.show.title;
+  return fullTitle.value;
 });
 
 const subtitle = computed(() => {
@@ -78,13 +80,19 @@ const episode = computed(() => {
   if (!watching.value) return '';
   if (!isWatchingShow(watching.value)) return '';
   const { season, number } = watching.value.episode;
-  if (!season || !number) return '';
+
   return `${i18n('season', 'common', 'tag')} ${season} ${i18n(
     'episode',
     'common',
     'tag',
   )} ${number}`;
 });
+
+const detailsLabel = computed(() =>
+  [fullTitle.value, subtitle.value, episode.value]
+    .filter(value => value !== undefined && value !== null && value !== '')
+    .join(' — '),
+);
 
 const {
   elapsed: elapsedSeconds,
@@ -118,7 +126,7 @@ const started = computed(() => {
   return new Date(watching.value.started_at).toLocaleString();
 });
 
-const { cancel } = useCancelWatching(watching.value?.action);
+const { cancel } = useCancelWatching();
 
 const onCancel = async (event: MouseEvent) => {
   event.stopPropagation();
@@ -172,49 +180,57 @@ const onClick = (e: MouseEvent | KeyboardEvent) => {
   <div class="wrapper">
     <div
       class="container"
-      :class="{ watching: isWatching, offset, reverse }"
-      @click="onClick"
+      :class="{ watching: isWatching, offset: offset, reverse: reverse }"
     >
-      <span class="left">
-        <NIcon class="icon" :component="icon" />
-        <div class="column">
-          <div class="top">
-            <span class="text primary ellipsis">{{ title }}</span>
-            <span class="text tertiary compact">—</span>
-            <span class="text secondary compact ellipsis">{{ subtitle }}</span>
-            <template v-if="episode">
-              <span class="text tertiary">—</span>
-              <span class="text secondary ellipsis">{{ episode }}</span>
-            </template>
-          </div>
-          <div v-if="!isTiny" class="bottom">
-            <span class="tertiary ellipsis">
-              {{ type }} {{ action }} {{ i18n('at') }} {{ started }}
-            </span>
-          </div>
-        </div>
-      </span>
-      <span class="right">
-        <span class="text secondary time">{{ elapsed }}</span>
-        <span class="text tertiary compact">/</span>
-        <span class="text secondary time compact">{{ duration }}</span>
-        <NTooltip :show-arrow="false" :delay="260" :to="parentElement">
-          <span> {{ i18n('cancel', 'common', 'button') }} </span>
-          <template #trigger>
-            <NButton
-              class="button"
-              quaternary
-              type="tertiary"
-              :disabled="cancelling"
-              @click="onCancel"
-            >
-              <template #icon>
-                <NIcon class="icon" :component="IconCancel" />
+      <button
+        v-if="isWatching"
+        type="button"
+        class="details"
+        :aria-label="detailsLabel"
+        @click="onClick"
+      >
+        <span class="left">
+          <NIcon class="icon" :component="icon" />
+          <span class="column">
+            <span class="top">
+              <span class="text primary ellipsis">{{ title }}</span>
+              <span class="text tertiary compact">—</span>
+              <span class="text secondary compact ellipsis">{{ subtitle }}</span>
+              <template v-if="episode">
+                <span class="text tertiary">—</span>
+                <span class="text secondary ellipsis">{{ episode }}</span>
               </template>
-            </NButton>
-          </template>
-        </NTooltip>
-      </span>
+            </span>
+            <span v-if="!isTiny" class="bottom">
+              <span class="tertiary ellipsis">
+                {{ type }} {{ action }} {{ i18n('at') }} {{ started }}
+              </span>
+            </span>
+          </span>
+        </span>
+        <span class="right">
+          <span class="text secondary time">{{ elapsed }}</span>
+          <span class="text tertiary compact">/</span>
+          <span class="text secondary time compact">{{ duration }}</span>
+        </span>
+      </button>
+      <NTooltip v-if="isWatching" :show-arrow="false" :delay="260" :to="parentElement">
+        <span> {{ i18n('cancel', 'common', 'button') }} </span>
+        <template #trigger>
+          <NButton
+            class="button"
+            quaternary
+            type="tertiary"
+            :aria-label="i18n('cancel', 'common', 'button')"
+            :disabled="cancelling"
+            @click="onCancel"
+          >
+            <template #icon>
+              <NIcon class="icon" :component="IconCancel" />
+            </template>
+          </NButton>
+        </template>
+      </NTooltip>
     </div>
     <div class="background" :style="{ '--progress': `${progress}%` }" />
   </div>
@@ -265,7 +281,22 @@ const onClick = (e: MouseEvent | KeyboardEvent) => {
     overflow: hidden;
     color: var(--white-70);
     text-wrap: balance;
-    cursor: pointer;
+
+    .details {
+      display: flex;
+      flex: 1 1 auto;
+      align-items: center;
+      gap: 0.25rem;
+      min-width: 0;
+      height: 100%;
+      padding: 0;
+      font: inherit;
+      text-align: left;
+      color: inherit;
+      background: transparent;
+      border: 0;
+      cursor: pointer;
+    }
 
     .left,
     .right {
@@ -331,7 +362,7 @@ const onClick = (e: MouseEvent | KeyboardEvent) => {
 
     .button {
       height: 100%;
-      margin-left: -0.25rem;
+      flex-shrink: 0;
       padding: 0 0.5rem;
       transition: padding 0.5s var(--n-bezier);
 
@@ -340,6 +371,12 @@ const onClick = (e: MouseEvent | KeyboardEvent) => {
         color: var(--white-80);
         scale: 0.8;
       }
+    }
+
+    .details:focus-visible,
+    .button:focus-visible {
+      outline: 2px solid currentcolor;
+      outline-offset: -2px;
     }
 
     .primary {

@@ -62,8 +62,8 @@ export const progressToListItem = (progress: ProgressItem, index: number): Progr
       episode: { trakt: progress.episodeId ? Number(progress.episodeId) : undefined },
     },
     number: {
-      season: Number(progress.seasonNumber),
-      episode: Number(progress.episodeNumber),
+      season: progress.seasonNumber?.trim() ? episode.season : undefined,
+      episode: progress.episodeNumber?.trim() ? episode.number : undefined,
     },
   };
   const { type } = progress;
