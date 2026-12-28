@@ -51,8 +51,4 @@ function validCenter(center: Date, weeks: number) {
   return start.getFullYear() >= 0 && end.getFullYear() <= 9999;
 }
 
-function episodeIndex(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-}
-
-export { airingTime, airingWindow, dayKey, episodeIndex, releaseDay, validCenter, validWeeks };
+export { airingTime, airingWindow, dayKey, releaseDay, validCenter, validWeeks };

@@ -11,6 +11,7 @@ import {
 import { defineStore, storeToRefs } from 'pinia';
 import { computed, reactive, ref } from 'vue';
 
+import { episodeIndex } from '~/models/media-summary.model';
 import { PageSize } from '~/models/page-size.model';
 import { pageLoaded, pageNotLoaded, type StorePagination } from '~/models/pagination.model';
 
@@ -254,11 +255,11 @@ export const useRatingsStore = defineStore(RatingsStoreConstants.Store, () => {
           extended[type][id] = await TraktService.ratings.show(id, force);
           break;
         case TraktRatingType.Seasons:
-          if (!season) return Logger.error('Season is required for season ratings', query);
+          if (!episodeIndex(season)) return Logger.error('Season is required for season ratings', query);
           extended[type][`${id}-${season}`] = await TraktService.ratings.season(id, season, force);
           break;
         case TraktRatingType.Episodes:
-          if (!season || !episode) return Logger.error('Season and episode are required for episode ratings', query);
+          if (!episodeIndex(season) || !episodeIndex(episode)) return Logger.error('Season and episode are required for episode ratings', query);
           extended[type][`${id}-${season}-${episode}`] = await TraktService.ratings.episode(id, season, episode, force);
           break;
         default:

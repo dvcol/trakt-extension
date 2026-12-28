@@ -269,12 +269,7 @@ describe('history and progress', () => {
   it.each([0, 1])('#243 shows watched and collected episodes for season %i', async season => {
     expect.assertions(1);
     const { played, member } = await episodeStatus(season);
-    expect({ played, member }).toStrictEqual(
-      expectedOutcome({
-        baseline: { played: season === 1, member: season === 1 },
-        target: { played: true, member: true },
-      }),
-    );
+    expect({ played, member }).toStrictEqual({ played: true, member: true });
   });
 
   it('#244 exposes a local collection timestamp for a collected episode', async () => {
