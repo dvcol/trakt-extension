@@ -80,8 +80,8 @@
     "@leeoniya/ufuzzy": "1.0.19",
     "naive-ui": "^2.40.1",
     "pinia": "^2.2.4",
-    "vue": "^3.5.13",
-    "vue-lite-youtube-embed": "^1.2.4",
+    "vue": "3.5.48",
+    "vue-lite-youtube-embed": "1.2.4",
     "vue-router": "^4.4.5"
   },
   "devDependencies": {
