@@ -184,19 +184,24 @@ export const useSearchStore = defineStore(SearchStoreConstants.Store, () => {
     return saveHistory([{ value: value.trim(), at: Date.now() }, ...takeBlurred()]);
   }
 
+  const selectionVersion = ref(0);
+  let selection: { value: string; saved: ReturnType<typeof addToHistory> } | undefined;
+
   // Restore the original order when blurs from several views overlap.
   async function recordBlur(value: string, submission?: ReturnType<typeof addToHistory>) {
     const title = value.trim();
     if (disposed || !isAuthenticated.value || title.length < minSearchLength) return;
     const { signal } = historyOwner;
     const edit = { value: title, at: Date.now() };
-    if (submission && (await submission)) return;
+    const saved = submission ?? (selection?.value === title ? selection.saved : undefined);
+    if (saved && (await saved)) return;
     if (signal.aborted) return;
     blurred.unshift(edit);
     blur ??= setTimeout(() => saveHistory(takeBlurred()), 3000);
   }
 
   const clearState = () => {
+    selection = undefined;
     cancelHistory();
     search.value = '';
     types.value = [...DefaultSearchType];
@@ -287,6 +292,15 @@ export const useSearchStore = defineStore(SearchStoreConstants.Store, () => {
     }
   };
 
+  /** A context-menu selection goes to recents without changing the last typed search for the next launch. */
+  function selectText(value: string) {
+    if (disposed || !ready || !isAuthenticated.value) return;
+    selection = { value, saved: addToHistory(value) };
+    selectionVersion.value += 1;
+    if (search.value === value) fetchSearchResults().catch(() => false);
+    else search.value = value;
+  }
+
   function dispose() {
     disposed = true;
     stopObserving?.();
@@ -300,6 +314,7 @@ export const useSearchStore = defineStore(SearchStoreConstants.Store, () => {
     [user, isAuthenticated],
     () => {
       cancelHistory();
+      selection = undefined;
       resetResults();
     },
     { flush: 'sync' },
@@ -311,7 +326,8 @@ export const useSearchStore = defineStore(SearchStoreConstants.Store, () => {
     search,
     async value => {
       if (!ready || disposed) return;
-      await Promise.all([saveSearch(value?.trim() ?? ''), fetchSearchResults().catch(() => false)]);
+      if (selection?.value !== value) selection = undefined;
+      await Promise.all([selection ? undefined : saveSearch(value?.trim() ?? ''), fetchSearchResults().catch(() => false)]);
     },
     { flush: 'sync' },
   );
@@ -342,6 +358,8 @@ export const useSearchStore = defineStore(SearchStoreConstants.Store, () => {
     query,
     search,
     history,
+    selectionVersion,
+    selectText,
     addToHistory,
     recordBlur,
     clearState,
