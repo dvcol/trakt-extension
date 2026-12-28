@@ -33,7 +33,7 @@ vi.mock('~/services/trakt.service', () => ({
   TraktService: {
     history,
     remove: { history: removeHistory },
-    checkin: { watching },
+    checkin: { lifetime: () => new AbortController().signal, watching },
     progress: { movie: { watched, collection: collected }, show: { watched: showWatched, collection: showCollected } },
   },
 }));

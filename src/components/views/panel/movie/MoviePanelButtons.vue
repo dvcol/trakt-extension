@@ -57,6 +57,7 @@ const props = defineProps({
     type: Number,
     required: false,
   },
+  watchStale: Boolean,
   watchLoading: {
     type: Boolean,
     required: false,
@@ -120,7 +121,9 @@ const listOptions = computed(() =>
     })),
 );
 
-const onCheckin = () => emit('onCheckin', watching.value);
+const onCheckin = () => {
+  if (!props.watchStale && !props.watchLoading) emit('onCheckin', watching.value);
+};
 
 onMounted(() => fetchLists());
 </script>
@@ -193,6 +196,7 @@ onMounted(() => fetchLists());
       <PanelButtonProgress
         :percentage="watching ? watchProgress : 0"
         :loading="watchLoading"
+        :disabled="watchStale || watchLoading"
         @click="onCheckin"
       >
         {{ i18n(watching ? 'cancel' : 'checkin', 'common', 'button') }}

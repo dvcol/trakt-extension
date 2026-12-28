@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import type { TraktApiIds, TraktCheckinRequest } from '@dvcol/trakt-http-client/models';
 import type { ListScrollItem } from '~/models/list-scroll.model';
 
 import { compareInstants } from '~/utils/date.utils';
@@ -29,6 +30,12 @@ const watchingSnapshot = z
 
 type Watching = z.infer<typeof watchingSnapshot>;
 export { watchingSnapshot, type Watching };
+
+/** v1 intersects partial IDs with the full movie type. A Trakt ID alone identifies a check-in. */
+export type CheckinIds = Pick<TraktApiIds, 'trakt'> & Partial<TraktApiIds>;
+export type CheckinPayload =
+  | TraktCheckinRequest
+  | (Pick<TraktCheckinRequest, 'sharing' | 'message'> & ({ movie: { ids: CheckinIds } } | { episode: { ids: CheckinIds } }));
 
 type ViewingMedia = {
   type: 'movie' | 'episode';
@@ -74,6 +81,8 @@ export function viewingTarget(viewing: Watching) {
 }
 
 type ViewingTarget = ReturnType<typeof viewingTarget>;
+export type PlaybackCommand = { account: string; signal: AbortSignal };
+export type RefreshProgress = () => Promise<unknown>;
 export type Cancellation = {
   account: string;
   target: ViewingTarget;

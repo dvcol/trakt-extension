@@ -125,6 +125,252 @@ describe('#283 confirmation belongs to the displayed check-in', () => {
     return transport.mock.calls.map(([url, options]) => (url instanceof Request ? url.method : options?.method));
   }
 
+  it.each(['movie', 'episode'] as const)('#237 sends one immutable %s check-in and keeps the acknowledgement on read failure', async type => {
+    expect.assertions(10);
+    store.watching = undefined;
+    const ids = { trakt: 42 };
+    const request = type === 'movie' ? { movie: { ids } } : { episode: { ids } };
+    const accepted = new Response(null, { status: 201 });
+    transport.mockResolvedValueOnce(accepted).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(Response.json(movie()));
+    const first = store.checkin(request);
+    const second = store.checkin(request);
+    ids.trakt = 14;
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(Promise.all([first, second])).resolves.toStrictEqual([true, true]);
+    expect(methods()).toStrictEqual(['POST', 'GET']);
+    const [arg, options] = transport.mock.calls[0];
+    const raw = arg instanceof Request ? await arg.clone().text() : String(options?.body);
+    expect(JSON.parse(raw)).toMatchObject({ [type]: { ids: { trakt: 42 } } });
+    expect(success).toHaveBeenCalledExactlyOnceWith('checkin_success');
+    expect(failure).not.toHaveBeenCalled();
+    expect(store.stale).toBeTruthy();
+    const bar = mount(CheckinComponent);
+    try {
+      expect(bar.get('button').text()).toContain('retry');
+      await bar.get('button').trigger('click');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(methods()).toStrictEqual(['POST', 'GET', 'GET']);
+      expect(store.stale).toBeFalsy();
+      expect(store.watching).toStrictEqual(movie());
+    } finally {
+      bar.unmount();
+    }
+  });
+
+  it('#238 does not turn a failed progress refresh into a failed check-in', async () => {
+    expect.assertions(5);
+    store.watching = undefined;
+    transport.mockResolvedValueOnce(Response.json(movie(), { status: 201 })).mockResolvedValueOnce(Response.json(movie()));
+    movies.mockRejectedValueOnce(new Error('offline'));
+    const controls = scope.run(() => useCancelWatching());
+    const result = controls?.checkin(movieQuery);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(result).resolves.toBeTruthy();
+    expect(movies).toHaveBeenCalledExactlyOnceWith(true);
+    expect(success).toHaveBeenCalledExactlyOnceWith('checkin_success');
+    expect(failure).not.toHaveBeenCalled();
+    expect(methods()).toStrictEqual(['POST', 'GET']);
+  });
+
+  it('#238 keeps a cancelled viewing out of the bar until a new GET succeeds', async () => {
+    expect.assertions(7);
+    transport
+      .mockResolvedValueOnce(Response.json(movie()))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const result = cancel(movieQuery);
+    buttons().onPositiveClick();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(result).resolves.toBeTruthy();
+    expect(store.watching).toBeUndefined();
+    expect(store.stale).toBeTruthy();
+    expect(success).toHaveBeenCalledExactlyOnceWith('cancel_checkin_success');
+    expect(failure).not.toHaveBeenCalled();
+    await store.fetchWatching();
+    expect(store.stale).toBeFalsy();
+    expect(methods()).toStrictEqual(['GET', 'DELETE', 'GET', 'GET']);
+  });
+
+  it.each(['checkin', 'cancel'] as const)('#237 refuses %s when a different view owns the client', async action => {
+    expect.assertions(4);
+    const other = createPinia();
+    setActivePinia(other);
+    await storage.sync.set('settings.last-user', 'second');
+    const second = useAuthSettingsStore();
+    await second.initAuthStore();
+    try {
+      expect(second.user).toBe('second');
+      expect(auth.user).toBe('first');
+      const request = action === 'cancel' ? store.cancel() : store.checkin({ movie: { ids: { trakt: 42 } } });
+      await expect(request).resolves.toBeFalsy();
+      expect(transport).not.toHaveBeenCalled();
+    } finally {
+      second.destroyAuthStore();
+      disposePinia(other);
+      setActivePinia(pinia);
+    }
+  });
+
+  it('#237 cannot submit a queued write after the original store is torn down', async () => {
+    expect.assertions(6);
+    const held = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    const { get } = storage.sync;
+    vi.spyOn(storage.sync, 'get').mockImplementationOnce(async <Value>(key: string) => {
+      started.resolve();
+      await held.promise;
+      return get<Value>(key);
+    });
+    const first = store.checkin({ movie: { ids: { trakt: 42 } } });
+    await started.promise;
+    store.destroyWatchingStore();
+    await expect(store.checkin({ movie: { ids: { trakt: 90 } } })).resolves.toBeFalsy();
+    await storage.local.set('data.watching', { polling: 0 });
+    await store.initWatchingStore();
+    transport.mockResolvedValueOnce(Response.json(movie(), { status: 201 })).mockResolvedValueOnce(Response.json(movie()));
+    const second = store.checkin({ movie: { ids: { trakt: 99 } } });
+    await vi.dynamicImportSettled();
+    await vi.advanceTimersByTimeAsync(1100);
+    await expect(second).resolves.toBeTruthy();
+    held.resolve();
+    await expect(first).resolves.toBeFalsy();
+    expect(methods()).toStrictEqual(['POST', 'GET']);
+    expect(success).toHaveBeenCalledTimes(1);
+    expect(store.watching).toStrictEqual(movie());
+  });
+
+  it('#237 bounds a direct cancellation and never deletes without a matching server viewing', async () => {
+    expect.assertions(5);
+    const held = Promise.withResolvers<Response>();
+    transport.mockResolvedValueOnce(Response.json(movie())).mockReturnValueOnce(held.promise).mockResolvedValueOnce(Response.json(movie()));
+    const done = store.cancel().catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(15001);
+    await expect(done).resolves.toMatchObject({ name: 'AbortError' });
+    expect(store.loading).toBeFalsy();
+    expect(methods()).toStrictEqual(['GET', 'DELETE', 'GET']);
+    held.resolve(new Response(null, { status: 204 }));
+    transport.mockResolvedValueOnce(Response.json(episode())).mockResolvedValueOnce(Response.json(episode()));
+    await expect(store.cancel()).resolves.toBeFalsy();
+    expect(methods()).toStrictEqual(['GET', 'DELETE', 'GET', 'GET', 'GET']);
+  });
+
+  it('#237 refuses additional actions until progress settles', async () => {
+    expect.assertions(5);
+    const held = Promise.withResolvers<void>();
+    movies.mockReturnValueOnce(held.promise);
+    store.watching = undefined;
+    transport.mockResolvedValueOnce(Response.json(movie(), { status: 201 })).mockResolvedValueOnce(Response.json(movie()));
+    const controls = scope.run(() => useCancelWatching());
+    const result = controls?.checkin(movieQuery);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(movies).toHaveBeenCalledExactlyOnceWith(true);
+    expect(store.loading).toBeTruthy();
+    await expect(store.checkin({ movie: { ids: { trakt: 99 } } })).resolves.toBeFalsy();
+    held.resolve();
+    await expect(result).resolves.toBeTruthy();
+    expect(methods()).toStrictEqual(['POST', 'GET']);
+  });
+
+  it('#237 ignores key auto-repeat even after the first command has settled', async () => {
+    expect.assertions(3);
+    const item = progressToListItem({ fullTitle: 'North', type: 'episode', episodeId: '42', showId: '31' }, 0);
+    store.watching = undefined;
+    const row = mount(ListButtonCheckin, { props: { item } });
+    try {
+      transport.mockResolvedValueOnce(Response.json(episode(), { status: 201 })).mockResolvedValueOnce(Response.json(episode()));
+      await row.get('button').trigger('keydown', { key: 'Enter' });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(row.get('button').text()).toContain('cancel');
+      await row.get('button').trigger('keydown', { key: 'Enter', repeat: true });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(open).not.toHaveBeenCalled();
+      expect(methods()).toStrictEqual(['POST', 'GET']);
+    } finally {
+      row.unmount();
+    }
+  });
+
+  it.each(['checkin', 'cancel'] as const)('#237 stops follow-up work when another view takes over during %s', async action => {
+    expect.assertions(7);
+    const held = Promise.withResolvers<Response>();
+    const started = Promise.withResolvers<void>();
+    const cancelling = action === 'cancel';
+    transport.mockImplementation(async (input, init) => {
+      const method = input instanceof Request ? input.method : init?.method;
+      if (method === 'GET') return Response.json(movie());
+      started.resolve();
+      return held.promise;
+    });
+    const first = cancelling ? store.cancel() : store.checkin({ movie: { ids: { trakt: 42 } } });
+    await started.promise;
+    const other = createPinia();
+    setActivePinia(other);
+    await storage.sync.set('settings.last-user', 'second');
+    const second = useAuthSettingsStore();
+    await second.initAuthStore();
+    try {
+      expect(second.user).toBe('second');
+      expect(auth.user).toBe('first');
+      held.resolve(new Response(null, { status: cancelling ? 204 : 201 }));
+      await expect(first).resolves.toBeFalsy();
+      await expect(store.fetchWatching()).rejects.toMatchObject({ name: 'AbortError' });
+      expect(methods()).toStrictEqual(cancelling ? ['GET', 'DELETE'] : ['POST']);
+      expect(success).not.toHaveBeenCalled();
+      expect(failure).not.toHaveBeenCalled();
+    } finally {
+      second.destroyAuthStore();
+      disposePinia(other);
+      setActivePinia(pinia);
+    }
+  });
+
+  it.each(['checkin', 'cancel'] as const)('#237 explains a failed ownership check for %s on the same account', async action => {
+    expect.assertions(4);
+    transport.mockResolvedValueOnce(Response.json(movie()));
+    vi.spyOn(storage.sync, 'get').mockRejectedValueOnce(new Error('storage unavailable'));
+    const cancelling = action === 'cancel';
+    const result = cancelling ? store.cancel() : store.checkin({ movie: { ids: { trakt: 42 } } });
+    await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+    expect(methods()).toStrictEqual(cancelling ? ['GET'] : []);
+    expect(success).not.toHaveBeenCalled();
+    expect(failure.mock.calls.map(([message]) => message)).toStrictEqual([cancelling ? 'cancel_checkin_failed' : 'checkin_failed']);
+  });
+
+  it('#238 drops a late response from a replaced client with the same username', async () => {
+    expect.assertions(7);
+    store.watching = undefined;
+    const body = Promise.withResolvers<string>();
+    const started = Promise.withResolvers<void>();
+    const delayed = Response.json(movie());
+    vi.spyOn(delayed, 'text').mockImplementationOnce(() => {
+      started.resolve();
+      return body.promise;
+    });
+    transport.mockResolvedValueOnce(Response.json(movie(), { status: 201 })).mockResolvedValueOnce(delayed);
+    const saved = store.checkin({ movie: { ids: { trakt: 42 } } });
+    await started.promise;
+    const other = createPinia();
+    setActivePinia(other);
+    const second = useAuthSettingsStore();
+    await second.initAuthStore();
+    try {
+      expect(second.user).toBe('first');
+      body.resolve(JSON.stringify(movie()));
+      await expect(saved).resolves.toBeTruthy();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(methods()).toStrictEqual(['POST', 'GET']);
+      expect(store.watching).toBeUndefined();
+      expect(store.stale).toBeTruthy();
+      expect(store.loading).toBeFalsy();
+      expect(failure).not.toHaveBeenCalled();
+    } finally {
+      second.destroyAuthStore();
+      disposePinia(other);
+      setActivePinia(pinia);
+    }
+  });
+
   it('cancels the unchanged movie only once and refreshes the original profile', async () => {
     expect.assertions(5);
     transport

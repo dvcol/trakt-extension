@@ -25,7 +25,6 @@ import type { CancellablePromise } from '@dvcol/common-utils/http/fetch';
 import type { SimklUserSettings } from '@dvcol/simkl-http-client/models';
 import type {
   TraktAuthenticationApprove,
-  TraktCheckinRequest,
   TraktCollectionGetQuery,
   TraktCollectionRequest,
   TraktDeviceAuthentication,
@@ -66,7 +65,7 @@ import { parseMovieProgress, parseShowProgress } from '~/models/progress-snapsho
 import { parseOnDeck } from '~/models/progress.model';
 import { publicRating, type PublicRatingRequest } from '~/models/public-rating.model';
 import { ratingOutcome } from '~/models/rating-edit.model';
-import { matchesViewing, watchingSnapshot, type Cancellation } from '~/models/watching.model';
+import { matchesViewing, watchingSnapshot, type Cancellation, type CheckinPayload, type PlaybackCommand } from '~/models/watching.model';
 import { ErrorService } from '~/services/error.service';
 import { LoadingBarService } from '~/services/loading-bar.service';
 import { Logger } from '~/services/logger.service';
@@ -188,6 +187,19 @@ const imageResponseEmpty = (payload: ImagePayload) => {
 
 type SettingsAndAuth = { auth: SettingsAuth; settings: { trakt: UserSetting; simkl?: SimklUserSettings } };
 type Retention = Record<keyof SettingsAuth, number>;
+
+/** Scope cache invalidation to the dispatched write even if the user has since selected another account. */
+async function invalidatePlayback(owner: ProfileClients, includeHistory: boolean) {
+  const { onDeck, watchedMovies, watchedShows } = owner.snapshots;
+  const changes = [onDeck.invalidateAfterEdit(), watchedMovies.invalidateAfterEdit(), watchedShows.invalidateAfterEdit()];
+  if (includeHistory) changes.push(owner.history.invalidateAfterEdit());
+  const results = await Promise.allSettled(changes);
+  // Legacy SDK cleanup can stall in browser storage. The new snapshots already have bounded invalidation.
+  owner.trakt.shows.progress.watched.cached.evict().catch(() => Logger.warn('Unable to evict legacy episode progress'));
+  owner.trakt.sync.watched.cached.evict().catch(() => Logger.warn('Unable to evict legacy movie progress'));
+  if (includeHistory) owner.trakt.sync.history.get.cached.evict().catch(() => Logger.warn('Unable to evict legacy history'));
+  if (results.some(result => result.status === 'rejected')) Logger.warn('Unable to invalidate all playback data');
+}
 
 export class TraktService {
   private static profile = new ProfileClients('');
@@ -811,6 +823,11 @@ export class TraktService {
   };
 
   static checkin = {
+    /** Another mounted view can replace the HTTP client without changing this view's Pinia state. */
+    lifetime: (account: string) => {
+      const owner = TraktService.profile;
+      if (account === owner.account && !owner.signal.aborted) return owner.signal;
+    },
     watching: async (id: string, extended?: boolean, signal?: AbortSignal) => {
       const owner = TraktService.profile;
       let renewed = false;
@@ -842,22 +859,36 @@ export class TraktService {
         { renewed, lifetime: owner.signal },
       );
     },
-    checkin: async (query: TraktCheckinRequest) => {
-      const response = await TraktService.traktClient.checkin.add(query);
-      TraktService.evict.progress.show().catch(err => Logger.error('Failed to evict show cache', { query, err }));
-      TraktService.evict.progress.movie().catch(err => Logger.error('Failed to evict movie cache', { query, err }));
-      TraktService.evict.history().catch(err => Logger.error('Failed to evict history cache', { query, err }));
-      return response.json();
-    },
-    cancel: async (confirmation?: Cancellation) => {
+    checkin: async (query: CheckinPayload, scope: PlaybackCommand) => {
       const owner = TraktService.profile;
+      if (scope.signal.aborted || owner.account !== scope.account) throw new ProfileChanged();
+      const input = snapshotRequest(query);
       let sent = false;
       try {
-        if (!confirmation) {
-          sent = true;
-          return await owner.trakt.checkin.delete();
-        }
-        const { account, target, current } = confirmation;
+        await readWithDeadline(
+          signal =>
+            owner.trakt.startViewing(input, signal, async send => {
+              await checkProfile(owner, { requireSaved: true });
+              if (sent || scope.signal.aborted || signal.aborted || owner.signal.aborted || owner !== TraktService.profile)
+                throw new ProfileChanged();
+              sent = true;
+              return send();
+            }),
+          owner.signal,
+          15000,
+        );
+      } finally {
+        if (sent) await invalidatePlayback(owner, true);
+      }
+    },
+    cancel: async (confirmation: Cancellation | undefined, scope: PlaybackCommand) => {
+      const owner = TraktService.profile;
+      if (scope.signal.aborted || owner.account !== scope.account) throw new ProfileChanged();
+      if (!confirmation) return false;
+      const { account, target } = confirmation;
+      const current = () => !scope.signal.aborted && owner === TraktService.profile && confirmation.current();
+      let sent = false;
+      try {
         return await readWithDeadline(
           signal =>
             owner.trakt.cancelViewing(signal, async send => {
@@ -873,18 +904,7 @@ export class TraktService {
           15000,
         );
       } finally {
-        if (sent) {
-          const { onDeck, watchedMovies, watchedShows } = owner.snapshots;
-          const results = await Promise.allSettled([
-            onDeck.invalidateAfterEdit(),
-            watchedMovies.invalidateAfterEdit(),
-            watchedShows.invalidateAfterEdit(),
-          ]);
-          // The SDK cache may stall in browser storage. The new snapshots already have bounded invalidation.
-          owner.trakt.shows.progress.watched.cached.evict().catch(() => Logger.warn('Unable to evict legacy episode progress'));
-          owner.trakt.sync.watched.cached.evict().catch(() => Logger.warn('Unable to evict legacy movie progress'));
-          if (results.some(result => result.status === 'rejected')) Logger.warn('Unable to invalidate all playback data');
-        }
+        if (sent) await invalidatePlayback(owner, false);
       }
     },
   };
