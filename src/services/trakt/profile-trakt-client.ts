@@ -2,10 +2,13 @@ import { CancellablePromise } from '@dvcol/common-utils/http/fetch';
 import { TraktClient } from '@dvcol/trakt-http-client';
 import { getActivePinia, type Pinia } from 'pinia';
 
+import type { SubmitOnce } from './history-removal';
 import type { BaseInit, BaseTemplate, BaseTemplateOptions } from '@dvcol/base-http-client';
 import type { RecursiveRecord } from '@dvcol/common-utils';
 import type { TraktApiParams, TraktApiRequest, TraktApiTemplate } from '@dvcol/trakt-http-client/models';
 import type { RateLimit } from '@dvcol/trakt-v2';
+
+import { historyId, type HistoryId } from '~/models/history-page.model';
 
 // Reselecting a profile must not reset its quota. Keep no reference to old clients or credentials.
 const quotas = new WeakMap<Pinia, Map<string, RateLimit>>();
@@ -46,13 +49,36 @@ export class ProfileTraktClient extends TraktClient {
     return this.budget;
   }
 
-  protected override _call<P extends RecursiveRecord, O extends BaseTemplateOptions>(template: BaseTemplate<P, O>, params?: P, init?: BaseInit) {
+  get sharedQuota() {
     const enabled =
       import.meta.env.VITE_TRAKT_V2_ACTIVITY === 'true' ||
       import.meta.env.VITE_TRAKT_V2_WATCHING === 'true' ||
       import.meta.env.VITE_TRAKT_V2_CALENDAR === 'true' ||
       import.meta.env.VITE_TRAKT_V2_HISTORY === 'true';
-    if (!enabled || this.isStaging) return super._call(template, params, init);
+    return enabled && !this.isStaging;
+  }
+
+  /** The v1 SDK accepts only number[]. Use its authenticated route and serialize one validated integer without rounding it. */
+  async removeViewing(id: HistoryId, signal: AbortSignal, submit: SubmitOnce): Promise<unknown> {
+    const body = `{"ids":[${historyId.parse(id)}]}`;
+    if (this.sharedQuota) await (await this.limits()).reserve(false, signal);
+    const { method, url, opts } = this.sync.history.remove;
+    return submit(async () => {
+      const request = super._call({ method, url, opts }, {}, { body, cache: 'no-store', redirect: 'error' });
+      const cancel = () => request.cancel();
+      signal.addEventListener('abort', cancel, { once: true });
+      try {
+        const response = await request;
+        if (response.status !== 200) throw new Error('Unexpected Trakt removal status');
+        return await response.json();
+      } finally {
+        signal.removeEventListener('abort', cancel);
+      }
+    });
+  }
+
+  protected override _call<P extends RecursiveRecord, O extends BaseTemplateOptions>(template: BaseTemplate<P, O>, params?: P, init?: BaseInit) {
+    if (!this.sharedQuota) return super._call(template, params, init);
 
     const input = snapshotRequest(params);
     const options = init && { ...init, headers: init.headers ? { ...init.headers } : undefined };

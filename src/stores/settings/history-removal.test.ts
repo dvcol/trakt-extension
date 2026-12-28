@@ -1,0 +1,317 @@
+import { TraktApiResponseError } from '@dvcol/trakt-http-client/models';
+import { HttpError, RateLimit } from '@dvcol/trakt-v2';
+import { createPinia, disposePinia, setActivePinia } from 'pinia';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { ZodError } from 'zod';
+
+import { useAuthSettingsStore } from './auth.store';
+
+import type { Pinia } from 'pinia';
+
+import { MOVIE, deferred } from '~/regression/fixtures';
+import { ErrorService } from '~/services/error.service';
+import { NotificationService } from '~/services/notification.service';
+import { SnapshotInvalidated } from '~/services/trakt/profile-snapshots';
+import { TraktService } from '~/services/trakt.service';
+import { useProgressStore } from '~/stores/data/progress.store';
+import { storage } from '~/utils/browser/browser-storage.utils';
+
+const transport = vi.hoisted(() => {
+  const request = vi.fn<typeof fetch>();
+  vi.stubGlobal('fetch', request);
+  return request;
+});
+vi.mock('~/services/logger.service', () => ({ Logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+vi.mock('~/services/notification.service', () => ({ NotificationService: { error: vi.fn() } }));
+vi.mock('~/stores/data/simkl.store', () => ({ useSimklStore: () => ({}) }));
+
+const account = 'first';
+const key = 'settings.auth.first';
+function grant(token: string) {
+  const created = Date.now();
+  return {
+    access_token: token,
+    refresh_token: token,
+    created,
+    expires: created + 3600000,
+    created_at: created / 1000,
+    expires_in: 3600,
+    token_type: 'bearer',
+    scope: 'public',
+  };
+}
+describe('single-viewing removal', () => {
+  let pinia: Pinia;
+  beforeEach(async () => {
+    pinia = createPinia();
+    setActivePinia(pinia);
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-27T12:00:00Z'));
+    vi.stubGlobal('fetch', transport);
+    transport.mockRejectedValue(new Error('Unexpected request'));
+    await storage.sync.set('settings.last-user', account);
+    await storage.sync.set(key, { trakt: grant(account) });
+    await useAuthSettingsStore().initAuthStore();
+  });
+  afterEach(() => {
+    useAuthSettingsStore().destroyAuthStore();
+    disposePinia(pinia);
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    transport.mockReset();
+    localStorage.clear();
+    ErrorService.clear();
+  });
+
+  const receipt = { deleted: { movies: 1, episodes: 0 }, not_found: { ids: [] } };
+  const remove = () => TraktService.remove.history({ ids: ['9007199254740993'] });
+  const denied = () => Response.json({}, { status: 401 });
+  const success = () => Response.json(receipt);
+
+  it.each([[], [501, 502], [0], [-1], [1.5], [Number.MAX_SAFE_INTEGER + 1]])('blocks malformed numeric IDs %j', async (...values) => {
+    expect.assertions(2);
+    await expect(TraktService.remove.history({ ids: values })).rejects.toBeInstanceOf(ZodError);
+    expect(transport).not.toHaveBeenCalled();
+  });
+  it.each(['', '01', '0', '-1', '123 ', '1.0', '1e3', '1,2', '1],"movies":[],"ids":[2', '9223372036854775808'])(
+    'blocks malformed decimal %j',
+    async id => {
+      expect.assertions(2);
+      await expect(TraktService.remove.history({ ids: [id] })).rejects.toBeInstanceOf(ZodError);
+      expect(transport).not.toHaveBeenCalled();
+    },
+  );
+  it.each([{ ids: undefined }, { ids: [501] }])('never broadens a mixed request with ids $ids', async ({ ids }) => {
+    expect.assertions(2);
+    await expect(TraktService.remove.history({ ids, movies: [{ ids: MOVIE.ids }] })).rejects.toBeInstanceOf(ZodError);
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it('keeps an explicit whole-title operation separate', async () => {
+    expect.assertions(2);
+    transport.mockResolvedValueOnce(success());
+    const movies = [{ ids: MOVIE.ids }];
+    await TraktService.remove.history({ movies });
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(transport.mock.calls[0][1]?.body).toBe(JSON.stringify({ movies }));
+  });
+
+  it.each(['legacy', 'staging'] as const)('selects v1 before sending for %s sessions', async mode => {
+    expect.assertions(3);
+    vi.stubEnv('VITE_TRAKT_V2_HISTORY', 'true');
+    const setup = {
+      legacy: () => useAuthSettingsStore().setAuth({ trakt: { access_token: 'legacy', refresh_token: 'legacy', expires: Date.now() + 3600000 } }),
+      staging: async () => vi.spyOn(TraktService, 'isStaging', 'get').mockReturnValue(true),
+    };
+    await setup[mode]();
+    transport.mockResolvedValueOnce(denied());
+    await expect(remove()).rejects.toBeInstanceOf(TraktApiResponseError);
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(transport.mock.calls[0][1]?.body).toBe('{"ids":[9007199254740993]}');
+  });
+
+  describe.each([false, true])('v2 enabled = %s', enabled => {
+    beforeEach(() => {
+      vi.stubEnv('VITE_TRAKT_V2_HISTORY', String(enabled));
+    });
+
+    it.each([501, '502', '9007199254740992', '9007199254740993', '9223372036854775807'])('sends exactly one unrounded integer %s', async id => {
+      expect.assertions(7);
+      transport.mockResolvedValueOnce(success());
+      await expect(TraktService.remove.history({ ids: [id] })).resolves.toStrictEqual(receipt);
+      expect(transport).toHaveBeenCalledTimes(1);
+      const [input, init] = transport.mock.calls[0];
+      expect(new URL(String(input)).pathname).toBe('/sync/history/remove');
+      expect(init?.method).toBe('POST');
+      expect(init?.redirect).toBe('error');
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer first');
+      expect(init?.body).toBe(`{"ids":[${id}]}`);
+    });
+    it('captures the ID before any asynchronous work', async () => {
+      expect.assertions(1);
+      const ids = [501];
+      transport.mockResolvedValueOnce(success());
+      const pending = TraktService.remove.history({ ids });
+      ids[0] = 502;
+      await pending;
+      expect(transport.mock.calls[0][1]?.body).toBe('{"ids":[501]}');
+    });
+    it.each([401, 429, 503])('does not renew, retry or change clients after HTTP %s', async status => {
+      expect.assertions(3);
+      const renew = vi.spyOn(TraktService, 'renewGrant');
+      transport.mockResolvedValueOnce(Response.json({}, { status }));
+      await expect(remove()).rejects.toBeInstanceOf(enabled ? HttpError : TraktApiResponseError);
+      expect(transport).toHaveBeenCalledTimes(1);
+      expect(renew).not.toHaveBeenCalled();
+    });
+    it('rotates an expired grant once before sending', async () => {
+      expect.assertions(4);
+      vi.setSystemTime(Date.now() + 43200000);
+      const renew = vi.spyOn(TraktService, 'renewGrant').mockResolvedValue(grant('renewed'));
+      transport.mockResolvedValueOnce(denied());
+      await expect(remove()).rejects.toBeInstanceOf(enabled ? HttpError : TraktApiResponseError);
+      expect(renew).toHaveBeenCalledTimes(1);
+      expect(transport).toHaveBeenCalledTimes(1);
+      expect(new Headers(transport.mock.calls[0][1]?.headers).get('authorization')).toBe('Bearer renewed');
+    });
+    const interrupt = {
+      switch: async () => TraktService.changeUser('second'),
+      rotation: () => storage.sync.set(key, { trakt: grant('replacement') }),
+      timeout: () => vi.advanceTimersByTimeAsync(15000),
+      cleared: () => storage.sync.remove(key),
+      unavailable: async () => vi.spyOn(storage.sync, 'get').mockRejectedValue(new Error('Storage unavailable')),
+    };
+    it.each(['rotation', 'cleared', 'unavailable'] as const)('blocks a write after the saved grant becomes %s', async state => {
+      expect.assertions(2);
+      await interrupt[state]();
+      await expect(remove()).rejects.toMatchObject({ name: 'AbortError' });
+      expect(transport).not.toHaveBeenCalled();
+    });
+    it.each(['switch', 'rotation', 'timeout'] as const)('rechecks the initiating grant after a quota wait interrupted by %s', async event => {
+      expect.assertions(3);
+      vi.stubEnv('VITE_TRAKT_V2_ACTIVITY', 'true');
+      const gate = deferred<void>();
+      const reserve = vi.spyOn(RateLimit.prototype, 'reserve').mockReturnValueOnce(gate.promise);
+      const cancelled = remove().catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(reserve).toHaveBeenCalledWith(false, expect.any(AbortSignal));
+      await interrupt[event]();
+      gate.resolve();
+      await expect(cancelled).resolves.toMatchObject({ name: 'AbortError' });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(transport).not.toHaveBeenCalled();
+    });
+    it.each(['switch', 'timeout'] as const)('cancels a sent request on %s and never resends', async event => {
+      expect.assertions(3);
+      const pending = deferred<Response>();
+      transport.mockReturnValueOnce(pending.promise);
+      const cancelled = remove().catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(100);
+      await interrupt[event]();
+      await expect(cancelled).resolves.toMatchObject({ name: 'AbortError' });
+      expect(transport.mock.calls[0][1]?.signal?.aborted).toBeTruthy();
+      pending.resolve(success());
+      await vi.advanceTimersByTimeAsync(100);
+      expect(transport).toHaveBeenCalledTimes(1);
+    });
+
+    const deck = (episode: number) => new Response(`<a class="watch" data-episode-id="${episode}" data-full-title="North" data-type="episode"></a>`);
+    it.each(['eviction', 'switch'] as const)('handles intentional On Deck cancellation after %s without a failure notification', async event => {
+      expect.assertions(5);
+      const store = useProgressStore();
+      const old = deferred<Response>();
+      transport.mockReturnValueOnce(old.promise);
+      const read = store.fetchProgress();
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(store.loading).toBeTruthy();
+      const stop = { eviction: TraktService.evict.progress.deck, switch: interrupt.switch };
+      await stop[event]();
+      await expect(read).resolves.toBeUndefined();
+      old.resolve(deck(501));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(store.progress).toStrictEqual([]);
+      expect(store.loading).toBeFalsy();
+      expect(NotificationService.error).not.toHaveBeenCalled();
+    });
+
+    it('never restores an older On Deck response after a removal', async () => {
+      expect.assertions(5);
+      const old = deferred<Response>();
+      transport.mockReturnValueOnce(old.promise);
+      const first = TraktService.progress.onDeck().catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(transport).toHaveBeenCalledTimes(1);
+      transport.mockResolvedValueOnce(success());
+      await remove();
+      await expect(first).resolves.toBeInstanceOf(SnapshotInvalidated);
+      expect(transport.mock.calls[0][1]?.signal?.aborted).toBeTruthy();
+      old.resolve(deck(501));
+      await vi.advanceTimersByTimeAsync(100);
+      transport.mockResolvedValueOnce(deck(502));
+      await expect(TraktService.progress.onDeck()).resolves.toMatchObject([{ episodeId: '502' }]);
+      expect(transport).toHaveBeenCalledTimes(3);
+    });
+
+    it('never caches incomplete On Deck markup', async () => {
+      expect.assertions(3);
+      transport.mockResolvedValueOnce(new Response('<a class="watch" data-episode-id="501"></a>')).mockResolvedValueOnce(deck(502));
+      await expect(TraktService.progress.onDeck()).rejects.toThrow('Invalid On Deck response');
+      await expect(TraktService.progress.onDeck()).resolves.toMatchObject([{ episodeId: '502' }]);
+      expect(transport).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      { event: 'rotation', result: 'confirmed' },
+      { event: 'rotation', result: 'lost' },
+      { event: 'switch', result: 'confirmed' },
+      { event: 'switch', result: 'lost' },
+    ] as const)('expires saved History and On Deck across a $event during a $result removal', async ({ event, result }) => {
+      expect.assertions(7);
+      const play = (id: number) => ({ id, type: 'movie', movie: MOVIE, watched_at: '2026-03-01T04:05:06Z' });
+      const receiptDue = deferred<Response>();
+      transport
+        .mockResolvedValueOnce(Response.json([play(501), play(502)]))
+        .mockResolvedValueOnce(deck(501))
+        .mockReturnValueOnce(receiptDue.promise);
+      await TraktService.history({});
+      await TraktService.progress.onDeck();
+      await expect(TraktService.progress.onDeck()).resolves.toMatchObject([{ episodeId: '501' }]);
+      expect(transport).toHaveBeenCalledTimes(2);
+      const attempt = TraktService.remove.history({ ids: [501] }).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(transport.mock.calls[2][1]?.body).toBe('{"ids":[501]}');
+      await interrupt[event]();
+      const complete = {
+        confirmed: () => receiptDue.resolve(success()),
+        lost: () => receiptDue.reject(new TypeError('Connection dropped')),
+      };
+      complete[result]();
+      await attempt;
+      useAuthSettingsStore().destroyAuthStore();
+      disposePinia(pinia);
+      pinia = createPinia();
+      setActivePinia(pinia);
+      await useAuthSettingsStore().initAuthStore();
+      transport.mockResolvedValueOnce(Response.json([play(502)])).mockResolvedValueOnce(deck(502));
+      const history = await TraktService.history({});
+      expect(history.data.map(row => row.id)).toStrictEqual([502]);
+      await expect(TraktService.progress.onDeck()).resolves.toMatchObject([{ episodeId: '502' }]);
+      await expect(TraktService.progress.onDeck()).resolves.toMatchObject([{ episodeId: '502' }]);
+      expect(transport).toHaveBeenCalledTimes(5);
+    });
+
+    it.each(['confirmed', 'lost'] as const)('invalidates History and watched snapshots after a %s response', async outcome => {
+      expect.assertions(5);
+      const play = (id: number) => ({ id, type: 'movie', movie: MOVIE, watched_at: '2026-03-01T04:05:06Z' });
+      let rows = [play(501), play(502)];
+      const response = {
+        confirmed: async () => success(),
+        lost: async () => {
+          throw new TypeError('Connection dropped');
+        },
+      };
+      transport.mockImplementation(async (input, init) => {
+        if (init?.method === 'POST') {
+          rows = [play(502)];
+          return response[outcome]();
+        }
+        return Response.json(String(input).includes('history') ? rows : []);
+      });
+      const read = async () => Promise.all([TraktService.history({}), TraktService.progress.movie.watched()]);
+      await read();
+      await read();
+      expect(transport).toHaveBeenCalledTimes(2);
+      const expected = { confirmed: receipt, lost: new TypeError('Connection dropped') };
+      const result = await TraktService.remove.history({ ids: [501] }).catch((error: unknown) => error);
+      expect(result).toStrictEqual(expected[outcome]);
+      const [history] = await read();
+      expect(history.data.map(row => row.id)).toStrictEqual([502]);
+      expect(transport).toHaveBeenCalledTimes(5);
+      expect(transport.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
+    });
+  });
+});

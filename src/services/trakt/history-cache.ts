@@ -25,6 +25,10 @@ export class HistoryCache {
     this.pages = new ProfileSnapshots(owner, 'history');
   }
 
+  invalidateAfterEdit() {
+    return this.pages.invalidateAfterEdit();
+  }
+
   clear(clearAll?: () => Promise<unknown>) {
     return this.pages.clear(clearAll);
   }
