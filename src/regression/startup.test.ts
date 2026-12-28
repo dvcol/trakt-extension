@@ -1,4 +1,3 @@
-import { TraktClient } from '@dvcol/trakt-http-client';
 import { createPinia, disposePinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -180,15 +179,10 @@ describe('web startup', () => {
   it('#186 leaves both route gates recoverable after a failed offline refresh', async () => {
     expect.assertions(2);
     await saveSession(-1000);
-    const refresh = vi.spyOn(TraktClient.prototype, 'refreshToken').mockRejectedValue(new Error('offline'));
+    const refresh = vi.spyOn(TraktService, 'renewGrant').mockRejectedValue(new Error('offline'));
     const result = await boot();
     expect(refresh).toHaveBeenCalledTimes(1);
-    expect({ result, ...(await readiness()) }).toStrictEqual(
-      expectedOutcome({
-        baseline: { result: 'Account is not set', authReady: false, appReady: false, authenticated: false },
-        target: { result: 'ready', authReady: true, appReady: true, authenticated: false },
-      }),
-    );
+    expect({ result, ...(await readiness()) }).toStrictEqual({ result: 'ready', authReady: true, appReady: true, authenticated: false });
   });
 
   it('#216 permits recovery from unreadable local storage', async () => {

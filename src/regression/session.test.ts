@@ -105,15 +105,10 @@ describe('session persistence and request ownership', () => {
     expect.assertions(2);
     const saved = grant('first', -1000);
     await storage.sync.set(GRANT_KEY, saved);
-    const refresh = vi.spyOn(TraktClient.prototype, 'refreshToken').mockRejectedValue(new Error('offline'));
+    const refresh = vi.spyOn(TraktService, 'renewGrant').mockRejectedValue(new Error('offline'));
     const restored = await restoreSession();
     expect(refresh).toHaveBeenCalledTimes(1);
-    expect(restored).toStrictEqual(
-      expectedOutcome({
-        baseline: { outcome: 'Account is not set', ready: false, authenticated: false, saved: undefined },
-        target: { outcome: 'ready', ready: true, authenticated: false, saved },
-      }),
-    );
+    expect(restored).toStrictEqual({ outcome: 'ready', ready: true, authenticated: false, saved });
   });
 
   it('#223 keeps a valid saved session when the local storage write fails', async () => {
@@ -122,12 +117,7 @@ describe('session persistence and request ownership', () => {
     vi.spyOn(storage.sync, 'set').mockRejectedValueOnce(new DOMException('storage full', 'QuotaExceededError'));
     const restored = await restoreSession();
     expect(transport).not.toHaveBeenCalled();
-    expect(restored).toStrictEqual(
-      expectedOutcome({
-        baseline: { outcome: 'Account is not set', ready: false, authenticated: false, saved: undefined },
-        target: { outcome: 'ready', ready: true, authenticated: true, saved },
-      }),
-    );
+    expect(restored).toStrictEqual({ outcome: 'ready', ready: true, authenticated: true, saved });
   });
 
   it('#223 preserves a newer grant when an earlier refresh fails in another context', async () => {
@@ -135,7 +125,7 @@ describe('session persistence and request ownership', () => {
     await storage.sync.set(GRANT_KEY, grant('first', -1000));
     const started = deferred<void>();
     const pending = deferred<never>();
-    const refresh = vi.spyOn(TraktClient.prototype, 'refreshToken').mockImplementationOnce(() => {
+    const refresh = vi.spyOn(TraktService, 'renewGrant').mockImplementationOnce(() => {
       started.resolve();
       return pending.promise;
     });
@@ -149,12 +139,7 @@ describe('session persistence and request ownership', () => {
     }
     const restored = await restore;
     expect(refresh).toHaveBeenCalledTimes(1);
-    expect(restored).toStrictEqual(
-      expectedOutcome({
-        baseline: { outcome: 'Account is not set', ready: false, authenticated: false, saved: undefined },
-        target: { outcome: 'ready', ready: true, authenticated: true, saved },
-      }),
-    );
+    expect(restored).toStrictEqual({ outcome: 'ready', ready: true, authenticated: true, saved });
   });
 
   it.each([30000, 12 * HOUR])('reads activity after %i ms idle while the grant is valid', async idle => {
@@ -203,13 +188,13 @@ describe('session persistence and request ownership', () => {
   }
 
   it.each([
-    { profile: 'available', status: 200, active: 'second', first: 'first', second: 'updated' },
-    { profile: 'offline', status: 503, active: 'first', first: 'updated', second: 'second' },
-  ])('#211 saves a rotated grant to its initiating account with the profile service $profile', async ({ status, active, first, second }) => {
+    { profile: 'available', status: 200 },
+    { profile: 'offline', status: 503 },
+  ])('#211 saves a rotated grant to its initiating account with the profile service $profile', async ({ status }) => {
     expect.assertions(3);
     await storage.sync.set('settings.auth.second', grant('second', -1000));
     await storage.sync.set(SELECTION_KEY, 'second');
-    const refresh = vi.spyOn(TraktClient.prototype, 'refreshToken');
+    const refresh = vi.spyOn(TraktService, 'renewGrant');
     mockRotation({ username: 'second', name: 'second', status });
     const auth = useAuthSettingsStore();
     await auth.initAuthStore();
@@ -217,12 +202,11 @@ describe('session persistence and request ownership', () => {
     const secondSaved = await storage.sync.get<ReturnType<typeof grant>>('settings.auth.second');
     expect(refresh).toHaveBeenCalledTimes(1);
     expect(transport).toHaveBeenCalledTimes(2);
-    expect({ active: auth.user, first: firstSaved?.trakt.access_token, second: secondSaved?.trakt.access_token }).toStrictEqual(
-      expectedOutcome({
-        baseline: { active, first, second },
-        target: { active: 'second', first: 'first', second: 'updated' },
-      }),
-    );
+    expect({ active: auth.user, first: firstSaved?.trakt.access_token, second: secondSaved?.trakt.access_token }).toStrictEqual({
+      active: 'second',
+      first: 'first',
+      second: 'updated',
+    });
   });
 
   it('#183 keeps the selected profile when the display name differs from the username', async () => {
@@ -233,12 +217,7 @@ describe('session persistence and request ownership', () => {
     await auth.initAuthStore();
     expect(transport).toHaveBeenCalledTimes(2);
     const profile = useUserSettingsStore().userSetting?.user?.username;
-    expect({ active: auth.user, profile }).toStrictEqual(
-      expectedOutcome({
-        baseline: { active: 'Example Viewer', profile: undefined },
-        target: { active: 'first', profile: 'first' },
-      }),
-    );
+    expect({ active: auth.user, profile }).toStrictEqual({ active: 'first', profile: 'first' });
   });
 
   it('#224 persists the active profile before acknowledging a switch', async () => {

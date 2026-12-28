@@ -8,7 +8,7 @@ import type { UserSetting } from '~/models/trakt-service.model';
 
 import { Logger } from '~/services/logger.service';
 import { TraktService } from '~/services/trakt.service';
-import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
+import { useAuthSettingsStore, useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
 import { debounce } from '~/utils/debounce.utils';
 
@@ -76,7 +76,8 @@ export const useUserSettingsStore = defineStore(UserStoreConstants.Store, () => 
     return _settings;
   };
 
-  const fetchUserSettings = async (isStaging: boolean = TraktService.isStaging) => {
+  const fetchUserSettings = async (isStaging: boolean = TraktService.isStaging, current = useAuthSettingsStore().sessionOwner()) => {
+    const owner = user.value;
     if (loading.settings) {
       Logger.warn('User settings are already loading', { user: user.value });
     }
@@ -86,9 +87,10 @@ export const useUserSettingsStore = defineStore(UserStoreConstants.Store, () => 
     loading.settings = true;
     try {
       const _settings = await TraktService.getUserSettings();
-      return await setUserSetting({ ..._settings, isStaging });
-    } catch (err) {
-      Logger.error('Failed to refresh user settings', { user: user.value, err });
+      if (!current() || !_settings?.user?.username) return;
+      return await setUserSetting({ ..._settings, isStaging }, owner);
+    } catch {
+      Logger.error('Failed to refresh user settings');
     } finally {
       loading.settings = false;
     }
