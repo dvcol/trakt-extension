@@ -18,14 +18,23 @@ const i18n = useI18n('calendar');
 
 const { footerOpen } = useAppStateStoreRefs();
 
-const { loading, progress, failed, filter, center, filteredCalendar, invalidation } =
-  useCalendarStoreRefs();
-const { fetchCalendar } = useCalendarStore();
+const {
+  loading,
+  progress,
+  failed,
+  filter,
+  center,
+  today,
+  replacing,
+  filteredCalendar,
+  invalidation,
+} = useCalendarStoreRefs();
+const { fetchCalendar, syncDay } = useCalendarStore();
 
 const list = useListScroll(filteredCalendar, 'date');
 
 const { centerItem, centerIsToday, scrolledOut, recenterIcon, onScrollIntoOutOfView } =
-  useCenterButton({ list, center });
+  useCenterButton({ list, center, today });
 
 const { listRef, onClick, onScrollTop, onScrollBottom, reload, refresh, retry } =
   useCalendar({
@@ -33,6 +42,8 @@ const { listRef, onClick, onScrollTop, onScrollBottom, reload, refresh, retry } 
     centerItem,
     fetchData: fetchCalendar,
     failed,
+    filter,
+    replacing,
   });
 
 const { getImageSettings } = useExtensionSettingsStore();
@@ -41,6 +52,8 @@ const imageSettings = getImageSettings(Route.Calendar);
 const { run, onPendingScroll } = useCalendarRoute({
   edges: { start: onScrollTop, end: onScrollBottom },
   center,
+  syncDay,
+  replacing,
   rows: filteredCalendar,
   filter,
   loading,

@@ -2,13 +2,13 @@ import { onActivated, onBeforeMount, onDeactivated, onScopeDispose, watch, type 
 
 import type { CalendarDirection, CalendarEdge } from './use-calendar-window';
 
-import { dayKey } from '~/models/calendar-day.model';
 import { Logger } from '~/services/logger.service';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
-import { useActiveAndDocumentVisible } from '~/utils/store.utils';
 
 type Options = {
   center: Ref<Date>;
+  syncDay: () => void;
+  replacing: Ref<boolean>;
   rows: Ref<readonly unknown[]>;
   loading: Ref<boolean>;
   reload: () => Promise<void>;
@@ -20,9 +20,9 @@ type Options = {
 };
 
 /** Keep a cached route detached while hidden, then load the current profile once it is ready. */
-export function useCalendarRoute({ center, rows, loading, reload, refresh, edges, filter, invalidation, scrolledOut }: Options) {
+export function useCalendarRoute({ center, syncDay, replacing, rows, loading, reload, refresh, edges, filter, invalidation, scrolledOut }: Options) {
   const { user, isAuthenticated } = useAuthSettingsStoreRefs();
-  let active = true;
+  let active = false;
   type Demand = { edge?: CalendarEdge };
   let demand: Demand | undefined;
   const onPendingScroll = (edge?: CalendarEdge) => {
@@ -31,7 +31,7 @@ export function useCalendarRoute({ center, rows, loading, reload, refresh, edges
   const cancel = () => {
     demand = undefined;
   };
-  const canLoad = () => active && isAuthenticated.value && !loading.value;
+  const canLoad = () => active && !document.hidden && !filter?.value && isAuthenticated.value && !loading.value;
   /** The store records and reports read failures. DOM and lifecycle callbacks have no consumer for a rejected read. */
   const run = async (request: () => Promise<unknown>, direction: CalendarDirection = 'reload'): Promise<void> => {
     if (!canLoad()) return;
@@ -50,12 +50,42 @@ export function useCalendarRoute({ center, rows, loading, reload, refresh, edges
   };
   const load = () => run(reload);
 
-  // Mount the virtual list in its loading state so the first scroll has a target.
-  onBeforeMount(load);
+  // Timers can be suspended indefinitely in an installed PWA. Recheck the civil day on wake.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const schedule = () => {
+    clearTimeout(timer);
+    if (!active || document.hidden) return;
+    syncDay();
+    const now = new Date();
+    const midnight = new Date(now);
+    midnight.setHours(24, 0, 0, 0);
+    timer = setTimeout(schedule, midnight.getTime() - now.getTime());
+  };
+  const visible = () => {
+    schedule();
+    if (document.hidden) return cancel();
+    return run(refresh);
+  };
+  const show = (event: PageTransitionEvent) => {
+    if (event.persisted) visible();
+  };
+  const attach = () => {
+    active = true;
+    document.addEventListener('visibilitychange', visible);
+    window.addEventListener('pageshow', show);
+    schedule();
+  };
   const detach = () => {
     active = false;
     cancel();
+    clearTimeout(timer);
+    document.removeEventListener('visibilitychange', visible);
+    window.removeEventListener('pageshow', show);
   };
+  onBeforeMount(() => {
+    attach();
+    return load();
+  });
   onDeactivated(detach);
   onScopeDispose(detach);
   if (filter) watch(filter, cancel, { flush: 'sync' });
@@ -68,20 +98,22 @@ export function useCalendarRoute({ center, rows, loading, reload, refresh, edges
   );
   onActivated(() => {
     if (active) return;
-    active = true;
-    if (!rows.value.length || invalidation?.value) return load();
+    attach();
+    if (!rows.value.length || replacing.value || invalidation?.value) return load();
   });
   watch([user, isAuthenticated], load, { flush: 'sync' });
-  watch(() => dayKey(center.value), load);
+  watch(center, () => {
+    cancel();
+    return load();
+  });
   if (invalidation)
-    watch(invalidation, dirty => {
+    watch([invalidation, () => !!filter?.value, () => !!scrolledOut?.value], ([dirty, filtering, away], [previous]) => {
       if (!dirty) return;
-      cancel();
-      if (!scrolledOut?.value) return load();
+      if (dirty !== previous) cancel();
+      // The visible rows still belong to the previous day during a replacement.
+      // An off-screen anchor for that window must not prevent the new day from loading.
+      if (!filtering && (replacing.value || !away)) return load();
     });
 
-  useActiveAndDocumentVisible({
-    onVisible: () => run(refresh),
-  });
   return { run, onPendingScroll };
 }

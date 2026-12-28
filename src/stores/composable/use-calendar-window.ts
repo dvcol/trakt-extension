@@ -1,6 +1,8 @@
 import { DateUtils } from '@dvcol/common-utils/common/date';
 import { computed, onScopeDispose, reactive, ref, shallowRef, watch, type Ref } from 'vue';
 
+import { useCalendarSelection } from './use-calendar-selection';
+
 import { dayKey } from '~/models/calendar-day.model';
 import { ErrorService } from '~/services/error.service';
 import { Logger } from '~/services/logger.service';
@@ -17,7 +19,6 @@ type Interval = { startDate: Date; endDate: Date; days: number };
 type Page = { start: Date; end: Date; rows: CalendarItem[] };
 type Options = {
   source: 'calendar' | 'releases';
-  center: Ref<Date>;
   weeks: Ref<number>;
   canRead?: () => boolean;
   read: (range: Interval, signal: AbortSignal, retry: boolean) => Promise<CalendarItem[]>;
@@ -32,9 +33,11 @@ function midnight(value: Date) {
 }
 
 /** A page owns [start, end). Its rows and both boundaries enter the committed window together. */
-function useCalendarWindow({ source, center, weeks, read, canRead }: Options) {
+function useCalendarWindow({ source, weeks, read, canRead }: Options) {
   const days = computed(() => weeks.value * 14);
-  const initial = computed(() => midnight(DateUtils.weeks.previous(weeks.value, center.value)));
+  const replacing = ref(false);
+  const { apply, ...selection } = useCalendarSelection(replace, canRead);
+  const initial = computed(() => midnight(DateUtils.weeks.previous(weeks.value, selection.center.value)));
   const pages = shallowRef<Page[]>([]);
   const first = computed(() => pages.value[0]?.start ?? initial.value);
   const after = computed(() => pages.value.at(-1)?.end ?? DateUtils.next(days.value, initial.value));
@@ -56,8 +59,10 @@ function useCalendarWindow({ source, center, weeks, read, canRead }: Options) {
   if (canRead)
     watch(
       canRead,
-      () => {
+      ready => {
         if (current) current.queued = undefined;
+        // A filter can take effect in the same tick as a pick and prevent its first load.
+        if (ready && replacing.value && !loading.value && !failed.value) apply();
       },
       { flush: 'sync' },
     );
@@ -72,11 +77,16 @@ function useCalendarWindow({ source, center, weeks, read, canRead }: Options) {
     delayed.value = false;
   };
 
-  const reset = () => {
+  function replace() {
     cancel();
-    pages.value = [];
+    replacing.value = true;
     failures.value = [];
     clearProxy(errors);
+  }
+
+  const reset = () => {
+    replace();
+    pages.value = [];
   };
 
   const rows = computed(() => pages.value.flatMap(page => page.rows));
@@ -93,7 +103,7 @@ function useCalendarWindow({ source, center, weeks, read, canRead }: Options) {
   function starts(mode: CalendarDirection) {
     if (mode === 'start') return [DateUtils.previous(days.value, first.value)];
     if (mode === 'end') return [after.value];
-    return pages.value.length ? pages.value.map(page => page.start) : [initial.value];
+    return pages.value.length && !replacing.value ? pages.value.map(page => page.start) : [initial.value];
   }
 
   /** Only report success for a complete window that still belongs to this selection. */
@@ -127,6 +137,7 @@ function useCalendarWindow({ source, center, weeks, read, canRead }: Options) {
       if (mode === 'start') pages.value = [...next, ...pages.value];
       else if (mode === 'end') pages.value = [...pages.value, ...next];
       else pages.value = next;
+      replacing.value = false;
       next.forEach(page => {
         delete errors[dayKey(page.start)];
       });
@@ -152,6 +163,7 @@ function useCalendarWindow({ source, center, weeks, read, canRead }: Options) {
   /** Serialize direct store calls. The opposite edge is independent of the first edge’s success. */
   async function fetchWindow(direction: CalendarDirection = 'reload') {
     const { signal } = lifetime;
+    if (replacing.value && direction !== 'reload') return;
     if (pending.value) {
       if (!current || current.queued || pending.value === 'reload' || direction === 'reload' || pending.value === direction) return;
       const active = current;
@@ -172,6 +184,8 @@ function useCalendarWindow({ source, center, weeks, read, canRead }: Options) {
   }
 
   return {
+    ...selection,
+    replacing,
     reset,
     cancel,
     fetchWindow,

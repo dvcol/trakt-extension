@@ -29,26 +29,21 @@ const { reverse } = defineProps({
 
 const i18n = useI18n('navbar', 'calendar');
 
-const { filter, center, loading } = useCalendarStoreRefs();
+const { filter, center, savedCenter, loading } = useCalendarStoreRefs();
 const { clearState } = useCalendarStore();
 
 const debouncedSearch = useDebouncedSearch(filter);
 
 const pickerValue = computed({
-  get: () => center.value.getTime(),
-  set: (value: number) => {
-    if (!value) return clearState();
-    const newDate = value ? new Date(value) : new Date();
-    if (newDate.toLocaleDateString() === center.value.toLocaleDateString()) return;
-    return clearState(newDate);
+  get: () => (savedCenter.value ?? center.value).getTime(),
+  set: (value: number | null) => {
+    if (value === null) return clearState();
+    clearState(new Date(value));
   },
 });
 
 const external = computed(() => {
-  if (pickerValue.value) {
-    return ResolveExternalLinks.trakt.calendar(dayKey(new Date(pickerValue.value)));
-  }
-  return ResolveExternalLinks.trakt.calendar();
+  return ResolveExternalLinks.trakt.calendar(dayKey(new Date(pickerValue.value)));
 });
 
 const placement = computed(() => (reverse ? 'top' : 'bottom'));
