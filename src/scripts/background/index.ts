@@ -44,7 +44,12 @@ try {
 try {
   onContextMenuClicked(async (info, tab) => {
     if (isContextMenuId(info.menuItemId)) {
-      return ContextMenusHooks[info.menuItemId](info, tab);
+      try {
+        await ContextMenusHooks[info.menuItemId](info, tab);
+      } catch (error) {
+        console.error('Failed to open the context menu selection', error);
+      }
+      return;
     }
     console.error('Unknown context menu event', info);
   });

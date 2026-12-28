@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp, effectScope, nextTick, ref } from 'vue';
 import { createMemoryHistory, createRouter as createMemoryRouter } from 'vue-router';
 
-import { deferred, expectedOutcome } from './fixtures';
+import { deferred } from './fixtures';
 
 import type { Pinia } from 'pinia';
 
@@ -18,7 +18,11 @@ import { useSearchStore } from '~/stores/data/search.store';
 import { useRouterStore } from '~/stores/router.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
 
-const { openPopup, send } = vi.hoisted(() => ({ openPopup: vi.fn(), send: vi.fn() }));
+const { openPopup, send, queue } = vi.hoisted(() => ({ openPopup: vi.fn(), send: vi.fn(), queue: vi.fn() }));
+vi.mock('~/services/search-selection', async importOriginal => ({
+  ...(await importOriginal<typeof import('~/services/search-selection')>()),
+  queueSelection: queue,
+}));
 const initExtensionSettingsStore = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 const waitForAuth = vi.hoisted(() => vi.fn(() => Promise.resolve(true)));
 vi.mock('@dvcol/web-extension-utils/chrome/action', () => ({ openPopup }));
@@ -75,6 +79,8 @@ describe('navigation and Chrome selections', () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     localStorage.clear();
+    vi.unstubAllGlobals();
+    queue.mockReset();
     send.mockReset();
     openPopup.mockReset();
     initExtensionSettingsStore.mockClear();
@@ -245,20 +251,18 @@ describe('navigation and Chrome selections', () => {
   });
 
   it.each([true, false])('#228 opens the popup with receiver availability set to %s', async receiver => {
-    expect.assertions(2);
+    expect.assertions(4);
+    vi.stubGlobal('chrome', { windows: { getCurrent: vi.fn().mockResolvedValue({ id: 8 }) } });
     const missingReceiver = new Error('Could not establish connection. Receiving end does not exist.');
     send.mockImplementationOnce(() => (receiver ? Promise.resolve() : Promise.reject(missingReceiver)));
-    let completed = true;
-    try {
-      await ContextMenusHooks[ContextMenuId.OpenInSideTrakt](SELECTION);
-    } catch (error) {
-      if (error !== missingReceiver) throw error;
-      completed = false;
-    }
-    await expect(storage.local.get(RouterStorageKey.LastRoute)).resolves.toStrictEqual(SEARCH);
-    expect({ completed, opened: openPopup.mock.calls.length }).toStrictEqual(
-      expectedOutcome({ baseline: { completed: receiver, opened: receiver ? 1 : 0 }, target: { completed: true, opened: 1 } }),
-    );
+    const original = { name: 'calendar' };
+    await storage.local.set(RouterStorageKey.LastRoute, original);
+    const opening = ContextMenusHooks[ContextMenuId.OpenInSideTrakt](SELECTION);
+    expect(openPopup).toHaveBeenCalledTimes(1);
+    await opening;
+    expect(queue).toHaveBeenCalledExactlyOnceWith({ surface: 'popup', windowId: 8 }, { text: SELECTION.selectionText, opened: undefined });
+    expect(send).not.toHaveBeenCalled();
+    await expect(storage.local.get(RouterStorageKey.LastRoute)).resolves.toStrictEqual(original);
   });
 
   it.each(['before', 'after'])('#228 applies a search selection routed %s the toolbar mounts', async timing => {
@@ -270,6 +274,7 @@ describe('navigation and Chrome selections', () => {
     await router.push(timing === 'before' ? SEARCH : { name: 'search' });
     await router.isReady();
     const store = useSearchStore();
+    await store.initSearchStore();
     const wrapper = shallowMount(SearchNavbar, { global: { plugins: [router] } });
     try {
       if (timing === 'after') await router.push(SEARCH);
@@ -277,9 +282,7 @@ describe('navigation and Chrome selections', () => {
       await vi.advanceTimersByTimeAsync(5000);
       expect(router.currentRoute.value.query.search).toBe(SELECTION.selectionText);
       const applied = { text: SELECTION.selectionText, saved: true };
-      expect({ text: store.search, saved: store.history.has(SELECTION.selectionText) }).toStrictEqual(
-        expectedOutcome({ baseline: timing === 'before' ? { text: '', saved: false } : applied, target: applied }),
-      );
+      expect({ text: store.search, saved: store.history.has(SELECTION.selectionText) }).toStrictEqual(applied);
     } finally {
       wrapper.unmount();
     }

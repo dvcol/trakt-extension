@@ -37,7 +37,15 @@ vi.mock('~/stores/data/lists.store', () => ({
 vi.mock('~/stores/data/search.store', () => ({
   SupportedSearchType: ['movie'],
   useSearchStore: () => ({ fetchSearchResults: vi.fn(), addToHistory: vi.fn(), recordBlur: vi.fn() }),
-  useSearchStoreRefs: () => ({ search, types: ref(['movie']), query: ref(false), pageSize, loading: ref(false), history: ref(new Set()) }),
+  useSearchStoreRefs: () => ({
+    search,
+    selectionVersion: ref(0),
+    types: ref(['movie']),
+    query: ref(false),
+    pageSize,
+    loading: ref(false),
+    history: ref(new Set()),
+  }),
 }));
 vi.mock('~/settings/external.links', () => ({
   ResolveExternalLinks: { trakt: { calendar: () => '', history: () => '', watchlist: () => '', query: () => '' } },

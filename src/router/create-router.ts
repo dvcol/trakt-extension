@@ -1,3 +1,4 @@
+import { getActivePinia } from 'pinia';
 import { watch } from 'vue';
 
 import { createRouter as createVueRouter, createWebHashHistory, isNavigationFailure, NavigationFailureType, START_LOCATION } from 'vue-router';
@@ -10,7 +11,9 @@ import type { DefineOption } from '~/web/define-component';
 
 import { Route } from '~/models/router.model';
 import { routes } from '~/router/routes';
+import { observeSelections, selectionRoute } from '~/services/search-selection';
 import { useAppStateStoreRefs } from '~/stores/app-state.store';
+import { useSearchStore } from '~/stores/data/search.store';
 import { useRouterStore } from '~/stores/router.store';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { useExtensionSettingsStore, useExtensionSettingsStoreRefs } from '~/stores/settings/extension.store';
@@ -150,6 +153,9 @@ export const createRouter = ({ baseName = '', baseUrl = import.meta.env.BASE_URL
     }
   }
 
+  const pinia = getActivePinia();
+  let selectedAtLogin: string[] = [];
+
   router.afterEach(async (to, from, failure) => {
     if (signal?.aborted || startupFailure.value) return;
     if (failure) {
@@ -165,9 +171,24 @@ export const createRouter = ({ baseName = '', baseUrl = import.meta.env.BASE_URL
       return;
     }
     pendingRoot = false;
+    const selection = to.redirectedFrom?.name === selectionRoute ? to.redirectedFrom.query.search : undefined;
+    if (to.name === Route.Login && typeof selection === 'string') {
+      selectedAtLogin.push(selection);
+      return;
+    }
+    const resumeSelections = from.name === Route.Login && from.query.redirect === to.fullPath ? selectedAtLogin : [];
+    selectedAtLogin = [];
     if (!isAuthenticated.value || to.name === Route.Login) return;
     const owner = owners.get(to);
     if (!owner || owner !== user.value) return;
+    // A selected title belongs only to the opened view, including a sign-in completed in that same view.
+    if (to.name === Route.Search && (typeof selection === 'string' || resumeSelections.length)) {
+      to.meta.selectedText = true;
+      const store = useSearchStore(pinia);
+      resumeSelections.forEach(text => store.selectText(text));
+      if (typeof selection === 'string') store.selectText(selection);
+      return;
+    }
     // Only completed direct choices can replace a saved destination. Filter automatic redirects as well.
     if (to.redirectedFrom) {
       const panel = restored;
@@ -184,6 +205,16 @@ export const createRouter = ({ baseName = '', baseUrl = import.meta.env.BASE_URL
       console.warn('Could not save the last route.');
     }
   });
+
+  if (view && !view.web && signal) {
+    // A redirect delivers the text to a completed navigation without putting it into history or the saved route.
+    router.addRoute({ name: selectionRoute, path: `${baseName}/open-selection`, redirect: { name: Route.Search, query: {} } });
+    observeSelections({ view, signal }, async text => {
+      await router.push({ name: selectionRoute, query: { search: text }, force: true });
+    }).catch(() => {
+      if (!signal.aborted) console.error('Unable to receive search selections.');
+    });
+  }
 
   return router;
 };

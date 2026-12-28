@@ -64,7 +64,8 @@ const { reverse } = defineProps({
 });
 
 const { fetchSearchResults, addToHistory, recordBlur } = useSearchStore();
-const { search, types, query, pageSize, loading, history } = useSearchStoreRefs();
+const { search, types, query, pageSize, loading, history, selectionVersion } =
+  useSearchStoreRefs();
 
 const typeOptions = ref<TraktSearchType[]>(SupportedSearchType);
 
@@ -76,7 +77,7 @@ const {
 } = useDebouncedSearch(search, {
   delay: 1000,
   minimum: minSearchLength,
-  reset: [user, isAuthenticated],
+  reset: [user, isAuthenticated, selectionVersion],
 });
 const external = computed(() => ResolveExternalLinks.trakt.query(debouncedSearch.value));
 
@@ -225,7 +226,7 @@ const placement = computed(() => (reverse ? 'top' : 'bottom'));
 // A blur of an already submitted edit must not move that title ahead of a newer search elsewhere.
 let submission: ReturnType<typeof addToHistory> | undefined;
 watch(
-  [debouncedSearch, user, isAuthenticated],
+  [debouncedSearch, user, isAuthenticated, selectionVersion],
   () => {
     submission = undefined;
   },
@@ -280,13 +281,13 @@ const searchInput = computed(() => {
 
 const route = useRoute();
 const watching = watch(
-  () => route.query,
-  () => {
-    const _search = route?.query?.search;
-    if (typeof _search !== 'string') return;
-    search.value = _search.trim();
+  () => route.query.search,
+  value => {
+    if (typeof value !== 'string') return;
+    commit(value.trim());
     return saveEdit(search.value);
   },
+  { immediate: true },
 );
 onActivated(watching.resume);
 onDeactivated(watching.pause);

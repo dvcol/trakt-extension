@@ -608,4 +608,29 @@ describe('search toolbar', () => {
     await view.input().setValue('');
     expect([...view.external().searchParams]).toStrictEqual([['query', '']]);
   });
+  it.each(['Later', 'X', ''])('#228 keeps focus when editing a selected title to "%s"', async value => {
+    expect.assertions(3);
+    onTestFinished(stubScroll());
+    store.selectText('Arrival');
+    await nextTick();
+    const input = view.input().element;
+    input.focus();
+    await view.input().setValue(value);
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(view.input().element.value).toBe(value);
+    expect(store.search).toBe(value);
+    expect(document.activeElement).toBe(input);
+  });
+  it('#228 retires an unfinished draft when the same title is selected again', async () => {
+    expect.assertions(4);
+    store.selectText('Arrival');
+    await vi.advanceTimersByTimeAsync(10);
+    await view.input().setValue('Draft');
+    store.selectText('Arrival');
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(view.input().element.value).toBe('Arrival');
+    expect(store.search).toBe('Arrival');
+    expect(search).toHaveBeenCalledTimes(2);
+    expect([...store.history]).toStrictEqual(['Arrival']);
+  });
 });

@@ -1,5 +1,6 @@
 <script lang="ts" setup>
 import { onActivated } from 'vue';
+import { useRoute } from 'vue-router';
 
 import FloatingButton from '~/components/common/buttons/FloatingButton.vue';
 import { useBackToTop } from '~/components/common/buttons/use-back-to-top';
@@ -35,7 +36,11 @@ const { getImageSettings } = useExtensionSettingsStore();
 const imageSettings = getImageSettings(Route.Search);
 
 const refresh = () => fetchSearchResults().catch(() => false);
-onActivated(refresh);
+const route = useRoute();
+onActivated(() => {
+  // The pending selection has already started a read, even if the toolbar transition is still running.
+  if (!route.meta.selectedText) return refresh();
+});
 useActiveAndDocumentVisible({ onVisible: refresh });
 
 const list = useListScroll<SearchResult>(searchResults);
