@@ -34,7 +34,7 @@ import { useI18n } from '~/utils/i18n.utils';
 const i18n = useI18n('navbar', 'settings');
 const router = useRouter();
 
-const { auths } = useAuthSettingsStoreRefs();
+const { auths, user } = useAuthSettingsStoreRefs();
 const { userSetting, userSettings, userSettingLoading } = useUserSettingsStoreRefs();
 const { enabledRoutes } = useExtensionSettingsStoreRefs();
 
@@ -65,9 +65,9 @@ const { routes } = defineProps({
 });
 
 const users = computed(() => {
-  return Object.entries(userSettings.value).filter(
-    ([key, value]) =>
-      value && auths.value?.[key] && key !== username.value && key !== defaultUser,
+  return Object.keys(auths.value).filter(
+    key =>
+      auths.value[key]?.trakt?.access_token && key !== user.value && key !== defaultUser,
   );
 });
 
@@ -115,11 +115,12 @@ const options = computed<DropdownOption[]>(() => {
   if (!users.value.length) return [..._routes, ...baseOptions];
   return [
     ..._routes,
-    ...users.value.map(([key, value]) =>
+    ...users.value.map(key =>
       toOption(
         `user-${key}`,
-        (chromeRuntimeId && value?.user?.images?.avatar?.full) || IconAccount,
-        key,
+        (chromeRuntimeId && userSettings.value[key]?.user?.images?.avatar?.full) ||
+          IconAccount,
+        userSettings.value[key]?.user?.username ?? key,
         userSettingLoading.value,
       ),
     ),
@@ -134,7 +135,7 @@ const optionsReversed = computed(() =>
 
 const { loadUser, logout } = useLogout();
 
-const onSelect: DropdownProps['onSelect'] = async (key: string, { label }) => {
+const onSelect: DropdownProps['onSelect'] = async (key: string) => {
   switch (key) {
     case 'trakt':
       return createTab({
@@ -146,8 +147,8 @@ const onSelect: DropdownProps['onSelect'] = async (key: string, { label }) => {
       return logout();
     default:
       if (Object.values(Route).includes(key as Route)) return router.push({ name: key });
-      if (typeof label === 'string' && key.startsWith('user-')) {
-        return loadUser(label);
+      if (key.startsWith('user-')) {
+        return loadUser(key.slice('user-'.length));
       }
       Logger.error('Unknown key:', key);
   }

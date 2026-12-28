@@ -7,10 +7,9 @@ import type { TraktStats } from '@dvcol/trakt-http-client/models';
 import type { UserSetting } from '~/models/trakt-service.model';
 
 import { Logger } from '~/services/logger.service';
+import { clearProfile, profilePrefix, profileKey, readProfiles, writeProfile } from '~/services/trakt/profile-store';
 import { TraktService } from '~/services/trakt.service';
 import { useAuthSettingsStore, useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
-import { storage } from '~/utils/browser/browser-storage.utils';
-import { debounce } from '~/utils/debounce.utils';
 
 type UserSettings = Record<string, UserSetting>;
 type UserStats = Record<string, TraktStats>;
@@ -33,47 +32,26 @@ export const useUserSettingsStore = defineStore(UserStoreConstants.Store, () => 
 
   const loading = reactive<LoadingDictionaries>({});
 
-  const { user, isAuthenticated } = useAuthSettingsStoreRefs();
+  const { user, isAuthenticated, auths } = useAuthSettingsStoreRefs();
   const userSetting = computed(() => userSettings[user.value]);
   const userStat = computed(() => userStats[user.value]);
 
   const userStatLoading = computed(() => loading.stats?.[user.value]);
   const userSettingLoading = computed(() => loading.settings);
 
-  /**
-   * Save a specific userSettings to chrome storage
-   * @param setting
-   */
-  const syncSetUserSettings = debounce((setting: UserSetting) => {
-    if (!setting?.user?.name) return;
-    return storage.sync.set(`${UserStoreConstants.Store}.${encodeURIComponent(setting.user.name)}`, setting);
-  });
-
-  /**
-   * Clear a specific user from chrome storage
-   * @param account
-   */
-  const syncClearUserSettings = debounce((account?: string) => {
-    return storage.sync.remove(`${UserStoreConstants.Store}${account ? `.${encodeURIComponent(account)}` : ''}`);
-  });
-
-  /**
-   * Change the current user settings for a specific account
-   * @param _settings
-   * @param account
-   */
-  const setUserSetting = async (_settings: UserSetting = {}, account: string = _settings?.user?.username) => {
-    if (!account) throw new Error('Account is not set');
-    if (Object.keys(_settings).length < 1) {
-      delete userSettings[account];
-      syncClearUserSettings(account).catch(err => Logger.error('Failed to clear user settings', { account, err }));
-      return _settings;
+  const setUserSetting = async (settings: UserSetting = {}, account: string = settings.user?.username, current?: () => boolean) => {
+    if (!account || account === defaultUser || account in Object.prototype) throw new Error('Account is not set');
+    if (!Object.keys(settings).length) {
+      await clearProfile(account, () => {
+        delete userSettings[account];
+        delete userStats[account];
+      });
+      return settings;
     }
-
-    if (!userSettings[account]) userSettings[account] = {};
-    Object.assign(userSettings[account], _settings);
-    syncSetUserSettings(userSettings[account]).catch(err => Logger.error('Failed to set user settings', { account, err }));
-    return _settings;
+    const next = { ...userSettings[account], ...settings };
+    await writeProfile({ account, profile: next, current });
+    if (!current || current()) userSettings[account] = next;
+    return settings;
   };
 
   const fetchUserSettings = async (isStaging: boolean = TraktService.isStaging, current = useAuthSettingsStore().sessionOwner()) => {
@@ -88,7 +66,7 @@ export const useUserSettingsStore = defineStore(UserStoreConstants.Store, () => 
     try {
       const _settings = await TraktService.getUserSettings();
       if (!current() || !_settings?.user?.username) return;
-      return await setUserSetting({ ..._settings, isStaging }, owner);
+      return await setUserSetting({ ..._settings, isStaging }, owner, current);
     } catch {
       Logger.error('Failed to refresh user settings');
     } finally {
@@ -121,24 +99,31 @@ export const useUserSettingsStore = defineStore(UserStoreConstants.Store, () => 
     }
   };
 
-  /**
-   * Restore all users from chrome storage
-   */
-  const syncRestoreAllUsers = async () => {
-    const restored = await storage.sync.getAll<UserSettings>(`${UserStoreConstants.Store}.`);
-
-    Object.entries(restored).forEach(([account, settings]) => {
-      const _account = decodeURIComponent(account.replace(`${UserStoreConstants.Store}.`, ''));
-      if (!settings) return;
-      if (userSettings[_account]) return;
-      if (_account === defaultUser) return;
-      userSettings[_account] = {};
-      Object.assign(userSettings[_account], settings);
+  /** A legacy display-name slot can supply a missing profile. Never move a saved grant by guessing from its label. */
+  const syncRestoreAllUsers = async (signal?: AbortSignal) => {
+    const restored = await readProfiles(signal);
+    if (signal?.aborted) return;
+    Object.entries(restored).forEach(([key, settings]) => {
+      const slot = decodeURIComponent(key.slice(profilePrefix.length));
+      const username = settings?.user?.username;
+      if (!slot || slot === defaultUser || slot in Object.prototype || !settings) return;
+      if (typeof username !== 'string' || !username || username === defaultUser || username in Object.prototype) return;
+      if (username !== slot) {
+        if (settings.user?.name !== slot || !auths.value?.[username]) return;
+        if (restored[profileKey(username)]?.user?.username === username) return;
+      }
+      if (!userSettings[username]) userSettings[username] = settings;
     });
+    // Old releases also keyed some grants by display name. Resolve that identity from Trakt.
+    if (isAuthenticated.value && !userSetting.value && restored[profileKey(user.value)]) {
+      fetchUserSettings(TraktService.isStaging, useAuthSettingsStore().sessionOwner(signal)).catch(() =>
+        Logger.error('Unable to resolve the saved profile'),
+      );
+    }
   };
 
   const initUserStore = async (signal?: AbortSignal) => {
-    await syncRestoreAllUsers();
+    await syncRestoreAllUsers(signal);
     if (signal?.aborted) return;
 
     // Propagate user change to http service
