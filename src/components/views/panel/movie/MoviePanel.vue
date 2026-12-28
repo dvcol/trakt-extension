@@ -203,7 +203,7 @@ const titleUrl = computed(() => {
   });
 });
 
-const { watching, loading: checkinLoading } = useWatchingStoreRefs();
+const { watching, loading: checkinLoading, stale: watchStale } = useWatchingStoreRefs();
 const { progress } = useWatchingProgress(watching);
 const isWatching = computed(() => {
   if (!watching.value) return false;
@@ -231,7 +231,6 @@ const onCheckin = async (_cancel: boolean) => {
     }
   } catch (error) {
     Logger.error('Failed to checkin', { query, error });
-    NotificationService.error('Failed to checkin', error);
   }
 };
 
@@ -293,6 +292,7 @@ onMounted(() => {
       :watching="isWatching"
       :watch-progress="progress"
       :watch-loading="checkinLoading"
+      :watch-stale="watchStale"
       @on-list-update="onListUpdate"
       @on-collection-update="onCollectionUpdate"
       @on-watched-update="onWatchedUpdate"

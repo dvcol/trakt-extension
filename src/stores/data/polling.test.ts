@@ -10,7 +10,7 @@ import { computeNewArray } from '~/components/common/list/use-list-scroll';
 const { activity, watching, read, write } = vi.hoisted(() => ({ activity: vi.fn(), watching: vi.fn(), read: vi.fn(), write: vi.fn() }));
 const user = ref('first');
 const isAuthenticated = ref(true);
-vi.mock('~/services/trakt.service', () => ({ TraktService: { activity, checkin: { watching } } }));
+vi.mock('~/services/trakt.service', () => ({ TraktService: { activity, checkin: { lifetime: () => new AbortController().signal, watching } } }));
 vi.mock('~/stores/settings/auth.store', () => ({ useAuthSettingsStoreRefs: () => ({ user, isAuthenticated }) }));
 vi.mock('~/stores/settings/user.store', () => ({ useUserSettingsStore: () => ({ fetchUserSettings: vi.fn() }) }));
 vi.mock('~/utils/browser/browser-storage.utils', () => ({ storage: { local: { get: read, set: write } } }));

@@ -8,6 +8,8 @@ import type { RecursiveRecord } from '@dvcol/common-utils';
 import type { TraktApiParams, TraktApiRequest, TraktApiTemplate } from '@dvcol/trakt-http-client/models';
 import type { RateLimit } from '@dvcol/trakt-v2';
 
+import type { CheckinPayload } from '~/models/watching.model';
+
 import { historyId, type HistoryId } from '~/models/history-page.model';
 
 import { readRemovalBody } from '~/models/history-removal.model';
@@ -73,6 +75,23 @@ export class ProfileTraktClient extends TraktClient {
         const response = await request;
         if (response.status !== 200) throw new Error('Unexpected Trakt removal status');
         return await readRemovalBody(response);
+      } finally {
+        signal.removeEventListener('abort', cancel);
+      }
+    });
+  }
+
+  /** A 201 acknowledges the write. A subsequent body or polling failure must never prompt a second POST. */
+  async startViewing(query: CheckinPayload, signal: AbortSignal, submit: SubmitOnce) {
+    if (this.sharedQuota) await (await this.limits()).reserve(false, signal);
+    return submit(async () => {
+      const { method, url, opts, body } = this.checkin.add;
+      const request = super._call({ method, url, opts, body }, query, { cache: 'no-store', redirect: 'error' });
+      const cancel = () => request.cancel();
+      signal.addEventListener('abort', cancel, { once: true });
+      try {
+        const response = await request;
+        if (response.status !== 201) throw new Error('Unexpected Trakt check-in status');
       } finally {
         signal.removeEventListener('abort', cancel);
       }

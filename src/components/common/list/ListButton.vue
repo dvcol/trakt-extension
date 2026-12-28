@@ -15,6 +15,7 @@ const emit = defineEmits<{
 const onClick = (e: MouseEvent) => {
   e.preventDefault();
   e.stopPropagation();
+  if (e instanceof KeyboardEvent && e.repeat) return;
   emit('onClick', e);
 };
 </script>

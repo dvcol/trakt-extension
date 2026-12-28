@@ -1,4 +1,8 @@
 {
+  "watching__retry": {
+    "message": "Playback out of date. Refresh",
+    "description": "Retry reading the current viewing after a change. This does not repeat the change."
+  },
   "watching__movie": {
     "message": "Movie",
     "description": "Label for watching type movie."

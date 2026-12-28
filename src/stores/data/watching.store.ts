@@ -1,22 +1,17 @@
-import { wait } from '@dvcol/common-utils/common/promise';
 import { defineStore, storeToRefs } from 'pinia';
 
-import { computed, reactive, ref, watch } from 'vue';
-
-import type { TraktCheckinRequest } from '@dvcol/trakt-http-client/models';
+import { computed, ref, watch } from 'vue';
 
 import type { ListScrollItem } from '~/models/list-scroll.model';
 
 import { PollingIntervals } from '~/models/polling.model';
-import { listCheckinQuery, viewingMatch, type Watching, type Cancellation } from '~/models/watching.model';
+import { listCheckinQuery, viewingMatch, type Watching, type Cancellation, type CheckinPayload, type RefreshProgress } from '~/models/watching.model';
 
 import { Logger } from '~/services/logger.service';
-import { NotificationService } from '~/services/notification.service';
 import { TraktService } from '~/services/trakt.service';
 import { useSessionPoll } from '~/stores/composable/use-session-poll';
-import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
+import { useWatchingCommands } from '~/stores/composable/use-watching-commands';
 import { storage } from '~/utils/browser/browser-storage.utils';
-import { useI18n } from '~/utils/i18n.utils';
 
 const WatchingStoreConstants = {
   Store: 'data.watching',
@@ -26,11 +21,6 @@ const WatchingStoreConstants = {
 type WatchingState = {
   polling?: number;
   override?: boolean;
-};
-
-type override = {
-  checkin?: boolean;
-  cancel?: boolean;
 };
 
 // Browser timers use a signed 32-bit delay. Recheck long viewings without wrapping to a short timeout.
@@ -70,15 +60,10 @@ function useActiveViewing() {
 }
 
 export const useWatchingStore = defineStore(WatchingStoreConstants.Store, () => {
-  const loading = reactive<override>({});
   const watching = useActiveViewing();
 
   const polling = ref(WatchingStoreConstants.DefaultPolling);
   const override = ref(true);
-
-  const i18n = useI18n('watching');
-
-  const { isAuthenticated } = useAuthSettingsStoreRefs();
 
   const saveState = () =>
     storage.local.set<WatchingState>(WatchingStoreConstants.Store, {
@@ -94,90 +79,39 @@ export const useWatchingStore = defineStore(WatchingStoreConstants.Store, () => 
     if (restored?.override) override.value = restored.override;
   };
 
-  const {
-    init: initWatchingStore,
-    destroy: destroyWatchingStore,
-    refresh: fetchWatching,
-  } = useSessionPoll({
+  const unconfirmed = ref(false);
+  const poll = useSessionPoll({
     label: 'watching',
     interval: polling,
     restore: restoreState,
+    profile: account => TraktService.checkin.lifetime(account),
     read: (account, signal) => TraktService.checkin.watching(account, undefined, signal),
     apply: data => {
       watching.value = data;
+      unconfirmed.value = false;
     },
-    reset: () => {
-      watching.value = undefined;
-    },
+    reset,
   });
 
-  const cancel = async (confirmation?: Cancellation) => {
-    const action = confirmation?.target.action ?? watching.value?.action ?? 'checkin';
-    if (!isAuthenticated.value) {
-      Logger.error('Cannot cancel, user is not authenticated');
-      return;
-    }
-    if (loading.cancel) {
-      Logger.warn('Already cancelling');
-    }
-
-    loading.cancel = true;
-
-    Logger.debug('Cancelling');
-
+  // Interrupted reads also leave playback unknown. Only a fresh response can unlock another write.
+  const commands = useWatchingCommands(watching, async () => {
+    unconfirmed.value = true;
     try {
-      const response = await TraktService.checkin.cancel(confirmation);
-      if (confirmation && (!response || !confirmation.ownsSession())) return false;
-      NotificationService.message.success(i18n(`cancel_${action}_success`));
-      return true;
-    } catch (e) {
-      if (confirmation && !confirmation.ownsSession()) return false;
-      Logger.error('Failed to cancel');
-      NotificationService.error(i18n(`cancel_${action}_failed`), e);
-      throw e;
+      await poll.refreshAfterWrite();
     } finally {
-      loading.cancel = false;
-      if (!confirmation || confirmation.ownsSession()) await fetchWatching();
+      if (unconfirmed.value) watching.value = undefined;
     }
-  };
-
-  const checkin = async (query: TraktCheckinRequest, _override = override.value) => {
-    if (!isAuthenticated.value) {
-      Logger.error('Cannot check in, user is not authenticated');
-      return;
-    }
-    if (loading.checkin) {
-      Logger.warn('Already checking in');
-    }
-
-    loading.checkin = true;
-
-    Logger.debug('Checking in', query);
-
-    try {
-      await TraktService.checkin.checkin(query);
-      NotificationService.message.success(i18n('checkin_success'));
-    } catch (e) {
-      Logger.error('Failed to check in');
-      if (e instanceof Response && e?.status === 409) {
-        Logger.warn('Checkin already in progress');
-        if (_override) {
-          await wait(1000);
-          await cancel();
-          await wait(1000);
-          await checkin(query, false);
-        } else {
-          NotificationService.error(i18n('checkin_in_progress'), e);
-        }
-      } else {
-        NotificationService.error(i18n('checkin_failed'), e);
-        throw e;
-      }
-    } finally {
-      loading.checkin = false;
-      await fetchWatching();
-    }
-  };
+  });
+  function reset() {
+    commands.reset();
+    watching.value = undefined;
+    unconfirmed.value = false;
+  }
+  const stale = computed(() => unconfirmed.value && !commands.loading.value);
+  const cancel = (confirmation?: Cancellation, refresh?: RefreshProgress) =>
+    poll.stopped() || stale.value ? Promise.resolve(false) : commands.cancel(confirmation, refresh);
+  const checkin = (query: CheckinPayload, replace = override.value, refresh?: RefreshProgress) =>
+    poll.stopped() || stale.value ? Promise.resolve(false) : commands.checkin(query, replace, refresh);
 
   const isWatchingListItem = (item?: ListScrollItem) => viewingMatch(watching.value, listCheckinQuery(item)) === 'current';
 
@@ -198,11 +132,14 @@ export const useWatchingStore = defineStore(WatchingStoreConstants.Store, () => 
       },
     }),
     isWatching: computed(() => watching.value !== undefined),
-    cancelling: computed(() => loading.cancel),
-    checkingIn: computed(() => loading.checkin),
-    loading: computed(() => loading.cancel || loading.checkin),
-    initWatchingStore,
-    destroyWatchingStore,
+    stale,
+    refreshing: poll.loading,
+    cancelling: commands.cancelling,
+    checkingIn: commands.checkingIn,
+    loading: commands.loading,
+    initWatchingStore: poll.init,
+    destroyWatchingStore: poll.destroy,
+    fetchWatching: poll.refresh,
     checkin,
     cancel,
     isWatchingListItem,
