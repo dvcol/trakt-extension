@@ -2,7 +2,7 @@ import { createPinia, disposePinia, setActivePinia, storeToRefs } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp, h, nextTick, ref } from 'vue';
 
-import { deferred, expectedOutcome, MOVIE } from './fixtures';
+import { deferred, MOVIE } from './fixtures';
 
 import type { Pinia } from 'pinia';
 import type { Ref } from 'vue';
@@ -151,7 +151,7 @@ describe('activity and watching lifecycle', () => {
     const store = useWatchingStore();
     await store.initWatchingStore();
     expect(store.polling).toBe(0);
-    expect(store.override).toBe(expectedOutcome({ baseline: true, target: override }));
+    expect(store.override).toBe(override);
   });
 
   it('#207 expires a check-in even before the next poll', async () => {

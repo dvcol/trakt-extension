@@ -4,24 +4,14 @@ import { computed, ref, watch } from 'vue';
 
 import type { ListScrollItem } from '~/models/list-scroll.model';
 
-import { PollingIntervals } from '~/models/polling.model';
 import { listCheckinQuery, viewingMatch, type Watching, type Cancellation, type CheckinPayload, type RefreshProgress } from '~/models/watching.model';
 
-import { Logger } from '~/services/logger.service';
 import { TraktService } from '~/services/trakt.service';
 import { useSessionPoll } from '~/stores/composable/use-session-poll';
 import { useWatchingCommands } from '~/stores/composable/use-watching-commands';
-import { storage } from '~/utils/browser/browser-storage.utils';
+import { useWatchingPreferences } from '~/stores/composable/use-watching-preferences';
 
-const WatchingStoreConstants = {
-  Store: 'data.watching',
-  DefaultPolling: PollingIntervals.ThirtySeconds,
-} as const;
-
-type WatchingState = {
-  polling?: number;
-  override?: boolean;
-};
+const watchingKey = 'data.watching';
 
 // Browser timers use a signed 32-bit delay. Recheck long viewings without wrapping to a short timeout.
 const maxTimerDelay = 2_147_483_647;
@@ -59,31 +49,15 @@ function useActiveViewing() {
   return watching;
 }
 
-export const useWatchingStore = defineStore(WatchingStoreConstants.Store, () => {
+export const useWatchingStore = defineStore(watchingKey, () => {
   const watching = useActiveViewing();
-
-  const polling = ref(WatchingStoreConstants.DefaultPolling);
-  const override = ref(true);
-
-  const saveState = () =>
-    storage.local.set<WatchingState>(WatchingStoreConstants.Store, {
-      polling: polling.value,
-      override: override.value,
-    });
-
-  const restoreState = async (signal: AbortSignal) => {
-    const restored = await storage.local.get<WatchingState>(WatchingStoreConstants.Store);
-
-    if (signal.aborted) return;
-    if (restored?.polling !== undefined) polling.value = restored.polling;
-    if (restored?.override) override.value = restored.override;
-  };
+  const { polling, override, overrideSaveFailed, retryOverride, restore, replacement } = useWatchingPreferences(watchingKey);
 
   const unconfirmed = ref(false);
   const poll = useSessionPoll({
     label: 'watching',
     interval: polling,
-    restore: restoreState,
+    restore,
     profile: account => TraktService.checkin.lifetime(account),
     read: (account, signal) => TraktService.checkin.watching(account, undefined, signal),
     apply: data => {
@@ -110,27 +84,17 @@ export const useWatchingStore = defineStore(WatchingStoreConstants.Store, () => 
   const stale = computed(() => unconfirmed.value && !commands.loading.value);
   const cancel = (confirmation?: Cancellation, refresh?: RefreshProgress) =>
     poll.stopped() || stale.value ? Promise.resolve(false) : commands.cancel(confirmation, refresh);
-  const checkin = (query: CheckinPayload, replace = override.value, refresh?: RefreshProgress) =>
-    poll.stopped() || stale.value ? Promise.resolve(false) : commands.checkin(query, replace, refresh);
+  const checkin = (query: CheckinPayload, replace?: boolean, refresh?: RefreshProgress) =>
+    poll.stopped() || stale.value ? Promise.resolve(false) : commands.checkin(query, replacement(replace), refresh);
 
   const isWatchingListItem = (item?: ListScrollItem) => viewingMatch(watching.value, listCheckinQuery(item)) === 'current';
 
   return {
     watching,
-    polling: computed({
-      get: () => polling.value,
-      set: (value: number = WatchingStoreConstants.DefaultPolling) => {
-        polling.value = value;
-        saveState().catch(e => Logger.error('Failed to save watching state', e));
-      },
-    }),
-    override: computed({
-      get: () => override.value,
-      set: (value: boolean) => {
-        override.value = value;
-        saveState().catch(e => Logger.error('Failed to save watching state', e));
-      },
-    }),
+    polling,
+    override,
+    overrideSaveFailed,
+    retryOverride,
     isWatching: computed(() => watching.value !== undefined),
     stale,
     refreshing: poll.loading,
