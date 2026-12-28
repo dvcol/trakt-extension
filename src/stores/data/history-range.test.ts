@@ -5,6 +5,7 @@ import { ref } from 'vue';
 import { useHistoryStore } from './history.store';
 
 import { pickedDays } from '~/models/history-range.model';
+import { deferred } from '~/regression/fixtures';
 import { storage } from '~/utils/browser/browser-storage.utils';
 
 const { history } = vi.hoisted(() => ({ history: vi.fn() }));
@@ -38,6 +39,7 @@ describe('history date selection', () => {
   afterEach(() => {
     disposePinia(pinia);
     localStorage.clear();
+    vi.useRealTimers();
     vi.unstubAllEnvs();
     vi.resetAllMocks();
   });
@@ -107,6 +109,97 @@ describe('history date selection', () => {
       expect.any(AbortSignal),
       new Set(),
     );
+  });
+
+  it.each([
+    {
+      order: 'before',
+      until: async (gate: ReturnType<typeof deferred<never>>, reconnect: () => void) => {
+        gate.reject(new Error('offline'));
+        await vi.advanceTimersByTimeAsync(1);
+        reconnect();
+      },
+    },
+    {
+      order: 'after',
+      until: async (gate: ReturnType<typeof deferred<never>>, reconnect: () => void) => {
+        reconnect();
+        gate.reject(new Error('offline'));
+        await vi.advanceTimersByTimeAsync(1);
+      },
+    },
+  ])('recomputes day boundaries when an offline preload fails $order reconnect', async ({ until }) => {
+    expect.assertions(4);
+    vi.useFakeTimers();
+    const day = '2026-03-08';
+    await storage.local.set('data.history', { historyDays: { first: day, last: day }, init: true });
+    const held = deferred<never>();
+    history.mockReturnValueOnce(held.promise);
+    const store = await open();
+    expect(history.mock.calls[0][0]).toMatchObject({ start_at: '2026-03-07T23:00:00.000Z' });
+    await until(held, () => {
+      vi.stubEnv('TZ', 'America/Los_Angeles');
+      window.dispatchEvent(new Event('online'));
+    });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(history).toHaveBeenCalledTimes(2);
+    expect(history.mock.calls[1][0]).toMatchObject({ start_at: '2026-03-08T08:00:00.000Z', end_at: '2026-03-09T06:59:59.999Z' });
+    expect(store.historyStart?.toISOString()).toBe('2026-03-08T08:00:00.000Z');
+  });
+
+  it.each([
+    { action: 'changes', selection: days, start: '2026-12-10T23:00:00.000Z', end: '2026-12-16T22:59:59.999Z' },
+    { action: 'clears', selection: undefined, start: undefined, end: undefined },
+  ])('restores a filter the viewer $action offline after reconnecting', async ({ selection, start, end }) => {
+    expect.assertions(5);
+    vi.useFakeTimers();
+    const store = await open();
+    await store.setHistoryRange({ first: '2026-01-02', last: '2026-01-07' });
+    history.mockRejectedValueOnce(new Error('offline'));
+    await expect(store.setHistoryRange(selection)).rejects.toThrow('offline');
+    window.dispatchEvent(new Event('online'));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(history).toHaveBeenCalledTimes(3);
+    expect(history.mock.calls[2][0]).toMatchObject({ start_at: start, end_at: end });
+    const next = await reopen();
+    expect(next.historyStart?.toISOString()).toBe(start);
+    expect(next.historyEnd?.toISOString()).toBe(end);
+  });
+
+  it('remembers the new filter if a different local zone is active before the first failure', async () => {
+    expect.assertions(4);
+    vi.useFakeTimers();
+    const store = await open();
+    await store.setHistoryRange({ first: '2026-01-02', last: '2026-01-07' });
+    const held = deferred<never>();
+    history.mockReturnValueOnce(held.promise);
+    const selected = store.setHistoryRange(days);
+    vi.stubEnv('TZ', 'America/Los_Angeles');
+    window.dispatchEvent(new Event('online'));
+    held.reject(new Error('offline'));
+    await selected;
+    expect(history).toHaveBeenCalledTimes(3);
+    expect(store.historyStart?.toISOString()).toBe('2026-12-11T08:00:00.000Z');
+    const next = await reopen();
+    expect(next.historyStart?.toISOString()).toBe('2026-12-11T08:00:00.000Z');
+    expect(next.historyEnd?.toISOString()).toBe('2026-12-17T07:59:59.999Z');
+  });
+
+  it('preserves explicit instants on an automatic retry even if the caller changes its dates', async () => {
+    expect.assertions(3);
+    vi.useFakeTimers();
+    const store = await open();
+    const start = new Date('2026-12-09T15:22:11Z');
+    const end = new Date('2026-12-16T06:10:02Z');
+    history.mockRejectedValueOnce(new Error('offline'));
+    await expect(store.fetchHistory({ start, end, limit: 50 })).rejects.toThrow('offline');
+    vi.stubEnv('TZ', 'Asia/Tokyo');
+    start.setFullYear(2000);
+    end.setFullYear(2010);
+    window.dispatchEvent(new Event('online'));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(history).toHaveBeenCalledTimes(2);
+    expect(history.mock.calls[1][0]).toStrictEqual(history.mock.calls[0][0]);
   });
 
   it('upgrades a pair of earlier midnight values, including the epoch', async () => {
