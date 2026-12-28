@@ -5,23 +5,29 @@ import { useRouterStore } from '~/stores/router.store';
 import { chromeI18n, useI18nTranslate } from '~/utils/browser/browser-i18n.utils';
 
 let promise: Promise<Locales | void> | undefined;
-let hotReload = false;
+let stopHotReload: (() => void) | undefined;
 export const initLocalI18n = () => {
   const store = useI18nStore();
   const router = useRouterStore();
-  if (hotReload || promise) return { store, router, promise };
+  if (stopHotReload || promise) return { store, router, promise };
   if (import.meta.hot) {
     console.debug('Listening to i18n HMR changes');
-    import.meta.hot.send('fetch:i18n');
-    import.meta.hot.on('update:i18n', (data: { lang: string; locale: Locale }[]) => {
+    const update = (data: { lang: string; locale: Locale }[]) => {
       data?.forEach(({ lang, locale }) => store.addLocale(locale, lang, true));
-    });
-    hotReload = true;
+    };
+    import.meta.hot.on('update:i18n', update);
+    stopHotReload = () => import.meta.hot?.off('update:i18n', update);
+    import.meta.hot.send('fetch:i18n');
   } else if (!store.locales?.[store.lang]) {
-    promise = fetch(new URL(`${router.baseUrl ?? './'}_locales/${store.lang}/messages.json`, new URL(import.meta.url).origin))
+    const path = `${router.baseUrl ?? './'}_locales/${store.lang}/messages.json`;
+    const loading: Promise<Locales | void> = fetch(new URL(path, new URL(import.meta.url).origin))
       .then(r => r.json())
-      .then((locale: Locale) => store.addLocale(locale))
+      .then((locale: Locale) => {
+        /** A late action would reactivate the previous element's Pinia. */
+        if (promise === loading) return store.addLocale(locale);
+      })
       .catch(err => console.error(`Failed to fetch locale '${store.lang}'`, err));
+    promise = loading;
   }
 
   return { store, router, promise };
@@ -43,5 +49,6 @@ export const useI18n = (...roots: string[]): I18nFunction => {
 
 export const i18nTearDown = () => {
   promise = undefined;
-  hotReload = false;
+  stopHotReload?.();
+  stopHotReload = undefined;
 };

@@ -323,8 +323,9 @@ export const useListStore = defineStore(ListStoreConstants.Store, () => {
 
   const isListTypeLoading = (listType: ListTypes) => computed(() => typeLoading[listType]);
 
-  const initListStore = async () => {
+  const initListStore = async (signal?: AbortSignal) => {
     await restoreState();
+    if (signal?.aborted) return;
 
     watch(pageSize, async () => {
       await fetchListItems();

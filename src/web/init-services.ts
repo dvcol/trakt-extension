@@ -34,61 +34,71 @@ import { useUserSettingsStore } from '~/stores/settings/user.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
 import { i18nTearDown, initLocalI18n } from '~/utils/i18n.utils';
 
-const onVersionUpdate = async () => {
+const onVersionUpdate = async (signal?: AbortSignal) => {
   const versionUpdate = await storage.local.get<MessagePayload<typeof MessageType.VersionUpdate>>(MessageType.VersionUpdate);
-  if (!versionUpdate) return;
+  if (signal?.aborted || !versionUpdate) return;
 
   NotificationService.release(versionUpdate);
   await storage.local.remove(MessageType.VersionUpdate);
 };
 
-export const initServices = async (options: { option?: boolean; popup?: boolean; panel?: boolean; web?: boolean } = {}) => {
-  await useLogStore().initLogStore();
+/** A replacement element can own the active Pinia after any await. Stop before looking up another store. */
+export const initServices = async (options: { option?: boolean; popup?: boolean; panel?: boolean; web?: boolean } = {}, signal?: AbortSignal) => {
+  await useLogStore().initLogStore(signal);
+  if (signal?.aborted) return;
 
   const { setAppReady } = useAppStateStore();
 
-  await useAuthSettingsStore().initAuthStore();
-  await useUserSettingsStore().initUserStore();
+  await useAuthSettingsStore().initAuthStore(signal);
+  if (signal?.aborted) return;
+  await useUserSettingsStore().initUserStore(signal);
+  if (signal?.aborted) return;
 
   await Promise.all([
     // init custom links
     useLinksStore().initLinksStore(),
     // init extension settings
-    useExtensionSettingsStore().initExtensionSettingsStore(),
+    useExtensionSettingsStore().initExtensionSettingsStore(signal),
   ]);
+  if (signal?.aborted) return;
 
   await initLocalI18n().promise;
+  if (signal?.aborted) return;
 
-  await useActivityStore().initActivityStore();
+  await useActivityStore().initActivityStore(signal);
+  if (signal?.aborted) return;
 
   await Promise.all([
     useImageStore().initImageStore(),
-    useListsStore().initListsStore(),
-    useListStore().initListStore(),
+    useListsStore().initListsStore(signal),
+    useListStore().initListStore(signal),
     useCalendarStore().initCalendarStore(),
     useReleasesStore().initReleasesStore(),
-    useHistoryStore().initHistoryStore(),
-    useSearchStore().initSearchStore(),
+    useHistoryStore().initHistoryStore(signal),
+    useSearchStore().initSearchStore(signal),
     useShowStore().initShowStore(),
-    useMovieStore().initMovieStore(),
+    useMovieStore().initMovieStore(signal),
     useContextMenuStore().initContextMenuStore(),
-    useWatchingStore().initWatchingStore(),
+    useWatchingStore().initWatchingStore(signal),
     useSimklStore().initSimklStore(),
   ]);
+  if (signal?.aborted) return;
 
   // requires calendarStore to be init
-  await useBadgeStore().initBadgeStore();
+  await useBadgeStore().initBadgeStore(signal);
+  if (signal?.aborted) return;
 
   setAppReady(true, options).catch(Logger.error);
 
   Logger.info(...Logger.colorize(LoggerColor.Success, Logger.timestamp, 'All services initialized!'));
 
-  onVersionUpdate().catch(Logger.error);
+  onVersionUpdate(signal).catch(Logger.error);
   TraktService.evict.clean().catch(Logger.error);
 };
 
 export const destroyServices = async () => {
-  await useAppStateStore().setAppReady(false);
+  /** Release shared listeners before another element can mount during the readiness reset. */
+  const reset = useAppStateStore().setAppReady(false);
 
   useLogStore().destroyLogStore();
   useAuthSettingsStore().destroyAuthStore();
@@ -103,4 +113,5 @@ export const destroyServices = async () => {
 
   i18nTearDown();
   Logger.info(...Logger.colorize(LoggerColor.Info, Logger.timestamp, 'All services destroyed!'));
+  await reset;
 };

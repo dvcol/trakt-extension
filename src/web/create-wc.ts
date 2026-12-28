@@ -1,48 +1,39 @@
-import { defineCustomElement, getCurrentInstance, h } from 'vue';
+import { createPinia, disposePinia, getActivePinia, setActivePinia } from 'pinia';
+import { defineCustomElement, getCurrentInstance, h, onUnmounted } from 'vue';
 
-import type { DevToolsHook, DevToolsHooks } from '@vue/devtools-kit';
-import type { Component, ComponentInternalInstance } from 'vue';
-import type { InitVueAppOption } from '~/web/init-vue-app';
+import type { Component } from 'vue';
+import type { DefineOption } from '~/web/define-component';
 
-import { initVueApp } from '~/web/init-vue-app';
+import { RouterService } from '~/services/router.service';
+import { destroyServices, initServices } from '~/web/init-services';
 
-type ComponentInstance = ComponentInternalInstance & { provides: ComponentInternalInstance['appContext']['provides'] };
+type ElementOptions = DefineOption & { name: string };
 
-declare global {
-  interface Window {
-    __VUE_DEVTOOLS_GLOBAL_HOOK__: DevToolsHook & { Vue: Component };
-  }
-}
-
-export const createElementInstance = (component: Component, { name, ...options }: InitVueAppOption & { name: string }) => {
+/** Install the router on the app that mounts the element so routed views share its shadow root. */
+export const createElementInstance = (component: Component, { name, ...options }: ElementOptions) => {
   return defineCustomElement({
     name,
     setup(props) {
-      const app = initVueApp(component, options);
+      const instance = getCurrentInstance();
+      if (!instance) throw new Error('Cannot initialize Side Trakt outside element setup.');
 
-      const inst = getCurrentInstance() as ComponentInstance;
-      if (inst) {
-        Object.assign(inst.appContext, app._context);
-        Object.assign(inst.provides, app._context.provides);
+      /** Store initialization registers lifecycle hooks and must run during setup. */
+      const { app } = instance.appContext;
+      const pinia = createPinia();
+      const startup = new AbortController();
+      app.use(pinia);
+      app.use(RouterService.init({ ...options, signal: startup.signal }));
 
-        // Add support for Vue Devtools
-        if (import.meta.env.DEV && window.__VUE_DEVTOOLS_GLOBAL_HOOK__) {
-          app._container = document.querySelector(name);
-          app._instance = inst;
-
-          const types = {
-            Comment: Symbol('v-cmt'),
-            Fragment: Symbol('v-fgt'),
-            Static: Symbol('v-stc'),
-            Text: Symbol('v-txt'),
-          };
-
-          window.__VUE_DEVTOOLS_GLOBAL_HOOK__.emit('app:init' as DevToolsHooks, app, app.version, types);
-          window.__VUE_DEVTOOLS_GLOBAL_HOOK__.Vue = app;
-
-          console.info('Vue Devtools is enabled.');
+      initServices(options.view, startup.signal).catch(error => console.error('Failed to initialize services.', error));
+      onUnmounted(async () => {
+        startup.abort();
+        try {
+          await destroyServices();
+        } finally {
+          disposePinia(pinia);
+          if (getActivePinia() === pinia) setActivePinia(undefined);
         }
-      }
+      });
 
       return () => h(component, props);
     },

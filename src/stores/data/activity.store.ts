@@ -177,8 +177,9 @@ export const useActivityStore = defineStore(ActivityStoreConstants.Store, () => 
   };
 
   let unsub: (() => void) | undefined;
-  const initActivityStore = async () => {
+  const initActivityStore = async (signal?: AbortSignal) => {
     await restoreState();
+    if (signal?.aborted) return;
 
     watch(activity, (next, prev) => {
       const _prev = prev?.[user.value];
@@ -195,6 +196,7 @@ export const useActivityStore = defineStore(ActivityStoreConstants.Store, () => 
         if (!polling.value) return;
         if (document.hidden) return;
         if (isAuthenticated.value) await fetchActivity();
+        if (signal?.aborted) return;
         interval.value = setInterval(() => {
           if (!isAuthenticated.value) return;
           return fetchActivity();

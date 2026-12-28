@@ -12,8 +12,24 @@ import { useRouterStore } from '~/stores/router.store';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { useExtensionSettingsStore, useExtensionSettingsStoreRefs } from '~/stores/settings/extension.store';
 
-export type RouterOptions = { baseName?: string; baseUrl?: string };
-export const createRouter = ({ baseName = '', baseUrl = import.meta.env.BASE_URL }: RouterOptions): Router => {
+/** An unmounted element can leave its readiness promise pending forever. */
+async function waitForGate(ready: Promise<boolean>, signal?: AbortSignal): Promise<boolean> {
+  if (!signal) return ready;
+  if (signal.aborted) return false;
+  let cancel: (() => void) | undefined;
+  const removed = new Promise<boolean>(resolve => {
+    cancel = () => resolve(false);
+    signal.addEventListener('abort', cancel, { once: true });
+  });
+  try {
+    return (await Promise.race([ready, removed])) && !signal.aborted;
+  } finally {
+    if (cancel) signal.removeEventListener('abort', cancel);
+  }
+}
+
+export type RouterOptions = { baseName?: string; baseUrl?: string; signal?: AbortSignal };
+export const createRouter = ({ baseName = '', baseUrl = import.meta.env.BASE_URL, signal }: RouterOptions): Router => {
   const { restoreRoute, restorePanel, defaultTab } = useExtensionSettingsStoreRefs();
   const { initExtensionSettingsStore } = useExtensionSettingsStore();
 
@@ -40,6 +56,7 @@ export const createRouter = ({ baseName = '', baseUrl = import.meta.env.BASE_URL
     history: createWebHashHistory(baseUrl),
     routes: [..._redirects, ..._routes],
   });
+  signal?.addEventListener('abort', () => router.options.history.destroy(), { once: true });
 
   watch(defaultTab, _default => {
     _redirects.forEach(r => {
@@ -54,12 +71,13 @@ export const createRouter = ({ baseName = '', baseUrl = import.meta.env.BASE_URL
   const { waitAppReady } = useAppStateStoreRefs();
   const { isAuthenticated, waitAuthReady } = useAuthSettingsStoreRefs();
   router.beforeResolve(async to => {
+    if (signal?.aborted) return false;
     if (!chromeRuntimeId && to.name === Route.Progress) return defaultTab.value;
 
     if (!to.path.startsWith(baseName)) return;
 
-    await waitAuthReady.value;
-    await waitAppReady.value;
+    if (!(await waitForGate(waitAuthReady.value, signal))) return false;
+    if (!(await waitForGate(waitAppReady.value, signal))) return false;
 
     if (!isAuthenticated.value && to.name !== Route.Login) {
       // redirect the user to the login page
@@ -70,18 +88,21 @@ export const createRouter = ({ baseName = '', baseUrl = import.meta.env.BASE_URL
   const { restoreLastRoute, setLastRoute } = useRouterStore();
 
   router.afterEach(async to => {
+    if (signal?.aborted) return;
     await setLastRoute(to);
   });
 
   restoreLastRoute().then(async _route => {
+    if (signal?.aborted) return;
     const isNotLogin = _route?.name && _route?.name !== Route.Login;
-    await initExtensionSettingsStore();
+    await initExtensionSettingsStore(signal);
+    if (signal?.aborted) return;
     if (!isNotLogin || !restoreRoute.value) {
       await router.push({ name: defaultTab.value });
     } else {
       if (_route?.meta?.base) {
         await router.push(_route.meta.base);
-        if (!restorePanel.value) return;
+        if (signal?.aborted || !restorePanel.value) return;
       }
       await router.push(_route);
     }

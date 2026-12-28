@@ -132,8 +132,9 @@ export const useListsStore = defineStore(ListsStoreConstants.Store, () => {
     });
   });
 
-  const initListsStore = async () => {
+  const initListsStore = async (signal?: AbortSignal) => {
     await restoreState();
+    if (signal?.aborted) return;
 
     watch(activeList, async _value => {
       await saveState();

@@ -135,8 +135,9 @@ export const useUserSettingsStore = defineStore(UserStoreConstants.Store, () => 
     });
   };
 
-  const initUserStore = async () => {
+  const initUserStore = async (signal?: AbortSignal) => {
     await syncRestoreAllUsers();
+    if (signal?.aborted) return;
 
     // Propagate user change to http service
     watch([user, isAuthenticated], async ([_user, _isAuthenticated]) => {

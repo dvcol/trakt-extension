@@ -26,6 +26,8 @@
 
 Use Node.js 26.15.1 from [`.node-version`](.node-version) and pnpm 12.31.0 from [`package.json`](package.json) for development and CI. The published library keeps its existing Node.js support range.
 
+Use `pnpm pack` to package the library. Its [packing hook](.pnpmfile.mjs) keeps Vue for the declarations in `dist/lib`. Consumers do not need to install the dependencies bundled into the PWA and extension.
+
 Run `pnpm run type:check` to check the Vue projects and build tools. Vue and ESLint still depend on the TypeScript 6 compiler API. The build scripts use the `typescript-native` alias for TypeScript 7. Both packages provide a binary named `tsc`, so the scripts select each compiler explicitly.
 
 Run `pnpm run lint:oxlint` for the Node preparation scripts, lint configurations and command-line integration tests. ESLint remains active across the project while the Vite config and Vue application migrate. The standalone package consumer is type-checked against the packed library by `test:package`.
