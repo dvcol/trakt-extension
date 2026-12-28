@@ -254,6 +254,28 @@ describe('web authorization across navigation', () => {
     expect(store.current()).toStrictEqual(newer);
   });
 
+  it('leaves a replacement callback pending when a client is signing out', async () => {
+    expect.assertions(3);
+    const { fetch, options } = signIn();
+    const revoking = createWebTrakt({ ...options, current: () => grant });
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<Response>();
+    fetch.mockImplementationOnce(async () => {
+      started.resolve();
+      return gate.promise;
+    });
+    const logout = revoking.oauth.revoke();
+    await started.promise;
+    const next = signIn();
+    await expect(revoking.oauth.exchange('fixture-code', next.state)).rejects.toThrow('session_changed');
+    gate.resolve(new Response(undefined, { status: 204 }));
+    await logout;
+    expect(fetch.mock.calls).toHaveLength(1);
+    next.fetch.mockResolvedValueOnce(Response.json(grant));
+    await next.initial.oauth.exchange('fixture-code', next.state);
+    expect(next.save).toHaveBeenCalledExactlyOnceWith(grant);
+  });
+
   it('waits for the saved grant before revoking it from a new client', async () => {
     expect.assertions(3);
     const { store, fetch, gate, original } = await heldWrite();
