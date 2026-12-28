@@ -1,13 +1,14 @@
 diff --git a/dist/index.d.ts b/dist/index.d.ts
-index 59faef59b42d867ebca43669c50e05b29e280753..3e37d4ce19fba663ed5fb94d22a9ac91edee366b 100644
+index 59faef59b42d867ebca43669c50e05b29e280753..bd720685086d26953d01259217382ace9695b044 100644
 --- a/dist/index.d.ts
 +++ b/dist/index.d.ts
-@@ -21,7 +21,16 @@ interface Trakt extends Omit<Endpoints, 'oauth' | 'history'> {
+@@ -21,7 +21,17 @@ interface Trakt extends Omit<Endpoints, 'oauth' | 'history'> {
  }
  /** Use one account-scoped instance across callers to share rate control and credential rotation. */
  declare function createTrakt(options: TraktOptions): Trakt;
 -export { createTrakt };
 +interface ManagedOptions extends Pick<TraktOptions, 'clientId' | 'fetch' | 'limits'> {
++    decode?: (response: Response) => Promise<unknown>;
 +    session: {
 +        getSignal: () => AbortSignal;
 +        getToken: () => string;
@@ -21,7 +22,7 @@ index 59faef59b42d867ebca43669c50e05b29e280753..3e37d4ce19fba663ed5fb94d22a9ac91
  export { OAuthError } from './error.ts';
  export { RateLimit } from './rate.ts';
 diff --git a/dist/index.js b/dist/index.js
-index 0bc775123d3f922d0823b1cc87ecb3f5d1c011be..2532424b30825ba22b2a8be27428a6cc76baf256 100644
+index 0bc775123d3f922d0823b1cc87ecb3f5d1c011be..d2aed041a4bd1ac445a59541a5451005c1583ddc 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -8,16 +8,26 @@ import { uniquePlays } from './viewings.js';
@@ -53,7 +54,8 @@ index 0bc775123d3f922d0823b1cc87ecb3f5d1c011be..2532424b30825ba22b2a8be27428a6cc
 +        baseUrl: 'https://api.trakt.tv',
 +        headers: { 'trakt-api-key': options.clientId, 'trakt-api-version': '2', 'Content-Type': 'application/json' },
 +        session: options.session,
-         decode,
+-        decode,
++        decode: options.decode ?? decode,
      });
      /** Restrict removal to explicit viewing IDs so a title cannot accidentally remove every rewatch. */
 @@ -30,9 +40,9 @@ function createTrakt(options) {

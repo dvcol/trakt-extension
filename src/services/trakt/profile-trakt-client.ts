@@ -23,16 +23,19 @@ export function snapshotRequest(value: unknown): unknown {
 /** During the transition both transports spend the selected profile's quota. Cache hits bypass _call. */
 export class ProfileTraktClient extends TraktClient {
   private budget?: RateLimit;
+  private readonly scope?: Pinia;
   private readonly owner: Owner;
 
   constructor(owner: Owner, ...args: ConstructorParameters<typeof TraktClient>) {
     super(...args);
     this.owner = { signal: owner.signal, account: owner.account };
+    // A snapshot can miss after the user has mounted another view.
+    if (owner.account) this.scope = getActivePinia();
   }
 
   async limits() {
     if (this.budget) return this.budget;
-    const scope = getActivePinia();
+    const { scope } = this;
     const { RateLimit } = await import('@dvcol/trakt-v2');
     if (scope) {
       const byAccount = quotas.get(scope) ?? new Map<string, RateLimit>();
@@ -47,7 +50,8 @@ export class ProfileTraktClient extends TraktClient {
     const enabled =
       import.meta.env.VITE_TRAKT_V2_ACTIVITY === 'true' ||
       import.meta.env.VITE_TRAKT_V2_WATCHING === 'true' ||
-      import.meta.env.VITE_TRAKT_V2_CALENDAR === 'true';
+      import.meta.env.VITE_TRAKT_V2_CALENDAR === 'true' ||
+      import.meta.env.VITE_TRAKT_V2_HISTORY === 'true';
     if (!enabled || this.isStaging) return super._call(template, params, init);
 
     const input = snapshotRequest(params);

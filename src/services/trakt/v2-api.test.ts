@@ -51,6 +51,7 @@ describe('opt-in Trakt reads', () => {
     vi.stubEnv('VITE_TRAKT_V2_ACTIVITY', 'true');
     vi.stubEnv('VITE_TRAKT_V2_WATCHING', 'false');
     vi.stubEnv('VITE_TRAKT_V2_CALENDAR', 'false');
+    vi.stubEnv('VITE_TRAKT_V2_HISTORY', 'false');
     vi.stubGlobal('fetch', transport);
     transport.mockRejectedValue(new Error('Unexpected request'));
     await storage.sync.set('settings.last-user', account);
