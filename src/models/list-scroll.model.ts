@@ -4,16 +4,14 @@ import type {
   BaseTraktProgressEpisode,
   BaseTraktProgressSeason,
   TraktApiIds,
-  TraktEpisode,
   TraktList,
-  TraktMovie,
   TraktPerson,
   TraktSeason,
-  TraktShow,
 } from '@dvcol/trakt-http-client/models';
 import type { NVirtualList, VirtualListInst } from 'naive-ui';
 import type { Ref } from 'vue';
 import type { CustomLink } from '~/models/link.model';
+import type { MovieSummary, ShowSummary, EpisodeSummary } from '~/models/media-summary.model';
 import type { PosterItem } from '~/models/poster.model';
 import type { ProgressItem } from '~/models/progress.model';
 import type { TagLink } from '~/models/tag.model';
@@ -36,10 +34,10 @@ export type ListScrollSourceItem = {
   id: string | number;
   type?: ListScrollItem['type'];
 
-  movie?: TraktMovie<'any'>;
-  show?: TraktShow<'any'>;
+  movie?: MovieSummary;
+  show?: ShowSummary;
   season?: TraktSeason<'any'>;
-  episode?: TraktEpisode<'any'>;
+  episode?: EpisodeSummary;
   person?: TraktPerson<'any'>;
   list?: TraktList<'short'>;
 };
@@ -100,18 +98,18 @@ export const isEpisodeOrMovie = (type?: ListScrollItemTypes): type is 'episode' 
 export type ListScrollItemMeta<T = { [key: string]: unknown }> = {
   source: ListScrollSourceItem | ProgressItem;
   ids: {
-    movie?: Partial<TraktMovie['ids']>;
-    show?: Partial<TraktShow['ids']>;
+    movie?: Partial<MovieSummary['ids']>;
+    show?: Partial<ShowSummary['ids']>;
     season?: Partial<TraktSeason['ids']>;
-    episode?: Partial<TraktEpisode['ids']>;
+    episode?: Partial<EpisodeSummary['ids']>;
     person?: Partial<TraktPerson['ids']>;
     [key: string]: Partial<TraktApiIds> | undefined;
   };
   released?: {
-    movie: TraktMovie<'any'>['released'];
-    show: TraktShow<'any'>['first_aired'];
+    movie: MovieSummary['released'];
+    show: ShowSummary['first_aired'];
     season: TraktSeason<'any'>['first_aired'];
-    episode: TraktEpisode<'any'>['first_aired'];
+    episode: EpisodeSummary['first_aired'];
   };
   genres?: string[];
   number?: {

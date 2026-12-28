@@ -1,0 +1,39 @@
+import { z } from 'zod';
+
+// A Trakt ID identifies the media. External providers do not cover every release.
+const externalId = z.int().positive().optional().catch(undefined);
+const text = z.string().optional().catch(undefined);
+const ids = z.looseObject({
+  trakt: z.int().positive(),
+  slug: text,
+  imdb: text,
+  tvdb: externalId,
+  tmdb: externalId,
+});
+const title = {
+  ids,
+  title: z.string().refine(value => value.trim().length > 0),
+  year: z.int().optional().catch(undefined),
+  genres: z.array(z.string()).optional().catch(undefined),
+};
+
+const movieSummary = z.looseObject({ ...title, released: text });
+const showSummary = z.looseObject({ ...title, first_aired: text });
+const episodeSummary = z.looseObject({
+  ids,
+  season: z.int().nonnegative(),
+  number: z.int().nonnegative(),
+  title: z
+    .string()
+    .nullish()
+    .transform(value => value ?? undefined),
+  first_aired: text,
+  episode_type: text,
+  runtime: z.int().optional().catch(undefined),
+});
+
+type MovieSummary = z.infer<typeof movieSummary>;
+type ShowSummary = z.infer<typeof showSummary>;
+type EpisodeSummary = z.infer<typeof episodeSummary>;
+
+export { movieSummary, showSummary, episodeSummary, type MovieSummary, type ShowSummary, type EpisodeSummary };

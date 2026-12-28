@@ -2,8 +2,6 @@ import { CacheRetention } from '@dvcol/common-utils/common/cache';
 import { defineStore, storeToRefs } from 'pinia';
 import { ref, type Ref } from 'vue';
 
-import type { TraktEpisode, TraktShow } from '@dvcol/trakt-http-client/models';
-
 import type { ListScrollItem, ListScrollItemMeta, ListScrollSourceItem } from '~/models/list-scroll.model';
 
 import { getContent, getContentLink, getTags, getTitle } from '~/components/common/list/use-list-scroll';
@@ -32,7 +30,7 @@ export const progressToListItem = (progress: ProgressItem, index: number): Progr
   const episode: ListScrollSourceItem['episode'] = {
     ids: {
       trakt: Number(progress.episodeId),
-    } as TraktEpisode['ids'],
+    },
     title: match ? match[2] : progress.fullTitle,
     season: Number(progress.seasonNumber),
     number: Number(progress.episodeNumber),
@@ -44,9 +42,9 @@ export const progressToListItem = (progress: ProgressItem, index: number): Progr
   const show: ListScrollSourceItem['show'] = {
     ids: {
       trakt: Number(progress.showId),
-    } as TraktShow['ids'],
+    },
     title: match ? match[1] : progress.fullTitle,
-  } as ListScrollSourceItem['show'];
+  };
 
   const poster = progress.fanart ?? progress.screenshot;
 

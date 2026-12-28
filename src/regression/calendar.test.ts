@@ -5,8 +5,8 @@ import { nextTick, ref, watch } from 'vue';
 
 import { deferred, expectedOutcome, MOVIE } from './fixtures';
 
-import type { TraktCalendarQuery } from '@dvcol/trakt-http-client/models';
 import type { Pinia } from 'pinia';
+import type { CalendarQuery } from '~/models/calendar.model';
 
 import { computeNewArray, useListScroll } from '~/components/common/list/use-list-scroll';
 import { spaceDate, useCalendar, useCenterButton } from '~/stores/composable/use-calendar';
@@ -14,7 +14,7 @@ import { fetchCalendarData, useCalendarStore } from '~/stores/data/calendar.stor
 import { useBadgeStore } from '~/stores/settings/badge.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
 
-const { calendar } = vi.hoisted(() => ({ calendar: vi.fn<(query: TraktCalendarQuery, type: 'movies' | 'shows') => Promise<unknown[]>>() }));
+const { calendar } = vi.hoisted(() => ({ calendar: vi.fn<(query: CalendarQuery, type: 'movies' | 'shows') => Promise<unknown[]>>() }));
 const sendMessage = vi.hoisted(() => vi.fn<(message: { payload: { text: string } }) => void>());
 vi.mock('~/utils/browser/browser-message.utils', () => ({ sendMessage }));
 vi.mock('~/stores/data/progress.store', () => ({ fetchProgressData: vi.fn() }));

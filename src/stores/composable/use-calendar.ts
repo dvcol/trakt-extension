@@ -1,7 +1,7 @@
 import { DateUtils } from '@dvcol/common-utils/common/date';
 import { computed, nextTick, type Ref, ref, watch } from 'vue';
 
-import type { TraktCalendarMovie, TraktCalendarShow } from '@dvcol/trakt-http-client/models';
+import type { CalendarEvent } from '~/models/calendar.model';
 import type { ListScrollItem, ListScrollItemTag, VirtualListRef, VirtualListScrollToOptions } from '~/models/list-scroll.model';
 
 import IconChevronDown from '~/components/icons/IconChevronDown.vue';
@@ -12,29 +12,23 @@ import { ListScrollItemType } from '~/models/list-scroll.model';
 import { Logger } from '~/services/logger.service';
 import { defaultDebounceLoadingDelay } from '~/utils/store.utils';
 
-export type CalendarItem = (TraktCalendarShow | TraktCalendarMovie | Record<never, never>) & {
+type CalendarRow = {
   id: ListScrollItem['id'];
   type?: ListScrollItem['type'];
   date: Date;
   tags?: ListScrollItemTag[];
 };
 
-export const CalendarPlaceholder: Partial<CalendarItem> = {
-  id: 'empty',
-  type: ListScrollItemType.Placeholder,
-} as const;
+export type CalendarItem = CalendarRow & (CalendarEvent | { movie?: never; show?: never; episode?: never });
 
-export const getPlaceholder = (date: Date) => ({ ...CalendarPlaceholder, id: `empty:${dayKey(date)}`, date }) as CalendarItem;
-export const getLoadingPlaceholder = (date: Date) =>
-  ({ ...getPlaceholder(date), id: `loading:${dayKey(date)}`, type: ListScrollItemType.Loading }) as CalendarItem;
+export const getPlaceholder = (date: Date): CalendarItem => ({ type: ListScrollItemType.Placeholder, id: `empty:${dayKey(date)}`, date });
+export const getLoadingPlaceholder = (date: Date): CalendarItem => ({ id: `loading:${dayKey(date)}`, type: ListScrollItemType.Loading, date });
 
 export const getEmptyWeeks = ({ startDate, loading = false, days = 14 }: { startDate: Date; loading?: boolean; days?: number }): CalendarItem[] => {
-  return Array(days)
-    .fill(CalendarPlaceholder)
-    .map((_, index) => {
-      const date = DateUtils.next(index, startDate);
-      return loading ? getLoadingPlaceholder(date) : getPlaceholder(date);
-    });
+  return Array.from({ length: days }, (_, index) => {
+    const date = DateUtils.next(index, startDate);
+    return loading ? getLoadingPlaceholder(date) : getPlaceholder(date);
+  });
 };
 
 /** Generate one bucket per requested day. Response dates never control the amount of padding. */

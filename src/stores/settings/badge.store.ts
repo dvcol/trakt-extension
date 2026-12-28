@@ -37,7 +37,7 @@ const getSeasonEpisode = (item?: { season?: number; number?: number }) => {
   return `s${season}e${episode}`;
 };
 
-const getEpisodeLine = (item: { show?: { title: string }; episode?: { season?: number; number?: number; title: string } }) => {
+const getEpisodeLine = (item: { show?: { title: string }; episode?: { season?: number; number?: number; title?: string } }) => {
   if (!item.show?.title) return;
   const seasonEpisode = getSeasonEpisode(item.episode);
   let text = `show  |  ${item.show.title}`;
@@ -73,8 +73,8 @@ const sendCalendarBadge = async (startDate = DateUtils.previous(1), days = 8) =>
         ..._items
           .map(item => {
             if (item.type === ListScrollItemType.Placeholder) return '—';
-            if ('show' in item) return getEpisodeLine(item);
-            if ('movie' in item) return `movie |  ${item.movie.title}`;
+            if ('show' in item && item.show) return getEpisodeLine(item);
+            if ('movie' in item && item.movie) return `movie |  ${item.movie.title}`;
             return undefined;
           })
           .filter(Boolean),
