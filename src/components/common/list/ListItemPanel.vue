@@ -25,12 +25,13 @@ import { type ListScrollItem } from '~/models/list-scroll.model';
 
 import { ProgressType } from '~/models/progress-type.model';
 import { useItemCollected, useItemPlayed } from '~/stores/composable/use-item-played';
-import { openLink } from '~/stores/composable/use-links';
+import { useOpenLink } from '~/stores/composable/use-links';
 import { useShowStore } from '~/stores/data/show.store';
 import { useWatchingStore } from '~/stores/data/watching.store';
 import { useExtensionSettingsStoreRefs } from '~/stores/settings/extension.store';
 import { useI18n } from '~/utils/i18n.utils';
 
+const openLink = useOpenLink();
 const i18n = useI18n('list', 'item', 'panel');
 
 const props = defineProps({

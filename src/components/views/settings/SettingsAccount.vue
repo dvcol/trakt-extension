@@ -13,7 +13,7 @@ import IconAccount from '~/components/icons/IconAccount.vue';
 import IconLogOut from '~/components/icons/IconLogOut.vue';
 import { Logger } from '~/services/logger.service';
 import { ResolveExternalLinks } from '~/settings/external.links';
-import { openLink } from '~/stores/composable/use-links';
+import { useOpenLink } from '~/stores/composable/use-links';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { useLogout } from '~/stores/settings/use-logout';
 import {
@@ -25,6 +25,7 @@ import {
 import { useI18n } from '~/utils/i18n.utils';
 import { useWatchActivated } from '~/utils/vue.utils';
 
+const openLink = useOpenLink();
 const i18n = useI18n('settings', 'account');
 
 const { fetchUserStats } = useUserSettingsStore();

@@ -117,7 +117,7 @@ export type ListScrollItemMeta<T = { [key: string]: unknown }> = {
 export type AnchorLinkUrl = {
   href?: string;
   label?: string;
-  onClick?: (event: MouseEvent, link: Omit<AnchorLinkUrl, 'onClick'>) => void;
+  onClick?: (event: MouseEvent, link: { url?: string; label?: string }) => void;
 };
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- meta is intentionally weakly typed
