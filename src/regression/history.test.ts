@@ -88,9 +88,11 @@ describe('history and progress', () => {
     { playId: 501, index: 0 },
     { playId: 502, index: 1 },
   ])('#192 targets only play $playId when removing a rewatch from its row', async ({ playId, index }) => {
-    expect.assertions(4);
+    expect.assertions(6);
     const store = useHistoryStore();
-    history.mockResolvedValueOnce({ data: [LATEST, EARLIER] });
+    const survivor = index === 0 ? EARLIER : LATEST;
+    history.mockResolvedValueOnce({ data: [LATEST, EARLIER] }).mockResolvedValueOnce({ data: [survivor] });
+    removeHistory.mockResolvedValueOnce({ deleted: { movies: 1, episodes: 0 }, not_found: { ids: [] } });
     await store.fetchHistory();
     await nextTick();
     const rows = useListScroll(storeToRefs(store).filteredHistory, 'watched_at').value;
@@ -104,12 +106,9 @@ describe('history and progress', () => {
       const [click] = wrapper.emitted<[{ request: Promise<void> }]>('onClick') ?? [];
       await click[0].request;
       expect(failure).not.toHaveBeenCalled();
-      expect(removeHistory.mock.calls).toStrictEqual(
-        expectedOutcome({
-          baseline: [[{ movies: [{ ids: { trakt: 42 } }] }]],
-          target: [[{ ids: [playId] }]],
-        }),
-      );
+      expect(removeHistory.mock.calls).toStrictEqual([[{ ids: [playId] }]]);
+      expect(store.history.map(row => row.id)).toStrictEqual([survivor.id]);
+      expect(watched).toHaveBeenCalledTimes(1);
     } finally {
       wrapper.unmount();
     }

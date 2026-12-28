@@ -84,6 +84,7 @@ const onClick = <T extends QuickActions>(
   />
   <ListButtonWatched
     v-if="actions?.[QuickAction.Watch]"
+    :history-row="route === Route.History"
     :date-type="watchedDate"
     :disabled="disabled"
     :loading="loading"

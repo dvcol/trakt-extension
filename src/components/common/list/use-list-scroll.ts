@@ -272,6 +272,7 @@ export const computeNewArray = <T extends ListScrollSourceItemWithDate<D>, D ext
     _item.date = getDate(item, items, index, dateFn);
     _item.meta = {
       source: item,
+      historyRow: dateFn === 'watched_at',
       ids: {
         movie: item.movie?.ids,
         show: item.show?.ids,

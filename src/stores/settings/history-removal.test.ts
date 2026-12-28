@@ -9,6 +9,7 @@ import { useAuthSettingsStore } from './auth.store';
 
 import type { Pinia } from 'pinia';
 
+import { removalOutcome } from '~/models/history-removal.model';
 import { MOVIE, deferred } from '~/regression/fixtures';
 import { ErrorService } from '~/services/error.service';
 import { NotificationService } from '~/services/notification.service';
@@ -117,6 +118,22 @@ describe('single-viewing removal', () => {
   describe.each([false, true])('v2 enabled = %s', enabled => {
     beforeEach(() => {
       vi.stubEnv('VITE_TRAKT_V2_HISTORY', String(enabled));
+    });
+
+    it.each([
+      { movies: '1', episodes: '0', rejected: '', outcome: 'confirmed' },
+      { movies: '1.0000000000000001', episodes: '0', rejected: '', outcome: 'unknown' },
+      { movies: '1', episodes: '1e-500', rejected: '', outcome: 'unknown' },
+      { movies: '1', episodes: '-0', rejected: '', outcome: 'unknown' },
+      { movies: '0', episodes: '0', rejected: '9007199254740993', outcome: 'rejected' },
+      { movies: '0', episodes: '0', rejected: '9007199254740992', outcome: 'unknown' },
+    ])('checks raw movie and episode counts $movies/$episodes with rejected ID $rejected', async ({ movies, episodes, rejected, outcome }) => {
+      expect.assertions(2);
+      const body = `{"deleted":{"movies":${movies},"episodes":${episodes}},"not_found":{"ids":[${rejected}]}}`;
+      transport.mockResolvedValueOnce(new Response(body, { headers: { 'Content-Type': 'application/json' } }));
+      const response = await remove();
+      expect(removalOutcome({ id: '9007199254740993', type: 'movie', movie: MOVIE, watched_at: '2026-03-16T05:30:00Z' }, response)).toBe(outcome);
+      expect(transport).toHaveBeenCalledTimes(1);
     });
 
     it.each([501, '502', '9007199254740992', '9007199254740993', '9223372036854775807'])('sends exactly one unrounded integer %s', async id => {

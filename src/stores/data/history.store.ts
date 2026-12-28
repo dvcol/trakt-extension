@@ -14,6 +14,7 @@ import { PageSize } from '~/models/page-size.model';
 import { Logger } from '~/services/logger.service';
 import { libraryPreferences } from '~/stores/composable/library-preferences';
 import { useHistoryPages } from '~/stores/composable/use-history-pages';
+import { useHistoryRemoval } from '~/stores/composable/use-history-removal';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
 import { useBelowThreshold, useLoadingPlaceholder, useSearchFilter } from '~/utils/store.utils';
@@ -52,7 +53,7 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
   const { user, isAuthenticated } = useAuthSettingsStoreRefs();
   const pageSize = ref(PageSize.p100);
   const loadingPlaceholder = useLoadingPlaceholder<HistoryPlay>(pageSize);
-  const { history, pagination, visible, loading, failed, read, reset, reconnect } = useHistoryPages(user, loadingPlaceholder);
+  const { history, pagination, visible, loading, failed, read, reset, reconnect, reloadAfterEdit } = useHistoryPages(user, loadingPlaceholder);
   const latest = computed(() => latestPlays(history.value));
   let ready = false;
   let disposed = false;
@@ -91,24 +92,7 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
     init.value = restored.init === true;
   };
 
-  const clearState = () => {
-    revision += 1;
-    reset();
-    searchHistory.value = '';
-    range.value = undefined;
-  };
-
-  watch([user, isAuthenticated], clearState, { flush: 'sync' });
-  function dispose() {
-    disposed = true;
-    ready = false;
-    lifetime?.removeEventListener('abort', dispose);
-    if (typeof window !== 'undefined') window.removeEventListener('online', reconnect);
-    clearState();
-  }
-  onScopeDispose(dispose);
-
-  const fetchHistory = async (options: HistoryTimes & { page?: number; limit?: number } = {}): Promise<boolean | undefined> => {
+  const fetchHistory = async (options: HistoryTimes & { page?: number; limit?: number; force?: boolean } = {}): Promise<boolean | undefined> => {
     if (disposed || !isAuthenticated.value) return;
     let { page } = options;
     const { limit = pageSize.value } = options;
@@ -134,8 +118,35 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
       start: options.start && new Date(options.start),
       end: options.end && new Date(options.end),
     };
-    return read(query, effectivePage => fetchHistory({ ...retry, page: effectivePage }));
+    return read(query, (effectivePage, force) => fetchHistory({ ...retry, page: effectivePage, force }), options.force);
   };
+
+  const { viewing, canRemoveViewing, removing, removeViewing, cancel } = useHistoryRemoval({
+    filtered: filteredHistory,
+    history,
+    loading,
+    failed,
+    authenticated: isAuthenticated,
+    reload: reloadAfterEdit,
+  });
+
+  const clearState = () => {
+    revision += 1;
+    cancel();
+    reset();
+    searchHistory.value = '';
+    range.value = undefined;
+  };
+
+  watch([user, isAuthenticated], clearState, { flush: 'sync' });
+  function dispose() {
+    disposed = true;
+    ready = false;
+    lifetime?.removeEventListener('abort', dispose);
+    if (typeof window !== 'undefined') window.removeEventListener('online', reconnect);
+    clearState();
+  }
+  onScopeDispose(dispose);
 
   // UI and lifecycle callbacks have no caller to consume a rejected read.
   const refreshHistory = async (options?: { page?: number }) => {
@@ -211,6 +222,10 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
     getHistory,
     getMovieHistory,
     getEpisodeHistory,
+    viewing,
+    canRemoveViewing,
+    removing,
+    removeViewing,
     clearState,
     initHistoryStore,
     extended,

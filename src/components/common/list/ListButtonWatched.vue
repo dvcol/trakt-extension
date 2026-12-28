@@ -13,6 +13,7 @@ import {
   type AddOrRemoveQuery,
   useWatchedUpdates,
 } from '~/stores/composable/use-list-update';
+import { useHistoryStore } from '~/stores/data/history.store';
 import { useListStore } from '~/stores/data/list.store';
 import { useMovieStoreRefs } from '~/stores/data/movie.store';
 import { useShowStore } from '~/stores/data/show.store';
@@ -29,6 +30,7 @@ const props = defineProps({
     type: Object as PropType<ListScrollItem>,
     required: true,
   },
+  historyRow: Boolean,
   dateType: {
     type: String as PropType<QuickActionDates>,
     required: false,
@@ -61,7 +63,32 @@ const emit = defineEmits<{
 
 const { disabled, disableFetch, item, dateType, loading } = toRefs(props);
 
-const { played, date: datePlayed } = useItemPlayed(item);
+const status = useItemPlayed(item);
+const history = useHistoryStore();
+const isViewing = computed(() => props.historyRow || !!item.value.meta?.historyRow);
+const viewing = computed(() => {
+  if (!isViewing.value) return;
+  const play = history.viewing(item.value.id, item.value.meta?.source);
+  if (!play || play.type !== item.value.type) return;
+  const id = play.type === 'movie' ? play.movie.ids.trakt : play.episode.ids.trakt;
+  if (id !== item.value.meta?.ids?.[play.type]?.trakt) return;
+  return play;
+});
+const blocked = computed(
+  () => isViewing.value && (!viewing.value || !history.canRemoveViewing),
+);
+const played = computed(() => isViewing.value || status.played.value);
+const label = computed(() => {
+  if (isViewing.value) return i18n('remove_viewing', 'common', 'button');
+  return i18n(played.value ? 'remove_all_viewings' : 'watch', 'common', 'button');
+});
+const title = computed(() => {
+  const date = isViewing.value
+    ? viewing.value && new Date(viewing.value.watched_at).toLocaleString()
+    : status.date.value;
+  const action = played.value ? label.value : i18n('mark_watched', 'common', 'tooltip');
+  return date ? `${action}: ${date}` : action;
+});
 
 const { isItemListLoading } = useListStore();
 
@@ -81,6 +108,7 @@ const { getShowProgressLoading } = useShowStore();
 
 const isLoading = computed(() => {
   if (loading?.value) return true;
+  if (isViewing.value) return history.removing === item.value.id;
   if (isListLoading.value) return true;
   if (item.value.type === 'movie') return loadingWatched.value;
   if (!item.value?.meta?.ids?.show?.trakt) return false;
@@ -93,7 +121,17 @@ const getQuery = (): AddOrRemoveQuery | undefined => {
   if (!isListItemType(item.value.type)) return;
   const trakt = item.value?.meta?.ids?.[item.value.type]?.trakt;
   if (!trakt) return;
-
+  if (isViewing.value) {
+    const play = viewing.value;
+    if (!play) return;
+    return {
+      itemIds: { trakt },
+      itemType: play.type,
+      remove: true,
+      viewing: play,
+      showId: play.type === 'episode' ? play.show.ids.trakt : undefined,
+    };
+  }
   return {
     itemIds: { trakt },
     itemType: item.value.type,
@@ -102,12 +140,19 @@ const getQuery = (): AddOrRemoveQuery | undefined => {
   };
 };
 
-const onClick = () => {
-  if (!isListItemType(item.value.type)) return;
+const onClick = (event?: MouseEvent | KeyboardEvent) => {
+  if (disabled.value || (event instanceof KeyboardEvent && event.repeat)) return;
+  if (
+    !isListItemType(item.value.type) ||
+    blocked.value ||
+    isLoading.value ||
+    props.buttonProps?.disabled
+  )
+    return;
   const query = getQuery();
   if (!query) return;
 
-  if (dateType?.value === QuickActionDate.Release) {
+  if (!query.remove && dateType?.value === QuickActionDate.Release) {
     query.date = item.value?.meta?.released?.[item.value.type];
   }
   const request = addOrRemovePlayed(query);
@@ -115,7 +160,7 @@ const onClick = () => {
 };
 
 watch(disabled, () => {
-  if (disabled.value || disableFetch.value) return;
+  if (isViewing.value || disabled.value || disableFetch.value) return;
   const query = getQuery();
   if (!query) return;
   return fetchWatched(query);
@@ -124,17 +169,18 @@ watch(disabled, () => {
 
 <template>
   <ListButton
-    :disabled="disabled"
+    :disabled="disabled || blocked"
     :loading="isLoading"
     :colored="played"
-    :button-props="{ type: 'success', ...buttonProps }"
+    :button-props="{
+      type: 'success',
+      ...buttonProps,
+      disabled: blocked || buttonProps?.disabled,
+    }"
     :icon-props="{ component: played ? IconRestore : IconPlay, ...iconProps }"
-    :title="
-      i18n(played ? 'watched' : 'mark_watched', 'common', 'tooltip') +
-      (datePlayed ? `: ${datePlayed}` : '')
-    "
+    :title="title"
     @on-click="onClick"
   >
-    <span>{{ i18n(played ? 'remove' : 'watch', 'common', 'button') }}</span>
+    <span>{{ label }}</span>
   </ListButton>
 </template>

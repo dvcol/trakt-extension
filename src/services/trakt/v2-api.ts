@@ -11,6 +11,7 @@ import type { TraktHistoryGetQuery } from '@dvcol/trakt-http-client/models';
 import type { CalendarFeed, CalendarQuery, CalendarVariant } from '~/models/calendar.model';
 
 import { activitySnapshot } from '~/models/activity.model';
+import { readRemovalBody } from '~/models/history-removal.model';
 import { watchingSnapshot } from '~/models/watching.model';
 
 import { ErrorService } from '~/services/error.service';
@@ -181,6 +182,7 @@ async function postRemoval(owner: ProfileClients, token: string, id: string, sig
   const client = createTraktApi({
     clientId: traktClientSettings.client_id,
     limits: await owner.trakt.limits(),
+    decode: readRemovalBody,
     session: {
       getSignal: () => owner.signal,
       getToken: () => token,
