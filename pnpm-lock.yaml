@@ -186,23 +186,23 @@ importers:
   .:
     dependencies:
       '@dvcol/base-http-client':
-        specifier: ^1.16.1
-        version: 1.16.1
+        specifier: 1.16.2
+        version: 1.16.2
       '@dvcol/common-utils':
-        specifier: ^1.21.1
-        version: 1.21.1
+        specifier: 1.34.0
+        version: 1.34.0
       '@dvcol/simkl-http-client':
-        specifier: ^1.1.8
+        specifier: 1.1.8
         version: 1.1.8
       '@dvcol/tmdb-http-client':
-        specifier: ^1.3.10
+        specifier: 1.3.10
         version: 1.3.10
       '@dvcol/trakt-http-client':
         specifier: ^1.7.0
         version: 1.7.0
       '@dvcol/web-extension-utils':
-        specifier: ^3.5.1
-        version: 3.5.1
+        specifier: 3.5.3
+        version: 3.5.3
       '@leeoniya/ufuzzy':
         specifier: ^1.0.14
         version: 1.0.14
@@ -1225,12 +1225,12 @@ packages:
     peerDependencies:
       postcss-selector-parser: ^7.1.1
 
-  '@dvcol/base-http-client@1.16.1':
-    resolution: {integrity: sha512-tHJs1yd3BkJ2LxFWd468IclysBVtmEfPL6IU7Rnf6j1jp6PRclnVewmgyhpnHxpO6jAELfjyBbK834jcv3lx3g==}
+  '@dvcol/base-http-client@1.16.2':
+    resolution: {integrity: sha512-tveZZY4D0k7Go4u6Fzks4m/Pm6Yxm44ZcBkGk3sSuD3LYiSqRaAaMp1vFJjm5x9cei690bbFGc2fHDE4us4ibA==}
     engines: {node: '>=20', pnpm: '>= 8'}
 
-  '@dvcol/common-utils@1.21.1':
-    resolution: {integrity: sha512-H8Q7/ltBtmr0a9qNdh2sLGckr7GT7dAFb6bdYrqxymccEdQQLAV/HLTlC/2XxtnbJ1UueOLGtcDTng8Ne+0fvQ==}
+  '@dvcol/common-utils@1.34.0':
+    resolution: {integrity: sha512-8PojenuhCK8FZyWcToYII5W0WNiaYw+wi6UPfPExHbA2gANuBtjVzdZVYVOJNEMdHXMNatR9b3m37ppl8+1Mnw==}
     engines: {node: '>=20', pnpm: '>= 8'}
 
   '@dvcol/lint-config@1.1.0':
@@ -1287,8 +1287,8 @@ packages:
     resolution: {integrity: sha512-dbAgAsCn7tB+8LymDyhV2vfqGdeNlmVNQei8zwQ0fgIKizZBWA6h1RSydGNva+vTwQPRESa7M8BamNNmH3GioA==}
     engines: {node: '>=20', pnpm: '>= 8'}
 
-  '@dvcol/web-extension-utils@3.5.1':
-    resolution: {integrity: sha512-cjTvhzsAu8MtW6sRBLIYzfUbwBXFAcwW8ne6z+Gq+HbZiZHAbELqY8ITKs5KjnPf35bgSE7Lh7tCo2y6AOtulA==}
+  '@dvcol/web-extension-utils@3.5.3':
+    resolution: {integrity: sha512-oCT+tJiVHlLpEkQuRa/Q/0fnSTMRCcD+PWeS3nyL5kuCa+gjnX+MgayiTq8J6eVFkqM9edWYiXHy3RWybBYldg==}
     engines: {node: '>=16', pnpm: '>= 6.32.0'}
 
   '@emotion/hash@0.8.0':
@@ -5492,6 +5492,10 @@ packages:
   util-deprecate@1.0.2:
     resolution: {integrity: sha512-EPD5q1uXyFxJpCrLnCc1nHnq3gOa6DZBocAIiI2TaSCA7VCJ1UJDMagCzIkXNsUYfD1daK//LTEQ8xiIbrHtcw==}
 
+  uuid@11.1.1:
+    resolution: {integrity: sha512-vIYxrBCC/N/K+Js3qSN88go7kIfNPssr/hHCesKCQNAjmgvYS2oqr69kIufEG+O4+PfezOH4EbIeHCfFov8ZgQ==}
+    hasBin: true
+
   vdirs@0.1.8:
     resolution: {integrity: sha512-H9V1zGRLQZg9b+GdMk8MXDN2Lva0zx72MPahDKc30v+DtwKjfyOSXWRIX4t2mhDubM1H09gPhWeth/BJWPHGUw==}
     peerDependencies:
@@ -6901,13 +6905,14 @@ snapshots:
     dependencies:
       postcss-selector-parser: 7.2.1
 
-  '@dvcol/base-http-client@1.16.1':
+  '@dvcol/base-http-client@1.16.2':
     dependencies:
-      '@dvcol/common-utils': 1.21.1
+      '@dvcol/common-utils': 1.34.0
 
-  '@dvcol/common-utils@1.21.1':
+  '@dvcol/common-utils@1.34.0':
     dependencies:
       pretty-bytes: 6.1.1
+      uuid: 11.1.1
 
   '@dvcol/lint-config@1.1.0(@commitlint/cli@21.3.0(conventional-commits-filter@6.0.1)(conventional-commits-parser@7.1.6)(typescript@6.0.3))(@commitlint/config-conventional@21.3.0)(@commitlint/types@21.3.0)(oxfmt@0.83.0)(oxlint@1.99.0)(postcss-html@2.0.1(postcss@8.5.35))(stylelint-config-standard@41.1.0(stylelint@18.3.0))(stylelint-declaration-block-no-ignored-properties@3.1.0(stylelint@18.3.0))(stylelint-group-selectors@1.0.10(stylelint@18.3.0))(stylelint-order@9.0.0(stylelint@18.3.0))(stylelint@18.3.0)(tsrs@7.1.0)':
     optionalDependencies:
@@ -6926,22 +6931,22 @@ snapshots:
 
   '@dvcol/simkl-http-client@1.1.8':
     dependencies:
-      '@dvcol/base-http-client': 1.16.1
-      '@dvcol/common-utils': 1.21.1
+      '@dvcol/base-http-client': 1.16.2
+      '@dvcol/common-utils': 1.34.0
 
   '@dvcol/tmdb-http-client@1.3.10':
     dependencies:
-      '@dvcol/base-http-client': 1.16.1
-      '@dvcol/common-utils': 1.21.1
+      '@dvcol/base-http-client': 1.16.2
+      '@dvcol/common-utils': 1.34.0
 
   '@dvcol/trakt-http-client@1.7.0':
     dependencies:
-      '@dvcol/base-http-client': 1.16.1
-      '@dvcol/common-utils': 1.21.1
+      '@dvcol/base-http-client': 1.16.2
+      '@dvcol/common-utils': 1.34.0
 
-  '@dvcol/web-extension-utils@3.5.1':
+  '@dvcol/web-extension-utils@3.5.3':
     dependencies:
-      '@dvcol/common-utils': 1.21.1
+      '@dvcol/common-utils': 1.34.0
       fast-glob: 3.3.2
       fs-extra: 11.4.1
       rxjs: 7.8.1
@@ -11095,6 +11100,8 @@ snapshots:
       punycode: 2.3.1
 
   util-deprecate@1.0.2: {}
+
+  uuid@11.1.1: {}
 
   vdirs@0.1.8(vue@3.5.13(typescript@6.0.3)):
     dependencies:

@@ -106,7 +106,7 @@ export const useLinksStore = defineStore(LinksStoreConstants.Store, () => {
   };
 
   const restoreState = async () => {
-    const [restoredState, restoredAliases, restoredLinks]: [LinksStoreState, AliasDictionary, CustomLinkDictionary] = await Promise.all([
+    const [restoredState, restoredAliases, restoredLinks] = await Promise.all([
       storage.sync.get<LinksStoreState>('settings.links'),
       storage.sync.get<AliasDictionary>('settings.links.aliases'),
       storage.sync.get<CustomLinkDictionary>('settings.links.links'),

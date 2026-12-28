@@ -20,16 +20,19 @@ const onTouchStart = (e: TouchEvent) => {
 };
 
 const onTouchEnd = (e: TouchEvent) => {
-  const _touchStart = touchStart.value?.targetTouches?.[0];
-  const _touchEnd = e.changedTouches?.[0];
-  if (!_touchStart) return;
+  const start = touchStart.value?.targetTouches?.[0];
+  const end = e.changedTouches?.[0];
   touchStart.value = undefined;
+  if (!start || !end) return;
   const { clientWidth, clientHeight } = contentRef.value || {};
-  const swipe = handleSwipeLeftRight(_touchStart, _touchEnd, {
-    vertical: clientHeight ? Math.min(clientHeight / 2, 300) : 300,
-    left: clientWidth ? Math.min(clientWidth / 2, 400) : 400,
-    right: clientWidth ? Math.min(clientWidth / 2, 400) : 400,
-  });
+  const swipe = handleSwipeLeftRight(
+    { start, end },
+    {
+      vertical: clientHeight ? Math.min(clientHeight / 2, 300) : 300,
+      left: clientWidth ? Math.min(clientWidth / 2, 400) : 400,
+      right: clientWidth ? Math.min(clientWidth / 2, 400) : 400,
+    },
+  );
   if (swipe === SwipeDirection.Right) emits('onClose', e);
 };
 </script>
