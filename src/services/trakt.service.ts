@@ -26,7 +26,6 @@ import type { SimklUserSettings } from '@dvcol/simkl-http-client/models';
 import type {
   TraktApiResponse,
   TraktAuthenticationApprove,
-  TraktCalendarQuery,
   TraktCheckinRequest,
   TraktCollection,
   TraktCollectionGetQuery,
@@ -58,6 +57,7 @@ import type {
   TraktWatchlistGetQuery,
 } from '@dvcol/trakt-http-client/models';
 
+import type { CalendarQuery, CalendarFeed, CalendarVariant } from '~/models/calendar.model';
 import type { ImagePayload } from '~/models/poster.model';
 import type { SettingsAuth, UserSetting } from '~/models/trakt-service.model';
 
@@ -389,11 +389,8 @@ export class TraktService {
     });
   }
 
-  static async calendar(query: TraktCalendarQuery, type: 'movies' | 'shows' = 'shows', variant?: 'new' | 'premieres' | 'finales') {
-    const input = { ...query };
-    if (type === 'shows' && typeof query.start_date === 'string' && query.days !== undefined) {
-      Object.assign(input, airingWindow(query.start_date, query.days));
-    }
+  static async calendar(query: CalendarQuery, type: CalendarFeed = 'shows', variant?: CalendarVariant): Promise<unknown[]> {
+    const input = type === 'shows' ? { ...query, ...airingWindow(query.start_date, query.days) } : { ...query };
     return readSession(async () => {
       return TraktService.readPersonal(async client => {
         if (type === 'movies') {

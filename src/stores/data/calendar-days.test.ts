@@ -1,5 +1,6 @@
 import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ref } from 'vue';
 
 import { fetchCalendarData } from './calendar.store';
 import { useReleasesStore } from './releases.store';
@@ -8,6 +9,7 @@ import { computeNewArray } from '~/components/common/list/use-list-scroll';
 
 import { airingTime, airingWindow, dayKey, releaseDay, validCenter, validWeeks } from '~/models/calendar-day.model';
 import { spaceDate } from '~/stores/composable/use-calendar';
+import { useSearchFilter } from '~/utils/store.utils';
 
 const { calendar, releases, warn, read } = vi.hoisted(() => ({ calendar: vi.fn(), releases: vi.fn(), warn: vi.fn(), read: vi.fn() }));
 vi.mock('~/components/common/panel/use-panel-item', () => ({}));
@@ -52,6 +54,51 @@ describe('calendar day projection', () => {
   it.each(['2026-03-08T02:30:00', '2026-03-08', '2026-02-30T00:00:00Z'])('requires an absolute airing time for %s', input => {
     expect.assertions(1);
     expect(airingTime(input)).toBeUndefined();
+  });
+
+  it.each([null, undefined])('keeps an untitled special with no external ID or year (%#)', async title => {
+    expect.assertions(5);
+    const show = { title: 'Hidden Lake', year: null, ids: { trakt: 11, imdb: null, tmdb: null }, genres: ['drama'], overview: 'A quiet town' };
+    const episode = { title, ids: { trakt: 42 }, season: 0, number: 1 };
+    const airtime = { first_aired: '2026-03-31T12:00:00Z', show, episode, type: 'loading', id: 900 };
+    calendar.mockImplementation(async (_query, type) => (type === 'shows' ? [airtime] : []));
+    const rows = await fetchCalendarData({ start_date: '2026-03-31', days: 1, extended: 'full' });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ id: 42, show: { title: 'Hidden Lake', overview: 'A quiet town', genres: ['drama'] }, episode: { season: 0 } });
+    expect(rows[0]).not.toHaveProperty('type');
+    const filter = ref('hidden');
+    const visible = useSearchFilter(ref(rows), filter, 'date');
+    expect(visible.value.map(item => item.id)).toStrictEqual([42]);
+    filter.value = 'S00E01';
+    expect(visible.value.map(item => item.id)).toStrictEqual([42]);
+  });
+
+  it('filters a valid movie after dropping malformed movie, series and episode titles', async () => {
+    expect.assertions(4);
+    const show = { title: 'North', ids: { trakt: 11 } };
+    const episode = { title: 'Pilot', season: 1, number: 1, ids: { trakt: 8 } };
+    const air = { show, episode, first_aired: '2026-03-31T05:30:00Z' };
+    const released = '2026-03-31';
+    const shows = [{ ...air, show: { ...show, title: 17 } }, { ...air, episode: { ...episode, title: {} } }, air];
+    const movies = [
+      { released, movie: { title: 123, ids: { trakt: 1 } } },
+      { released, movie: { title: 'Moonrise', year: null, ids: { trakt: 2, imdb: null, tmdb: null } } },
+    ];
+    calendar.mockImplementation(async (_query, type) => (type === 'movies' ? movies : shows));
+    const rows = await fetchCalendarData({ start_date: released, days: 1 });
+    const filter = ref('moon');
+    const visible = useSearchFilter(ref(rows), filter, 'date');
+    expect(visible.value.map(item => item.id)).toStrictEqual([2]);
+    filter.value = '';
+    expect(visible.value.map(item => item.id)).toStrictEqual([2, 8]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith('Skipped invalid calendar entries', { count: 3 });
+  });
+
+  it.each(['shows', 'movies'])('does not interpret a malformed %s response as an empty calendar', async broken => {
+    expect.assertions(1);
+    calendar.mockImplementation(async (_query, type) => (type === broken ? { results: [] } : []));
+    await expect(fetchCalendarData({ start_date: '2026-03-31', days: 1 })).rejects.toThrow('Expected calendar arrays');
   });
 
   it('distinguishes a date-only release and a late-night showing', async () => {

@@ -57,7 +57,10 @@ describe('calendar occurrences', () => {
 
   it('counts exact duplicates only once before the same rows reach the badge and timeline', () => {
     expect.assertions(2);
-    const rows = spaceDate([airing, { ...airing }, release, later], { startDate: release.date, endDate: tomorrow.date, days: 2 });
+    const first = { ...airing, first_aired: airing.date.toISOString() };
+    const second = { ...later, first_aired: later.date.toISOString() };
+    const film = { ...release, released: '2026-12-27' };
+    const rows = spaceDate([first, { ...first }, film, second], { startDate: release.date, endDate: tomorrow.date, days: 2 });
     expect(rows).toHaveLength(4);
     expect(rows.map(row => row.date)).toStrictEqual([release.date, airing.date, later.date, tomorrow.date]);
   });
