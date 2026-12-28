@@ -1,18 +1,24 @@
 import { createTraktApi, HttpError } from '@dvcol/trakt-v2';
 
 import { expired, type Grant } from './grant-store';
-import { waitForRenewal } from './session-read';
+import { readHistoryBody } from './history-cache';
+import { renewRead } from './session-read';
 import { IncompleteGrant, projectGrant, providerSnapshot } from './v2-session';
 
 import type { ProfileClients } from './profile-clients';
+import type { TraktHistoryGetQuery } from '@dvcol/trakt-http-client/models';
 import type { CalendarFeed, CalendarQuery, CalendarVariant } from '~/models/calendar.model';
 
 import { activitySnapshot } from '~/models/activity.model';
 import { watchingSnapshot } from '~/models/watching.model';
 
+import { ErrorService } from '~/services/error.service';
 import { traktClientSettings } from '~/settings/trakt.api';
 import { useAuthSettingsStore } from '~/stores/settings/auth.store';
 
+import { keepActiveView } from '~/utils/active-view';
+
+type ReadContext = { session: ReturnType<typeof useAuthSettingsStore>; renewed: boolean };
 type ReadResult<Result> = { data: Result } | { renewed: boolean };
 
 /** Choose the adapter before dispatch. Never turn a failed v2 read into a second v1 request. */
@@ -20,9 +26,10 @@ async function read<Result>(
   owner: ProfileClients,
   signal: AbortSignal | undefined,
   request: (client: ReturnType<typeof createTraktApi>) => Promise<Result>,
+  context?: ReadContext & { decode?: (response: Response) => Promise<unknown> },
 ): Promise<ReadResult<Result>> {
-  const auth = useAuthSettingsStore();
-  const current = auth.sessionOwner(owner.signal);
+  const auth = context?.session ?? useAuthSettingsStore();
+  const current = keepActiveView(() => auth.sessionOwner(owner.signal));
 
   function active() {
     const grant = auth.auth?.trakt;
@@ -32,9 +39,9 @@ async function read<Result>(
 
   const initial = active();
   if (signal?.aborted) throw new DOMException('Read cancelled', 'AbortError');
-  if (!providerSnapshot(initial)) return { renewed: false };
-  const renewed = expired(initial);
-  if (renewed) await waitForRenewal(auth.renewSession(initial), signal, owner.signal);
+  let renewed = context?.renewed ?? false;
+  if (!providerSnapshot(initial)) return { renewed };
+  if (!renewed && expired(initial)) renewed = await renewRead(auth, initial, signal, owner.signal);
   const limits = await owner.trakt.limits();
   const selected = projectGrant(active());
   if (!selected) return { renewed };
@@ -44,6 +51,7 @@ async function read<Result>(
   const client = createTraktApi({
     clientId: traktClientSettings.client_id,
     limits,
+    decode: context?.decode,
     session: {
       getSignal: () => owner.signal,
       getToken: () => {
@@ -56,7 +64,7 @@ async function read<Result>(
       },
       async refresh() {
         active();
-        if (!renewed && rejected) await auth.renewSession(rejected);
+        if (!renewed && rejected) await renewRead(auth, rejected, signal, owner.signal);
       },
     },
     async fetch(input, init) {
@@ -75,8 +83,9 @@ async function read<Result>(
     if (signal?.aborted) throw new DOMException('Read cancelled', 'AbortError');
     return { data };
   } catch (error) {
-    if (current() && !signal?.aborted && rejected && error instanceof HttpError && error.response.status === 401) {
-      await auth.rejectRead(rejected, error);
+    const denied = rejected;
+    if (current() && !signal?.aborted && denied && error instanceof HttpError && error.response.status === 401) {
+      await keepActiveView(() => auth.rejectRead(denied, error));
     }
     throw error;
   }
@@ -121,4 +130,49 @@ function readCalendar(owner: ProfileClients, query: CalendarQuery, type: Calenda
   });
 }
 
-export { readActivity, readWatching, readCalendar };
+/** Reject partial headers and non-decimal values before the snapshot schema checks ranges and page identity. */
+function pagination(headers: Headers, requested: boolean) {
+  function count(header: string) {
+    const value = headers.get(header);
+    if (value === null) return;
+    if (!/^(?:0|[1-9][0-9]*)$/u.test(value)) throw new Error('Invalid Trakt pagination');
+    return Number(value);
+  }
+  const page = count('X-Pagination-Page');
+  const pageCount = count('X-Pagination-Page-Count');
+  const itemCount = count('X-Pagination-Item-Count');
+  const limit = count('X-Pagination-Limit');
+  if (!requested && page === undefined && pageCount === undefined && itemCount === undefined && limit === undefined) return;
+  if (page === undefined || pageCount === undefined || itemCount === undefined || limit === undefined) throw new Error('Invalid Trakt pagination');
+  return { page, pageCount, itemCount, limit };
+}
+
+function readHistory(owner: ProfileClients, query: TraktHistoryGetQuery, signal: AbortSignal, context: ReadContext): Promise<ReadResult<unknown>> {
+  return read(
+    owner,
+    signal,
+    async client => {
+      const params = {
+        start_at: query.start_at,
+        end_at: query.end_at,
+        extended: query.extended,
+        page: query.pagination?.page,
+        limit: query.pagination?.limit,
+      };
+      const response = await client.users.historyAll('me', params, { signal, cache: 'no-store' }).catch((error: unknown) => {
+        // The v2 transport does not emit v1 call events. Keep only the status, never the response or the query.
+        if (!signal.aborted && !owner.signal.aborted) {
+          if (error instanceof HttpError && error.response.status !== 401) {
+            ErrorService.registerError(new Error(`Trakt History returned HTTP ${error.response.status}`));
+          } else if (error instanceof TypeError) ErrorService.registerError(new Error('Trakt History request failed'));
+        }
+        throw error;
+      });
+      if (response.status !== 200) throw new Error('Unexpected Trakt history status');
+      return { data: response.data, pagination: pagination(response.headers, !!query.pagination) };
+    },
+    { ...context, decode: readHistoryBody },
+  );
+}
+
+export { readActivity, readWatching, readCalendar, readHistory, type ReadContext, type ReadResult };
