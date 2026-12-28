@@ -1,23 +1,12 @@
 import { Buffer } from 'node:buffer';
-import { fileURLToPath } from 'node:url';
-import { runInNewContext } from 'node:vm';
+import { getEventListeners } from 'node:events';
 
-import { build } from 'vite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { traktBrowser } from '../../scripts/trakt-browser';
+import { createSession, grant, LegacyController, limitedSession, redirectUri } from './trakt-bundle';
 
-import type { createTrakt, Trakt, TraktGrant, TraktOptions } from '@dvcol/trakt-v2';
+import type { Trakt } from '@dvcol/trakt-v2';
 
-const redirectUri = 'https://example.invalid/trakt-extension';
-const grant: TraktGrant = {
-  access_token: 'fixture-access',
-  refresh_token: 'fixture-refresh',
-  created_at: 1_700_000_000,
-  expires_in: 3600,
-  token_type: 'bearer',
-  scope: 'public',
-};
 const deviceGrant = {
   device_code: 'test',
   user_code: 'abc',
@@ -29,88 +18,8 @@ const rotated = { ...grant, access_token: 'replacement', refresh_token: 'replace
 const playId = '9223372036854775807';
 const target = { type: 'movies', id: '42' };
 const play = `{"id":${playId},"movie":{"ids":{"trakt":42},"title":"Moonrise"}}`;
-const external = /['"]node:|__vite[_-]browser[_-]external|\bBuffer\./u;
 
 const opaqueValue = /^[a-zA-Z0-9_-]{43}$/u;
-
-function isClient(value: unknown): value is { createTrakt: typeof createTrakt } {
-  return typeof value === 'object' && value !== null && 'createTrakt' in value && typeof value.createTrakt === 'function';
-}
-
-// A direct import under Node would silently exercise the built-ins instead of the browser adapters.
-async function bundleClient(): Promise<string> {
-  const entry = fileURLToPath(import.meta.resolve('@dvcol/trakt-v2'));
-  const result = await build({
-    configFile: false,
-    plugins: [traktBrowser()],
-    logLevel: 'silent',
-    build: { write: false, lib: { entry, formats: ['iife'], name: 'Trakt' } },
-  });
-  const [output] = Array.isArray(result) ? result : [result];
-  if (!('output' in output)) throw new Error('Missing client bundle');
-  const [chunk] = output.output;
-  if (chunk.type !== 'chunk' || chunk.imports.length > 0 || external.test(chunk.code)) throw new Error('Client has external dependencies');
-  return chunk.code;
-}
-
-const bundle = await bundleClient();
-const olderBrowser = `
-  const registry = Object.freeze({ versions: Object.freeze([]) });
-  globalThis['__core-js_shared__'] = registry;
-  const nativeParse = JSON.parse;
-  JSON.parse = (text, revive) => nativeParse(text, revive && ((name, value) => revive(name, value)));
-  delete JSON.rawJSON;
-  delete JSON.isRawJSON;
-  delete Promise.withResolvers;
-`;
-const checkHost = `
-  if (globalThis['__core-js_shared__'] !== registry) throw new Error('Replaced the host registry');
-  if (JSON.rawJSON || JSON.isRawJSON || Promise.withResolvers) throw new Error('Modified the host page');
-`;
-const checkEmptyHost = `
-  if ('__core-js_shared__' in globalThis) throw new Error('Created a global registry');
-`;
-
-/** Run the bundle without Node globals or dynamic code generation, as in a restricted extension page. */
-function browser(legacy: boolean): typeof createTrakt {
-  const source = legacy ? `${olderBrowser}\n${bundle}\n${checkHost}` : `${bundle}\n${checkEmptyHost}`;
-  const globals = {
-    Date,
-    crypto,
-    TextEncoder,
-    btoa,
-    URL,
-    URLSearchParams,
-    Headers,
-    Response,
-    Request,
-    AbortSignal,
-    AbortController,
-    setTimeout,
-    clearTimeout,
-    queueMicrotask,
-  };
-  const client: unknown = runInNewContext(`${source}\nTrakt`, globals, {
-    contextCodeGeneration: { strings: false, wasm: false },
-    timeout: 1000,
-  });
-  if (!isClient(client)) throw new Error('Missing Trakt constructor');
-  return client.createTrakt;
-}
-
-function createSession(fetch: typeof globalThis.fetch, legacy = false): { api: Trakt; save: TraktOptions['save'] } {
-  const save = vi.fn<TraktOptions['save']>().mockResolvedValue();
-  const createBrowserClient = browser(legacy);
-  const api = createBrowserClient({
-    clientId: 'fixture',
-    redirectUri,
-    current: () => grant,
-    clear: vi.fn<TraktOptions['clear']>(),
-    save,
-    fetch,
-  });
-  return { api, save };
-}
 
 async function verifyExchange(request: Request, url: URL): Promise<void> {
   const body: unknown = await request.json();
@@ -239,8 +148,8 @@ describe('shared requests', () => {
   });
 });
 
-async function leaveRefresh(api: Trakt): Promise<void> {
-  const controller = new AbortController();
+async function leaveRefresh(api: Trakt, legacy: boolean): Promise<void> {
+  const controller = legacy ? new LegacyController() : new AbortController();
   controller.signal.addEventListener(
     'abort',
     event => {
@@ -259,11 +168,129 @@ describe('shared refresh', () => {
     const response = Promise.withResolvers<Response>();
     const fetch = vi.fn<typeof globalThis.fetch>().mockReturnValue(response.promise);
     const { api, save } = createSession(fetch, legacy);
-    await leaveRefresh(api);
+    await leaveRefresh(api, legacy);
     const second = api.oauth.refresh();
     response.resolve(Response.json(rotated));
     await second;
     expect(fetch.mock.calls).toHaveLength(1);
     expect(save).toHaveBeenCalledExactlyOnceWith(rotated);
+  });
+});
+
+function stalledRequest(): ReturnType<typeof createSession> & {
+  started: Promise<true>;
+  response: PromiseWithResolvers<Response>;
+  fetch: ReturnType<typeof vi.fn<typeof globalThis.fetch>>;
+} {
+  const started = Promise.withResolvers<true>();
+  const response = Promise.withResolvers<Response>();
+  const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => {
+    started.resolve(true);
+    return response.promise;
+  });
+  return { started: started.promise, response, fetch, ...createSession(fetch, true) };
+}
+
+function stopPropagation(): AbortController {
+  const caller = new LegacyController();
+  caller.signal.addEventListener('abort', event => {
+    event.stopImmediatePropagation();
+  });
+  return caller;
+}
+
+describe('older abort implementations', () => {
+  it('refuses an already cancelled removal before sending anything', async () => {
+    expect.assertions(2);
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    const { api } = createSession(fetch, true);
+    const caller = new LegacyController();
+    caller.abort();
+    await expect(api.history.remove([playId], caller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('stops an in-flight read even when the caller blocks propagation and Fetch ignores cancellation', async () => {
+    expect.assertions(2);
+    const { started, response, fetch, api } = stalledRequest();
+    const caller = stopPropagation();
+    const read = api.history.list(target, {}, caller.signal);
+    await started;
+    caller.abort();
+    await expect(read).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetch.mock.calls).toHaveLength(1);
+    response.resolve(new Response('[]'));
+  });
+
+  it('blocks a late credential save when the sign-in was superseded', async () => {
+    expect.assertions(2);
+    const { response, api, save } = stalledRequest();
+    const state = new URL(api.oauth.authorize()).searchParams.get('state') ?? '';
+    const pending = api.oauth.exchange('fixture-code', state);
+    api.oauth.authorize();
+    response.resolve(Response.json(grant));
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(save).not.toHaveBeenCalled();
+  });
+});
+
+describe('timers on older browsers', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('cancels a queued write after a 429 even if the caller blocks propagation', async () => {
+    expect.assertions(3);
+    const { api, fetch } = limitedSession();
+    const caller = stopPropagation();
+    await expect(api.history.remove([playId])).rejects.toMatchObject({ response: { status: 429 } });
+    const removal = api.history.remove([playId], caller.signal);
+    await vi.advanceTimersByTimeAsync(200);
+    caller.abort();
+    await expect(removal).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(fetch.mock.calls).toHaveLength(1);
+  });
+
+  it('cancels the device timer before polling without an abort reason', async () => {
+    expect.assertions(3);
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json(deviceGrant));
+    const { api } = createSession(fetch, true);
+    const device = await api.oauth.startDevice();
+    const controller = new LegacyController();
+    const poll = api.oauth.poll(device, controller.signal);
+    controller.abort();
+    await expect(poll).rejects.toMatchObject({ name: 'AbortError', code: 'ABORT_ERR' });
+    expect(vi.getTimerCount()).toBe(0);
+    expect(fetch.mock.calls).toHaveLength(1);
+  });
+});
+
+/** Retain the follower signals so a successful operation cannot hide stale subscriptions behind garbage collection. */
+function trackedRequests(): { TrackedRequest: typeof Request; followers: AbortSignal[] } {
+  const followers: AbortSignal[] = [];
+  class TrackedRequest extends Request {
+    public constructor(input: RequestInfo | URL, init?: RequestInit) {
+      super(input, init);
+      followers.push(this.signal);
+    }
+  }
+  return { TrackedRequest, followers };
+}
+
+describe('fallback listener cleanup', () => {
+  it('releases the session and caller after success and failure', async () => {
+    expect.assertions(3);
+    const { TrackedRequest, followers } = trackedRequests();
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(new Response('[]')).mockRejectedValueOnce(new TypeError('offline'));
+    const { api } = createSession(fetch, true, TrackedRequest);
+    const { signal } = new LegacyController();
+    await api.history.list(target, {}, signal);
+    await expect(api.history.list(target, {}, signal)).rejects.toThrow('offline');
+    expect(followers.length).toBeGreaterThan(0);
+    expect(followers.flatMap(follower => getEventListeners(follower, 'abort'))).toHaveLength(0);
   });
 });
