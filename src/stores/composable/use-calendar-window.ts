@@ -5,7 +5,7 @@ import { dayKey } from '~/models/calendar-day.model';
 import { ErrorService } from '~/services/error.service';
 import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
-import { type CalendarItem, getEmptyWeeks, getLoadingPlaceholder, spaceDate } from '~/stores/composable/use-calendar';
+import { type CalendarItem, getEmptyWeeks, spaceDate } from '~/stores/composable/use-calendar';
 import { readWithDeadline } from '~/utils/read-deadline';
 import { ErrorCount, type ErrorDictionary } from '~/utils/retry.utils';
 import { defaultDebounceLoadingDelay } from '~/utils/store.utils';
@@ -67,7 +67,8 @@ function useCalendarWindow({ source, center, weeks, read }: Options) {
   const rows = computed(() => pages.value.flatMap(page => page.rows));
   const items = computed(() => {
     if (!delayed.value) return rows.value;
-    if (pending.value === 'start') return [getLoadingPlaceholder(DateUtils.previous(1, first.value)), ...rows.value];
+    // Keep the viewer’s anchor fixed until the earlier page is committed.
+    if (pending.value === 'start') return rows.value;
     if (pending.value === 'end') return [...rows.value, ...getEmptyWeeks({ startDate: after.value, days: days.value, loading: true })];
     if (!pages.value.length) return getEmptyWeeks({ startDate: initial.value, days: days.value, loading: true });
     return rows.value;

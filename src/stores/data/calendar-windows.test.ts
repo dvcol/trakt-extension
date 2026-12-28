@@ -1,7 +1,7 @@
 import { mount } from '@vue/test-utils';
 import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
-import { ref, h, reactive, KeepAlive, nextTick } from 'vue';
+import { ref, h, reactive, KeepAlive, nextTick, computed, defineComponent } from 'vue';
 
 import { useCalendarStore } from './calendar.store';
 import { useReleasesStore } from './releases.store';
@@ -31,9 +31,25 @@ vi.mock('~/stores/settings/auth.store', () => ({ useAuthSettingsStoreRefs: () =>
 vi.mock('~/stores/data/activity.store', () => ({ useActivityStore: () => activity }));
 vi.mock('~/services/router.service', () => ({}));
 
-vi.mock('~/components/common/list/ListScroll.vue', () => ({ default: { name: 'ListSurface', render: () => h('div') } }));
+const attached = ref(true);
+const sizes = reactive({ itemSize: 145 });
+const viewport = Object.assign(new EventTarget(), { scrollTop: 0, isConnected: true });
+const scrollTo = vi.fn(({ top }: { top: number }) => {
+  viewport.scrollTop = top;
+});
+const offsets = () => scrollTo.mock.calls.map(([options]) => options.top);
+const surfaceApi = { $props: sizes, getScrollContainer: () => viewport, scrollTo };
+vi.mock('~/components/common/list/ListScroll.vue', () => ({
+  default: defineComponent({
+    name: 'ListSurface',
+    setup(_, { expose }) {
+      expose({ list: computed(() => (attached.value ? surfaceApi : undefined)) });
+      return () => h('div');
+    },
+  }),
+}));
 vi.mock('~/components/common/list/ListButtons.vue', () => ({ default: { render: () => null } }));
-vi.mock('~/components/common/buttons/FloatingButton.vue', () => ({ default: { render: () => null } }));
+vi.mock('~/components/common/buttons/FloatingButton.vue', () => ({ default: { name: 'CenterControl', render: () => null } }));
 vi.mock('~/components/common/panel/use-panel-item', () => ({ usePanelItem: () => ({ onItemClick: vi.fn() }) }));
 vi.mock('~/stores/app-state.store', () => ({ useAppStateStoreRefs: () => ({ footerOpen: ref(false) }) }));
 vi.mock('~/stores/settings/extension.store', () => ({ useExtensionSettingsStore: () => ({ getImageSettings: () => ({}) }) }));
@@ -59,6 +75,10 @@ describe('calendar windows', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(2026, 11, 27, 12));
     user.value = 'viewer';
+    viewport.scrollTop = 0;
+    viewport.isConnected = true;
+    attached.value = true;
+    sizes.itemSize = 145;
     isAuthenticated.value = true;
     evicted.calendar = false;
     activity.calendarRevision = 0;
@@ -72,6 +92,176 @@ describe('calendar windows', () => {
     vi.useRealTimers();
     vi.unstubAllEnvs();
     vi.resetAllMocks();
+  });
+
+  it.each(['calendar', 'releases'] as const)('uses the rendered height for %s on a late mount, resize and repeat Today clicks', async route => {
+    expect.assertions(5);
+    await useReleasesStore().restoreState();
+    attached.value = false;
+    const wrapper = mount(route === 'calendar' ? CalendarComponent : ReleasesComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      expect(scrollTo).not.toHaveBeenCalled();
+      sizes.itemSize = 130;
+      attached.value = true;
+      await nextTick();
+      expect(offsets()).toStrictEqual([7 * 130]);
+      viewport.scrollTop = 4.5 * 130;
+      sizes.itemSize = 145;
+      await nextTick();
+      expect(viewport.scrollTop).toBe(4.5 * 145);
+      sizes.itemSize = 130;
+      await nextTick();
+      expect(viewport.scrollTop).toBe(4.5 * 130);
+      const button = wrapper.getComponent({ name: 'CenterControl' });
+      button.vm.$emit('onClick');
+      button.vm.$emit('onClick');
+      expect(offsets().slice(-2)).toStrictEqual([7 * 130, 7 * 130]);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it.each(['calendar', 'releases'] as const)('keeps the visible %s occurrence during a slow prepend and a width change', async route => {
+    expect.assertions(4);
+    const events = useCalendarStore();
+    const films = useReleasesStore();
+    await films.restoreState();
+    const rows = () => (route === 'calendar' ? events.calendar : films.releases);
+    const wrapper = mount(route === 'calendar' ? CalendarComponent : ReleasesComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      const held = Promise.withResolvers<never[]>();
+      if (route === 'calendar') calendar.mockReturnValueOnce(held.promise);
+      else releases.mockReturnValueOnce(held.promise.then(() => page(1, 0, [])));
+      const before = rows();
+      scrollTo.mockClear();
+      viewport.scrollTop = 0;
+      wrapper.getComponent({ name: 'ListSurface' }).vm.$emit('onScrollTop');
+      await vi.advanceTimersByTimeAsync(400);
+      expect(rows()).toBe(before);
+      expect(scrollTo).not.toHaveBeenCalled();
+      viewport.scrollTop = 2.5 * 145;
+      sizes.itemSize = 130;
+      await nextTick();
+      held.resolve([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(rows()).toHaveLength(28);
+      expect(offsets()).toStrictEqual([2.5 * 130, 16.5 * 130]);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it.each(['onScrollTop', 'onScrollBottom'])('reports a slow failed %s once and never moves until a successful retry', async event => {
+    expect.assertions(5);
+    const store = useCalendarStore();
+    const wrapper = mount(CalendarComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      const before = store.calendar;
+      const held = Promise.withResolvers<never[]>();
+      calendar.mockReturnValueOnce(held.promise);
+      scrollTo.mockClear();
+      viewport.scrollTop = 0;
+      const surface = wrapper.getComponent({ name: 'ListSurface' });
+      surface.vm.$emit(event);
+      await vi.advanceTimersByTimeAsync(400);
+      held.reject(new Error('offline'));
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(store.calendar).toBe(before);
+      expect(scrollTo).not.toHaveBeenCalled();
+      surface.vm.$emit(event);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(store.calendar).toHaveLength(28);
+      expect(offsets()).toStrictEqual(event === 'onScrollTop' ? [14 * 145] : []);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it.each(['calendar', 'releases'] as const)('restores a hidden %s prepend at the resized width only after reactivation', async route => {
+    expect.assertions(3);
+    await useReleasesStore().restoreState();
+    const view = route === 'calendar' ? CalendarComponent : ReleasesComponent;
+    const active = ref(true);
+    const wrapper = mount({ setup: () => () => h(KeepAlive, null, { default: () => (active.value ? h(view) : h('div')) }) });
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      const held = Promise.withResolvers<never[]>();
+      if (route === 'calendar') calendar.mockReturnValueOnce(held.promise);
+      else releases.mockReturnValueOnce(held.promise.then(() => page(1, 0, [])));
+      scrollTo.mockClear();
+      viewport.scrollTop = 0;
+      wrapper.getComponent({ name: 'ListSurface' }).vm.$emit('onScrollTop');
+      await vi.advanceTimersByTimeAsync(400);
+      viewport.scrollTop = 2.5 * 145;
+      viewport.dispatchEvent(new Event('scroll'));
+      active.value = false;
+      viewport.isConnected = false;
+      viewport.scrollTop = 0;
+      await nextTick();
+      sizes.itemSize = 130;
+      held.resolve([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(scrollTo).not.toHaveBeenCalled();
+      active.value = true;
+      viewport.isConnected = true;
+      await vi.advanceTimersByTimeAsync(1);
+      expect(offsets()).toStrictEqual([16.5 * 130]);
+      active.value = false;
+      await nextTick();
+      active.value = true;
+      await vi.advanceTimersByTimeAsync(1);
+      expect(scrollTo).toHaveBeenCalledTimes(1);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it.each(['calendar', 'releases'] as const)('captures the %s position before the shorter list clamps its offset', async route => {
+    expect.assertions(2);
+    await useReleasesStore().restoreState();
+    const wrapper = mount(route === 'calendar' ? CalendarComponent : ReleasesComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      viewport.scrollTop = 9.5 * 145;
+      sizes.itemSize = 130;
+      viewport.scrollTop = Math.min(viewport.scrollTop, 14 * 130 + 68 - 640);
+      await nextTick();
+      expect(viewport.scrollTop).toBe(9.5 * 130);
+      sizes.itemSize = 145;
+      await nextTick();
+      expect(viewport.scrollTop).toBe(9.5 * 145);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it.each(['unmount', 'deactivate', 'switch'])('does not apply the earlier page to a stale surface after %s', async mode => {
+    expect.assertions(2);
+    const active = ref(true);
+    const wrapper = mount({ setup: () => () => h(KeepAlive, null, { default: () => (active.value ? h(CalendarComponent) : h('div')) }) });
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      const held = Promise.withResolvers<never[]>();
+      calendar.mockReturnValueOnce(held.promise);
+      scrollTo.mockClear();
+      viewport.scrollTop = 0;
+      wrapper.getComponent({ name: 'ListSurface' }).vm.$emit('onScrollTop');
+      await vi.advanceTimersByTimeAsync(400);
+      expect(scrollTo).not.toHaveBeenCalled();
+      if (mode === 'unmount') wrapper.unmount();
+      if (mode === 'deactivate') active.value = false;
+      if (mode === 'switch') user.value = 'next';
+      await nextTick();
+      held.resolve([]);
+      await vi.advanceTimersByTimeAsync(400);
+      expect(offsets()).toStrictEqual(mode === 'switch' ? [7 * 145] : []);
+    } finally {
+      if (mode !== 'unmount') wrapper.unmount();
+    }
   });
 
   it.each(['calendar', 'releases'] as const)('restores the active %s after the profile loads', async route => {
