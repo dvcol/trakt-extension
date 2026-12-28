@@ -72,7 +72,7 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
     else delete auths[account];
   };
 
-  let renewal: { generation: number; task: Promise<void> } | undefined;
+  let renewal: { generation: number; task: Promise<boolean> } | undefined;
   let rejected: { account: string; grant: Grant } | undefined;
 
   /** A rejected access token can still be within its local lifetime. Preserve that fact for Retry. */
@@ -89,19 +89,28 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
     return pauseSession(grant, error);
   };
 
-  /** Keep polling and the initiating read alive until the replacement is safely stored. */
+  /** All waiters share whether this view contacted the provider or adopted a result already saved elsewhere. */
   const renewSession = async (grant: Grant) => {
-    if (!isAuthenticated.value || !sameGrant(auth.value?.trakt, grant)) return;
+    if (!isAuthenticated.value || !sameGrant(auth.value?.trakt, grant)) return false;
     if (renewal?.generation === generation) return renewal.task;
     const owner = user.value;
     const current = sessionOwner();
     const renew = async () => {
       try {
-        const saved = await restoreAuth(owner, TraktService.renewGrant, { rejected: grant });
-        if (!current()) return;
+        let exchanged = false;
+        const saved = await restoreAuth(
+          owner,
+          token => {
+            exchanged = true;
+            return TraktService.renewGrant(token);
+          },
+          { rejected: grant },
+        );
+        if (!current()) return exchanged;
         if (!saved?.trakt) throw new SignInRequired();
         await TraktService.importAuthentication(saved);
         if (current()) updateSnapshot(owner, saved);
+        return exchanged;
       } catch (error) {
         if (current()) await pauseSession(grant, error);
         throw error;
@@ -110,7 +119,7 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
     const task = renew();
     renewal = { generation, task };
     try {
-      await task;
+      return await task;
     } finally {
       if (renewal?.task === task) renewal = undefined;
     }

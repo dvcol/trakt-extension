@@ -1,6 +1,6 @@
 import { CacheRetention } from '@dvcol/common-utils/common/cache';
 
-import { ProfileChanged, profileCache, readProfile } from './profile-cache';
+import { checkProfile, ProfileChanged, ProfileGrantChanged, profileCache, readProfile } from './profile-cache';
 
 import type { ProfileClients } from './profile-clients';
 
@@ -19,10 +19,14 @@ function started(value: unknown) {
     return value.started;
 }
 
-type SnapshotRead<Value extends object> = {
+export type SnapshotSource = {
+  load: (signal: AbortSignal) => Promise<unknown>;
+  reconcile?: (signal: AbortSignal) => Promise<void>;
+};
+
+type SnapshotRead<Value extends object> = SnapshotSource & {
   key: string;
   parse: (value: unknown) => Value | undefined;
-  load: (signal: AbortSignal) => Promise<unknown>;
   error: string;
   force?: boolean;
   retention?: number;
@@ -117,7 +121,7 @@ export class ProfileSnapshots {
     }
   }
 
-  async read<Value extends object>({ key: id, load, parse, error, force, retention, signal }: SnapshotRead<Value>): Promise<Value> {
+  async read<Value extends object>({ key: id, load, reconcile, parse, error, force, retention, signal }: SnapshotRead<Value>): Promise<Value> {
     const { revision } = this;
     const current = () => !this.owner.signal.aborted && !signal?.aborted && revision === this.revision;
     const check = () => {
@@ -129,17 +133,32 @@ export class ProfileSnapshots {
     const requested = requestTime();
     const result = await readProfile(this.owner, async () => {
       check();
-      const saved = this.invalidated
-        ? undefined
-        : await this.storage(async () => {
-            const stamp = await this.stamp();
-            const entry = await this.store.get(key);
-            const savedEntry: { stamp: string; previous?: number; snapshot?: Value } = { stamp, previous: started(entry?.value) };
-            if (force || entry?.key !== key || entry.type !== stamp || !Number.isFinite(entry.cachedAt)) return savedEntry;
-            const age = Date.now() - entry.cachedAt;
-            if (age < 0 || age >= ttl || typeof entry.evictAt !== 'number' || !(entry.evictAt > Date.now())) return savedEntry;
-            return { ...savedEntry, snapshot: parse(entry.value) };
-          });
+      const cached = async () => {
+        if (this.invalidated) return;
+        return this.storage(async () => {
+          const stamp = await this.stamp();
+          const entry = await this.store.get(key);
+          const savedEntry: { stamp: string; previous?: number; snapshot?: Value } = { stamp, previous: started(entry?.value) };
+          if (force || entry?.key !== key || entry.type !== stamp || !Number.isFinite(entry.cachedAt)) return savedEntry;
+          const age = Date.now() - entry.cachedAt;
+          if (age < 0 || age >= ttl || typeof entry.evictAt !== 'number' || !(entry.evictAt > Date.now())) return savedEntry;
+          return { ...savedEntry, snapshot: parse(entry.value) };
+        });
+      };
+      const lookup = async () => {
+        const entry = await cached();
+        check();
+        if (!entry?.snapshot) await checkProfile(this.owner);
+        return entry;
+      };
+      const saved = await lookup().catch(async cause => {
+        check();
+        if (!(cause instanceof ProfileGrantChanged) || !reconcile) throw cause;
+        // Never replay a dispatched request or reconcile a sign-out. Release the storage lock first.
+        await this.request(reconcile, signal);
+        check();
+        return lookup();
+      });
       check();
       if (saved?.snapshot) return { snapshot: saved.snapshot, stamp: saved.stamp, version: saved.previous };
 
