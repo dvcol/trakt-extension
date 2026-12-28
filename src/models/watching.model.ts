@@ -6,6 +6,7 @@ import type { ListScrollItem } from '~/models/list-scroll.model';
 import { compareInstants } from '~/utils/date.utils';
 
 const timestamp = z.iso.datetime({ offset: true });
+export const checkinConflict = z.object({ expires_at: timestamp });
 const session = {
   action: z.enum(['checkin', 'scrobble']),
   started_at: timestamp,
@@ -88,6 +89,7 @@ export type Cancellation = {
   target: ViewingTarget;
   ownsSession: () => boolean;
   current: () => boolean;
+  withReplacement?: <Result>(signal: AbortSignal, submit: () => Promise<Result>) => Promise<Result | undefined>;
 };
 
 /** Equivalent timestamps can have different offsets. A new play of the same title still needs a new confirmation. */

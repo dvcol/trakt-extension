@@ -4,7 +4,15 @@
     "description": "Label for the polling interval setting."
   },
   "settings__watching__label_override": {
-    "message": "Automatically cancel pending checkin request.",
+    "message": "Automatically replace an active check-in when starting a different title.",
     "description": "Label for the override setting."
+  },
+  "settings__watching__override_failed": {
+    "message": "Automatic replacement is off here. The setting couldn’t be saved, so other windows or a restart may still use the previous choice.",
+    "description": "Warning when the browser could not save the replacement preference."
+  },
+  "settings__watching__save_off": {
+    "message": "Save as off",
+    "description": "Retry saving the disabled replacement preference."
   }
 }

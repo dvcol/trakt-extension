@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ref } from 'vue';
 
-import { deferred, expectedOutcome, FILM, MOVIE, requestProfile } from './fixtures';
+import { afterWrite, deferred, FILM, MOVIE, requestProfile } from './fixtures';
 
 import type { Pinia } from 'pinia';
 
@@ -64,30 +64,23 @@ describe('trakt HTTP responses', () => {
 
   it.each([false, true])('#236 handles an HTTP 409 with override set to %s', async override => {
     expect.assertions(2);
-    vi.spyOn(TraktService.checkin, 'watching').mockResolvedValue(undefined);
+    const active = {
+      type: 'movie',
+      movie: { title: 'North', ids: { trakt: 43 } },
+      action: 'checkin',
+      started_at: '2026-12-27T11:00:00Z',
+      expires_at: '2026-12-27T13:00:00Z',
+    } as const;
+    useWatchingStore().watching = active;
+    vi.spyOn(TraktService.checkin, 'watching').mockResolvedValue(active);
     transport
-      .mockResolvedValueOnce(Response.json({ expires_at: '2026-12-27T13:00:00Z' }, { status: 409 }))
-      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockImplementationOnce(afterWrite(Response.json({ expires_at: active.expires_at }, { status: 409 })))
+      .mockImplementationOnce(afterWrite(new Response(null, { status: 204 })))
       .mockResolvedValueOnce(Response.json({ movie: MOVIE }, { status: 201 }));
-    const pending = useWatchingStore()
-      .checkin({ movie: MOVIE }, override)
-      .then(
-        () => 'done',
-        (error: unknown) => {
-          if (!(error instanceof Error)) throw error;
-          return error.name;
-        },
-      );
-    await vi.advanceTimersByTimeAsync(3000);
-    const outcome = await pending;
+    const saved = await useWatchingStore().checkin({ movie: MOVIE }, override);
     const methods = transport.mock.calls.map(([url, options]) => (url instanceof Request ? url.method : options?.method));
-    expect(methods).toStrictEqual(expectedOutcome({ baseline: ['POST'], target: override ? ['POST', 'DELETE', 'POST'] : ['POST'] }));
-    expect({ outcome, notice: failure.mock.calls[0]?.[0] }).toStrictEqual(
-      expectedOutcome({
-        baseline: { outcome: 'TraktApiResponseError', notice: 'checkin_failed' },
-        target: { outcome: 'done', notice: override ? undefined : 'checkin_in_progress' },
-      }),
-    );
+    expect(methods).toStrictEqual(override ? ['POST', 'DELETE', 'POST'] : ['POST']);
+    expect({ saved, notice: failure.mock.calls[0]?.[0] }).toStrictEqual({ saved: override, notice: override ? undefined : 'checkin_in_progress' });
   });
 
   it('#239 loads the selected profile’s own personal ratings', async () => {

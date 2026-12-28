@@ -1,3 +1,5 @@
+import { vi } from 'vitest';
+
 import type { TraktMovieExtended } from '@dvcol/trakt-http-client/models';
 
 /** Compare exact outcomes so a new exception or a different failure cannot pass as a known bug. */
@@ -51,3 +53,11 @@ export const FILM: TraktMovieExtended = {
   certification: 'PG',
   images: { fanart: [], poster: [], logo: [], clearart: [], banner: [], thumb: [] },
 };
+
+/** Model a response that arrives after the shared per-account write slot opens. */
+export function afterWrite(response: Response) {
+  return async () => {
+    vi.setSystemTime(Date.now() + 1100);
+    return response;
+  };
+}
