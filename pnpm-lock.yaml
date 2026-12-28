@@ -204,8 +204,8 @@ importers:
         specifier: 3.5.3
         version: 3.5.3
       '@leeoniya/ufuzzy':
-        specifier: ^1.0.14
-        version: 1.0.14
+        specifier: 1.0.19
+        version: 1.0.19
       naive-ui:
         specifier: ^2.40.1
         version: 2.40.1(vue@3.5.13(typescript@6.0.3))
@@ -1572,8 +1572,8 @@ packages:
   '@keyv/serialize@1.1.1':
     resolution: {integrity: sha512-dXn3FZhPv0US+7dtJsIi2R+c7qWYiReoEh5zUntWCf4oSpMNib8FDhSoed6m3QyZdx5hK7iLFkYk3rNxwt8vTA==}
 
-  '@leeoniya/ufuzzy@1.0.14':
-    resolution: {integrity: sha512-/xF4baYuCQMo+L/fMSUrZnibcu0BquEGnbxfVPiZhs/NbJeKj4c/UmFpQzW9Us0w45ui/yYW3vyaqawhNYsTzA==}
+  '@leeoniya/ufuzzy@1.0.19':
+    resolution: {integrity: sha512-0pikDeYt0IHEUPza5RTCDXc/17S1pTrYnReEMp8Aa6k1ovzw5QdZLwicW8TjljwEZRb6oYag0xmALohrcq/yOQ==}
 
   '@nodable/entities@3.1.0':
     resolution: {integrity: sha512-LsS/DjHr+uDM647Gru/cA8+J3a3HfhttwCKLyuoyN7yXTFCxKBtSgMQBvrW9yNPa2/zDRUNuGPaH5QUFoa4arQ==}
@@ -7147,7 +7147,7 @@ snapshots:
 
   '@keyv/serialize@1.1.1': {}
 
-  '@leeoniya/ufuzzy@1.0.14': {}
+  '@leeoniya/ufuzzy@1.0.19': {}
 
   '@nodable/entities@3.1.0': {}
 
