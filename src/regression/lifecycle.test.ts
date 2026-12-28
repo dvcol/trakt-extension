@@ -58,9 +58,9 @@ describe('activity and watching lifecycle', () => {
   });
 
   it.each([
-    { delay: 100, saves: 1, settled: false },
-    { delay: 400, saves: 2, settled: true },
-  ])('#215 finishes initialization on foreground after $delay ms', async ({ delay, saves, settled }) => {
+    { delay: 100, saves: 1 },
+    { delay: 400, saves: 2 },
+  ])('#215 finishes initialization on foreground after $delay ms', async ({ delay, saves }) => {
     expect.assertions(4);
     read.mockResolvedValueOnce({ polling: 0 });
     const started = useActivityStore()
@@ -73,7 +73,7 @@ describe('activity and watching lifecycle', () => {
     expect(activity).toHaveBeenCalledTimes(2);
     expect(save).toHaveBeenCalledTimes(saves);
     expect(vi.getTimerCount()).toBe(0);
-    expect(completed).toBe(expectedOutcome({ baseline: settled, target: true }));
+    expect(completed).toBeTruthy();
   });
 
   it('#217 attributes a delayed activity response to the requesting profile', async () => {
@@ -90,12 +90,7 @@ describe('activity and watching lifecycle', () => {
     await vi.advanceTimersByTimeAsync(1000);
     await Promise.all([original, replacement]);
     expect(store.loading).toBeFalsy();
-    expect({ reads: activity.mock.calls.length, second: store.activity.second }).toStrictEqual(
-      expectedOutcome({
-        baseline: { reads: 1, second: ACTIVITY },
-        target: { reads: 2, second },
-      }),
-    );
+    expect({ reads: activity.mock.calls.length, second: store.activity.second }).toStrictEqual({ reads: 2, second });
   });
 
   it('#218 stops fetching on user changes after teardown', async () => {
@@ -109,7 +104,7 @@ describe('activity and watching lifecycle', () => {
     store.destroyActivityStore();
     user.value = 'second';
     await vi.advanceTimersByTimeAsync(500);
-    expect(activity).toHaveBeenCalledTimes(expectedOutcome({ baseline: 2, target: 1 }));
+    expect(activity).toHaveBeenCalledTimes(1);
   });
 
   it.each([true, false])('#205 continues polling after becoming visible when initially hidden is %s', async hidden => {
@@ -128,7 +123,7 @@ describe('activity and watching lifecycle', () => {
     expect(firstCounts).toStrictEqual(hidden ? [1, 1] : [2, 2]);
     await vi.advanceTimersByTimeAsync(61000);
     const later = [activity.mock.calls.length - firstCounts[0], watching.mock.calls.length - firstCounts[1]];
-    expect(later).toStrictEqual(expectedOutcome({ baseline: hidden ? [0, 0] : [1, 2], target: [1, 2] }));
+    expect(later).toStrictEqual([1, 2]);
   });
 
   it('#235 refreshes Watching for the next profile while a prior read is pending', async () => {
@@ -142,12 +137,10 @@ describe('activity and watching lifecycle', () => {
     held.resolve(CHECKIN);
     await vi.advanceTimersByTimeAsync(1);
     expect(user.value).toBe('second');
-    expect({ profiles: watching.mock.calls.map(([id]) => id), item: store.watching?.type }).toStrictEqual(
-      expectedOutcome({
-        baseline: { profiles: ['first'], item: 'movie' },
-        target: { profiles: ['first', 'second'], item: undefined },
-      }),
-    );
+    expect({ profiles: watching.mock.calls.map(([id]) => id), item: store.watching?.type }).toStrictEqual({
+      profiles: ['first', 'second'],
+      item: undefined,
+    });
   });
 
   it.each([false, true])('#236 restores an explicit override of %s', async override => {
@@ -190,8 +183,7 @@ describe('activity and watching lifecycle', () => {
       expect(vi.getTimerCount() - initial).toBe(1);
       watching.mockResolvedValueOnce({ ...CHECKIN });
       document.dispatchEvent(new Event('visibilitychange'));
-      await nextTick();
-      await nextTick();
+      await vi.advanceTimersByTimeAsync(1);
       during = vi.getTimerCount() - initial;
     } finally {
       app.unmount();
