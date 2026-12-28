@@ -13,7 +13,6 @@ import { Logger } from '~/services/logger.service';
 import { TraktService } from '~/services/trakt.service';
 import { setStorageWrapper, storage } from '~/utils/browser/browser-storage.utils';
 import { CachePrefix } from '~/utils/cache.utils';
-import { debounce } from '~/utils/debounce.utils';
 import { readWithDeadline } from '~/utils/read-deadline';
 import { ErrorCount, type ErrorDictionary } from '~/utils/retry.utils';
 import { clearProxy } from '~/utils/vue.utils';
@@ -61,6 +60,8 @@ export type ImageQuery = {
 
 const configurationTimeout = 15000;
 const posterCacheTimeout = 3000;
+const POSTER_REQUEST_TIMEOUT = 15000;
+const MISSING_POSTER_DELAY = 10000;
 
 const emptyImageStore = (): ImageStore => ({
   movie: {},
@@ -92,6 +93,16 @@ const localArrayMax = (
   return arrayMax(array, prop, filter);
 };
 
+function requestPoster({ id, type, season, episode }: ImageQuery, signal: AbortSignal): Promise<ImagePayload> {
+  const { posters } = TraktService;
+  if (type === 'movie') return posters.movie(id, signal);
+  if (type === 'person') return posters.person(id, signal);
+  if (type === 'show') return posters.show(id, signal);
+  if (type === 'season' && season !== undefined) return posters.season(id, season, signal);
+  if (type === 'episode' && season !== undefined && episode !== undefined) return posters.episode(id, season, episode, signal);
+  throw new Error('Unsupported type or missing parameters for fetchImageUrl');
+}
+
 export const useImageStore = defineStore(ImageStoreConstants.Store, () => {
   const tmdbConfig = ref<TmdbConfiguration>();
   const images = reactive<ImageStore>(emptyImageStore());
@@ -99,19 +110,23 @@ export const useImageStore = defineStore(ImageStoreConstants.Store, () => {
   const imageErrors = reactive<Partial<ImageStoreErrors>>({});
   ErrorService.registerDictionary('image', imageErrors);
 
-  const saveState = debounce(
-    (_images = images) =>
-      Promise.all([
-        setStorageWrapper(ImageStoreConstants.LocalMovie, _images.movie, CachePrefix.Tmdb),
-        setStorageWrapper(ImageStoreConstants.LocalShow, _images.show, CachePrefix.Tmdb),
-        setStorageWrapper(ImageStoreConstants.LocalSeason, _images.season, CachePrefix.Tmdb),
-        setStorageWrapper(ImageStoreConstants.LocalEpisode, _images.episode, CachePrefix.Tmdb),
-        setStorageWrapper(ImageStoreConstants.LocalPerson, _images.person, CachePrefix.Tmdb),
-      ]),
-    1000,
-  );
+  const persistImages = () =>
+    Promise.all([
+      setStorageWrapper(ImageStoreConstants.LocalMovie, images.movie, CachePrefix.Tmdb),
+      setStorageWrapper(ImageStoreConstants.LocalShow, images.show, CachePrefix.Tmdb),
+      setStorageWrapper(ImageStoreConstants.LocalSeason, images.season, CachePrefix.Tmdb),
+      setStorageWrapper(ImageStoreConstants.LocalEpisode, images.episode, CachePrefix.Tmdb),
+      setStorageWrapper(ImageStoreConstants.LocalPerson, images.person, CachePrefix.Tmdb),
+    ]);
+  let posterLifetime = new AbortController();
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  function saveState() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => persistImages().catch(err => Logger.error('Failed to save image store', err)), 1000);
+  }
 
   const restoreState = async (signal: AbortSignal) => {
+    const lifetime = posterLifetime.signal;
     const [movie, show, season, episode, person] = await Promise.all([
       storage.local.get<ImageStore['movie']>(ImageStoreConstants.LocalMovie),
       storage.local.get<ImageStore['show']>(ImageStoreConstants.LocalShow),
@@ -119,7 +134,7 @@ export const useImageStore = defineStore(ImageStoreConstants.Store, () => {
       storage.local.get<Record<string, string>>(ImageStoreConstants.LocalEpisode),
       storage.local.get<Record<string, string>>(ImageStoreConstants.LocalPerson),
     ]);
-    if (signal.aborted) return;
+    if (signal.aborted || lifetime.aborted) return;
     if (movie) Object.assign(images.movie, movie);
     if (show) Object.assign(images.show, show);
     if (season) Object.assign(images.season, season);
@@ -127,14 +142,26 @@ export const useImageStore = defineStore(ImageStoreConstants.Store, () => {
     if (person) Object.assign(images.person, person);
   };
 
+  const missing = new Map<string, ReturnType<typeof setTimeout>>();
+  const queue = new Map<string, Promise<ImagePayload>>();
+  function cancelPosters() {
+    clearTimeout(saveTimer);
+    posterLifetime.abort();
+    posterLifetime = new AbortController();
+    queue.clear();
+    missing.forEach(timer => clearTimeout(timer));
+    missing.clear();
+  }
+
   const clearState = async () => {
+    cancelPosters();
     clearProxy(images.movie);
     clearProxy(images.show);
     clearProxy(images.season);
     clearProxy(images.episode);
     clearProxy(images.person);
     clearProxy(imageErrors);
-    return saveState().catch(err => Logger.error('Failed to save image store', err));
+    return persistImages().catch(err => Logger.error('Failed to save image store', err));
   };
 
   const imagesReady = computed(() => !!tmdbConfig.value?.images?.secure_base_url);
@@ -153,6 +180,9 @@ export const useImageStore = defineStore(ImageStoreConstants.Store, () => {
 
     let pending = new AbortController();
     function stop() {
+      cancelPosters();
+      tmdbConfig.value = undefined;
+      stopConfiguration = undefined;
       signal?.removeEventListener('abort', stop);
       window.removeEventListener('offline', disconnected);
       window.removeEventListener('online', retry);
@@ -212,26 +242,49 @@ export const useImageStore = defineStore(ImageStoreConstants.Store, () => {
     still: tmdbConfig.value?.images?.still_sizes,
   }));
 
-  const queue: Record<string, Promise<ImagePayload>> = {};
-
-  const queueRequest = async ({ key, type }: { key: string; type: ImageQuery['type'] }, request: () => Promise<ImagePayload>) => {
+  async function readPoster(key: string, query: ImageQuery, signal: AbortSignal): Promise<ImagePayload> {
+    const { type } = query;
     try {
-      if (!(key in queue)) queue[key] = request();
-      const response = await queue[key];
-      delete imageErrors[type]?.[key];
-      delete queue[key];
-      return response;
+      const result = await readWithDeadline(request => requestPoster(query, request), signal, POSTER_REQUEST_TIMEOUT);
+      if (!signal.aborted) delete imageErrors[type]?.[key];
+      return result;
     } catch (error) {
-      if (error instanceof Response && error.status === 404) {
+      if (signal.aborted) return {};
+      const status = error instanceof Response ? error.status : undefined;
+      if (status === 404) {
+        delete imageErrors[type]?.[key];
+        missing.set(
+          key,
+          setTimeout(() => missing.delete(key), MISSING_POSTER_DELAY),
+        );
         Logger.warn('No image found', { key, type });
         return {};
       }
+      imageErrors[type] ??= {};
+      const errors = imageErrors[type];
+      errors[key] = ErrorCount.fromDictionary(errors, key, status ?? error);
       Logger.error('Failed to queue image request', { key, type });
-      if (!imageErrors[type]) imageErrors[type] = {};
-      imageErrors[type]![key] = ErrorCount.fromDictionary(imageErrors[type]!, key, error);
       throw error;
     }
-  };
+  }
+
+  function queueRequest(key: string, query: ImageQuery, force?: boolean): Promise<ImagePayload> {
+    const pending = queue.get(key);
+    if (pending) return pending;
+
+    const retry = missing.get(key);
+    if (retry !== undefined) {
+      if (!force) return Promise.resolve({});
+      clearTimeout(retry);
+      missing.delete(key);
+    }
+
+    const request = readPoster(key, query, posterLifetime.signal).finally(() => {
+      if (queue.get(key) === request) queue.delete(key);
+    });
+    queue.set(key, request);
+    return request;
+  }
 
   const getKeyAndType = ({ id, season, episode, type }: ImageQuery): { key: string; type: ImageQuery['type'] } => {
     if (type === 'episode' && season !== undefined && episode !== undefined) return { key: `${type}-${id}-${season}-${episode}`, type };
@@ -242,24 +295,13 @@ export const useImageStore = defineStore(ImageStoreConstants.Store, () => {
 
   const fetchImageUrl = async (
     key: string,
-    { id, season, episode, type }: ImageQuery,
+    query: ImageQuery,
     force?: boolean,
   ): Promise<{ image: ImageStoreMedias; key: string; type: ImageQuery['type'] } | undefined> => {
-    let payload: ImagePayload;
-    if (type === 'movie') {
-      payload = await queueRequest({ key, type }, () => TraktService.posters.movie(id, force));
-    } else if (type === 'person') {
-      payload = await queueRequest({ key, type }, () => TraktService.posters.person(id, force));
-    } else if (type === 'episode' && season !== undefined && episode !== undefined) {
-      payload = await queueRequest({ key, type }, () => TraktService.posters.episode(id, season, episode, force));
-    } else if (type === 'season' && season !== undefined) {
-      payload = await queueRequest({ key, type }, () => TraktService.posters.season(id, season, force));
-    } else if (type === 'show') {
-      payload = await queueRequest({ key, type }, () => TraktService.posters.show(id, force));
-    } else {
-      Logger.error('Unsupported type or missing parameters for fetchImageUrl', { key, id, season, episode, type });
-      throw new Error('Unsupported type or missing parameters for fetchImageUrl');
-    }
+    const { id, type } = query;
+    const { signal } = posterLifetime;
+    const payload = await queueRequest(key, query, force);
+    if (signal.aborted) return;
 
     if ((type === 'episode' && !payload.stills?.length) || (type === 'season' && !payload.posters?.length)) {
       const sType = 'show';
@@ -277,7 +319,7 @@ export const useImageStore = defineStore(ImageStoreConstants.Store, () => {
       if (!image.poster && !image.backdrop) return;
       images[type][key] = image;
 
-      saveState().catch(err => Logger.error('Failed to save image store', err));
+      saveState();
       return { image, key, type };
     }
 
@@ -292,7 +334,7 @@ export const useImageStore = defineStore(ImageStoreConstants.Store, () => {
     const image = arrayMax(fetchedImages, 'vote_average', i => !!i.file_path)?.file_path;
     if (!image) return;
     images[type][key] = image;
-    saveState().catch(err => Logger.error('Failed to save image store', err));
+    saveState();
     return { image, key, type };
   };
 
