@@ -14,20 +14,18 @@ import { usePanelItem } from '~/components/common/panel/use-panel-item';
 import { isListItemType } from '~/models/list.model';
 import { Route } from '~/models/router.model';
 import { useAppStateStoreRefs } from '~/stores/app-state.store';
+import { usePlaybackRefresh } from '~/stores/composable/use-playback-refresh';
 import { useActivityStore } from '~/stores/data/activity.store';
 import { useHistoryStore, useHistoryStoreRefs } from '~/stores/data/history.store';
-import { useWatchingStoreRefs } from '~/stores/data/watching.store';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { useExtensionSettingsStore } from '~/stores/settings/extension.store';
 import { useI18n } from '~/utils/i18n.utils';
-import { useActiveAndDocumentVisible } from '~/utils/store.utils';
 
 const { footerOpen, panelOpen, panelDirty } = useAppStateStoreRefs();
 
 const { filteredHistory, pagination, loading, pageSize, belowThreshold, searchHistory } =
   useHistoryStoreRefs();
 const { refreshHistory } = useHistoryStore();
-const { isWatching } = useWatchingStoreRefs();
 
 const i18n = useI18n('history');
 
@@ -74,11 +72,7 @@ watch([() => activity.historyRevision, () => activity.evicted.history, scrolled]
 watch(panelOpen, open => {
   if (!open && panelDirty.value) return reload();
 });
-watch(isWatching, () => {
-  if (!panelOpen.value) return reload();
-});
-
-useActiveAndDocumentVisible({ onVisible: reload });
+usePlaybackRefresh({ refresh: reload, scrolled, panelOpen });
 </script>
 
 <template>

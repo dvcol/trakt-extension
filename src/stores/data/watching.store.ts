@@ -1,7 +1,7 @@
 import { wait } from '@dvcol/common-utils/common/promise';
 import { defineStore, storeToRefs } from 'pinia';
 
-import { computed, reactive, ref } from 'vue';
+import { computed, reactive, ref, watch } from 'vue';
 
 import type { TraktCheckinRequest } from '@dvcol/trakt-http-client/models';
 
@@ -32,9 +32,45 @@ type override = {
   cancel?: boolean;
 };
 
+// Browser timers use a signed 32-bit delay. Recheck long viewings without wrapping to a short timeout.
+const maxTimerDelay = 2_147_483_647;
+
+/** Keep the bar, detail panels and row actions on the same active viewing, even when polling stops. */
+function useActiveViewing() {
+  const watching = ref<Watching>();
+  watch(
+    [watching, () => watching.value?.expires_at],
+    ([current, expiration], _, onCleanup) => {
+      if (!current) return;
+      const deadline = expiration ? Date.parse(expiration) : Number.NaN;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const recheck = () => {
+        if (watching.value !== current) return;
+        clearTimeout(timer);
+        const remaining = deadline - Date.now();
+        if (remaining > 0) timer = setTimeout(recheck, Math.min(remaining, maxTimerDelay));
+        else watching.value = undefined;
+      };
+
+      document.addEventListener('visibilitychange', recheck);
+      window.addEventListener('pageshow', recheck);
+      window.addEventListener('focus', recheck);
+      onCleanup(() => {
+        clearTimeout(timer);
+        document.removeEventListener('visibilitychange', recheck);
+        window.removeEventListener('pageshow', recheck);
+        window.removeEventListener('focus', recheck);
+      });
+      recheck();
+    },
+    { flush: 'sync' },
+  );
+  return watching;
+}
+
 export const useWatchingStore = defineStore(WatchingStoreConstants.Store, () => {
   const loading = reactive<override>({});
-  const watching = ref<Watching>();
+  const watching = useActiveViewing();
 
   const polling = ref(WatchingStoreConstants.DefaultPolling);
   const override = ref(true);
@@ -164,7 +200,7 @@ export const useWatchingStore = defineStore(WatchingStoreConstants.Store, () => 
         saveState().catch(e => Logger.error('Failed to save watching state', e));
       },
     }),
-    isWatching: computed(() => watching.value?.expires_at && new Date(watching.value.expires_at).getTime() > Date.now()),
+    isWatching: computed(() => watching.value !== undefined),
     cancelling: computed(() => loading.cancel),
     checkingIn: computed(() => loading.checkin),
     loading: computed(() => loading.cancel || loading.checkin),

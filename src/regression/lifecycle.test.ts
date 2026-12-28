@@ -160,7 +160,7 @@ describe('activity and watching lifecycle', () => {
     await nextTick();
     expect(store.isWatching).toBeTruthy();
     await vi.advanceTimersByTimeAsync(5000);
-    expect(store.isWatching).toBe(expectedOutcome({ baseline: true, target: false }));
+    expect({ active: store.isWatching, current: store.watching }).toStrictEqual({ active: false, current: undefined });
   });
 
   it('#206 stops the old progress clock when the watching item changes and on unmount', async () => {
