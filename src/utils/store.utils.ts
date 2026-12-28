@@ -1,4 +1,4 @@
-import { computed, onActivated, onDeactivated, onMounted, ref, type Ref, watch } from 'vue';
+import { computed, onActivated, onDeactivated, onMounted, ref, type Ref, type WatchSource, watch } from 'vue';
 
 import type { ListScrollSourceItemWithDate } from '~/components/common/list/use-list-scroll';
 
@@ -6,7 +6,6 @@ import type { StorePagination } from '~/models/pagination.model';
 
 import { ListScrollItemType } from '~/models/list-scroll.model';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
-import { debounce } from '~/utils/debounce.utils';
 
 const codesRegex = /[sS]?\d+([eExX])\d+/g;
 const getCodeRegex = (season: number, episode: number) => new RegExp(`^[sS]?0*${season}([eExX])0*${episode}$`);
@@ -111,24 +110,49 @@ export const watchUserChange = ({
   return { active, user, isAuthenticated };
 };
 
-export const useDebouncedSearch = (search: Ref<string>, delay = 350, disabled?: Ref<boolean>) => {
-  const debouncedSearch = ref(search.value);
+/** Invalidate uncommitted input when the underlying view or its owner changes. */
+export const useDebouncedSearch = (search: Ref<string>, { reset, delay = 350 }: { reset: WatchSource[]; delay?: number }) => {
+  const draft = ref(search.value);
+  const revision = ref(0);
+  const invalidate = () => {
+    revision.value += 1;
+    draft.value = search.value;
+  };
+  watch(reset, invalidate, { flush: 'sync' });
+  watch(
+    search,
+    value => {
+      if (draft.value !== value) invalidate();
+    },
+    { flush: 'sync' },
+  );
 
-  watch(search, () => {
-    if (search.value !== debouncedSearch.value) {
-      debouncedSearch.value = search.value;
-    }
+  // An input method can hold text in the native field until compositionend.
+  // Remount that field on reset and reject its late event before Vue repaints.
+  const input = computed(() => {
+    const key = revision.value;
+    return {
+      key,
+      value: draft.value,
+      'onUpdate:value': (value: string) => {
+        if (key === revision.value) draft.value = value;
+      },
+    };
   });
 
   watch(
-    debouncedSearch,
-    debounce(() => {
-      if (disabled?.value) return;
-      search.value = debouncedSearch.value;
-    }, delay),
+    draft,
+    (value, _previous, cleanup) => {
+      if (value === search.value) return;
+      const timer = setTimeout(() => {
+        search.value = value;
+      }, delay);
+      cleanup(() => clearTimeout(timer));
+    },
+    { flush: 'sync' },
   );
 
-  return debouncedSearch;
+  return { draft, input };
 };
 
 export const defaultDebounceLoadingDelay = 250;

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { NDatePicker, NFlex, NIcon, NInput } from 'naive-ui';
 
-import { computed, defineProps, ref } from 'vue';
+import { computed, ref } from 'vue';
 
 import ButtonLinkExternal from '~/components/common/buttons/ButtonLinkExternal.vue';
 import NavbarPageSizeSelect from '~/components/common/navbar/NavbarPageSizeSelect.vue';
@@ -22,9 +22,11 @@ const { searchHistory, historyEnd, historyStart, pageSize, loading } =
   useHistoryStoreRefs();
 const { setHistoryRange } = useHistoryStore();
 
-const debouncedSearch = useDebouncedSearch(searchHistory);
+const { user, isAuthenticated } = useAuthSettingsStoreRefs();
+const { input: searchInput } = useDebouncedSearch(searchHistory, {
+  reset: [user, isAuthenticated, pageSize],
+});
 
-const { user } = useAuthSettingsStoreRefs();
 const external = computed(() =>
   ResolveExternalLinks.trakt.history({
     user: user.value,
@@ -82,7 +84,7 @@ const open = ref(false);
       </template>
     </NDatePicker>
     <NInput
-      v-model:value="debouncedSearch"
+      v-bind="searchInput"
       class="search-input"
       :placeholder="i18n('filter')"
       autosize

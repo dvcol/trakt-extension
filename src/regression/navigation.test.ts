@@ -38,6 +38,7 @@ vi.mock('~/stores/settings/auth.store', () => ({
         return waitForAuth();
       },
     },
+    user: ref('viewer'),
     isAuthenticated: ref(true),
     recovery,
   }),

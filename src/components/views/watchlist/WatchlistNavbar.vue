@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { NFlex, NIcon, NInput, NSelect, type SelectOption } from 'naive-ui';
 
-import { type Component, computed, defineProps, h, ref } from 'vue';
+import { type Component, computed, h, ref } from 'vue';
 
 import ButtonLinkExternal from '~/components/common/buttons/ButtonLinkExternal.vue';
 import NavbarPageSizeSelect from '~/components/common/navbar/NavbarPageSizeSelect.vue';
@@ -26,7 +26,7 @@ const { pageSize, searchList, listLoading } = useListStoreRefs();
 const { listsLoading, lists, activeList } = useListsStoreRefs();
 const { fetchLists, clearState, getIcon } = useListsStore();
 
-const { user } = useAuthSettingsStoreRefs();
+const { user, isAuthenticated } = useAuthSettingsStoreRefs();
 
 const external = computed(() => {
   switch (activeList.value.type) {
@@ -69,7 +69,9 @@ const selectValue = computed({
   },
 });
 
-const debouncedSearch = useDebouncedSearch(searchList);
+const { input: searchInput } = useDebouncedSearch(searchList, {
+  reset: [user, isAuthenticated, activeList, pageSize],
+});
 
 const { reverse } = defineProps({
   parentElement: {
@@ -132,7 +134,7 @@ const renderTag = ({ option }: { option: SelectOption }) => option.label?.toStri
       </template>
     </NSelect>
     <NInput
-      v-model:value="debouncedSearch"
+      v-bind="searchInput"
       class="search-input"
       :placeholder="i18n('filter', 'navbar')"
       autosize
