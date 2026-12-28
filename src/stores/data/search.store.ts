@@ -15,12 +15,12 @@ import { ErrorService } from '~/services/error.service';
 import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
 
+import { minSearchLength, recentSearches, rememberSearches, searchHistoryKey, type SearchEdit } from '~/services/search-history';
 import { TraktService } from '~/services/trakt.service';
 import { libraryPreferences } from '~/stores/composable/library-preferences';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
 import { withStorageLock } from '~/utils/browser/storage-lock.utils';
-import { debounce } from '~/utils/debounce.utils';
 import { readWithDeadline } from '~/utils/read-deadline';
 import { ErrorCount } from '~/utils/retry.utils';
 import { defaultDebounceLoadingDelay, useLoadingPlaceholder } from '~/utils/store.utils';
@@ -30,11 +30,10 @@ export type SearchResult = ListScrollSourceItem;
 
 export const SupportedSearchType: TraktSearchType[] = ['episode', 'show', 'movie', 'person'];
 export const DefaultSearchType: TraktSearchType[] = ['show', 'movie'];
-export const minSearchLength = 3;
+export { minSearchLength };
 
 const SearchStoreConstants = {
   Store: 'data.search',
-  LocalHistory: 'data.search.history',
   LocalLast: 'data.search.last',
 } as const;
 
@@ -90,7 +89,21 @@ export const useSearchStore = defineStore(SearchStoreConstants.Store, () => {
 
   const history = ref<Set<string>>(new Set());
 
-  const saveHistory = debounce(() => storage.local.set(SearchStoreConstants.LocalHistory, [...history.value]), 1000);
+  let historyOwner = new AbortController();
+  let blur: ReturnType<typeof setTimeout> | undefined;
+  const blurred: SearchEdit[] = [];
+
+  function takeBlurred() {
+    clearTimeout(blur);
+    blur = undefined;
+    return blurred.splice(0);
+  }
+
+  function cancelHistory() {
+    takeBlurred();
+    historyOwner.abort();
+    historyOwner = new AbortController();
+  }
 
   // A cleared field must win over an earlier write already waiting for storage.
   const saveSearch = (value: string) =>
@@ -99,20 +112,38 @@ export const useSearchStore = defineStore(SearchStoreConstants.Store, () => {
       else await storage.local.set(SearchStoreConstants.LocalLast, { value, date: Date.now() });
     }).catch(() => Logger.warn('Unable to save the last search'));
 
-  const addToHistory = debounce((value: string = search.value) => {
-    if (!value || value.trim().length < minSearchLength) return;
-    const newArray = [...history.value].filter(v => v !== value);
-    newArray.unshift(value);
-    // Keep only the last 100 elements
-    if (newArray.length > 100) {
-      history.value = new Set(newArray.slice(0, 100));
-    } else {
-      history.value = new Set(newArray);
+  async function saveHistory(values: SearchEdit[]) {
+    const { signal } = historyOwner;
+    try {
+      const entries = await rememberSearches(values, signal);
+      if (entries && !signal.aborted) {
+        history.value = new Set(entries);
+        return true;
+      }
+    } catch (error) {
+      if (!signal.aborted) Logger.warn('Unable to save search history', error);
     }
-    return saveHistory();
-  }, 3000);
+  }
+
+  async function addToHistory(value = search.value) {
+    if (disposed || !isAuthenticated.value || value.trim().length < minSearchLength) return;
+    return saveHistory([{ value: value.trim(), at: Date.now() }, ...takeBlurred()]);
+  }
+
+  // Restore the original order when blurs from several views overlap.
+  async function recordBlur(value: string, submission?: ReturnType<typeof addToHistory>) {
+    const title = value.trim();
+    if (disposed || !isAuthenticated.value || title.length < minSearchLength) return;
+    const { signal } = historyOwner;
+    const edit = { value: title, at: Date.now() };
+    if (submission && (await submission)) return;
+    if (signal.aborted) return;
+    blurred.unshift(edit);
+    blur ??= setTimeout(() => saveHistory(takeBlurred()), 3000);
+  }
 
   const clearState = () => {
+    cancelHistory();
     search.value = '';
     types.value = [...DefaultSearchType];
     query.value = false;
@@ -130,7 +161,7 @@ export const useSearchStore = defineStore(SearchStoreConstants.Store, () => {
     const started = revision;
     const [state, savedHistory, last] = await Promise.all([
       readPreference<SearchPreferences>(SearchStoreConstants.Store, signal),
-      libraryPreferences<string[]>(SearchStoreConstants.LocalHistory, signal),
+      readPreference<string[]>(searchHistoryKey, signal),
       readPreference<{ value: string; date: number }>(SearchStoreConstants.LocalLast, signal),
     ]);
     if (disposed || signal?.aborted || revision !== started) return;
@@ -139,7 +170,7 @@ export const useSearchStore = defineStore(SearchStoreConstants.Store, () => {
     query.value = state?.query === true;
     if (state?.pageSize && Number.isSafeInteger(state.pageSize) && state.pageSize > 0 && state.pageSize <= PageSize.p1000)
       pageSize.value = state.pageSize;
-    if (Array.isArray(savedHistory)) history.value = new Set(savedHistory.filter(value => typeof value === 'string'));
+    history.value = new Set(recentSearches(savedHistory));
 
     if (
       typeof last?.value === 'string' &&
@@ -203,11 +234,19 @@ export const useSearchStore = defineStore(SearchStoreConstants.Store, () => {
 
   function dispose() {
     disposed = true;
+    cancelHistory();
     lifetime?.removeEventListener('abort', dispose);
     resetResults();
   }
   onScopeDispose(dispose);
-  watch([user, isAuthenticated], resetResults, { flush: 'sync' });
+  watch(
+    [user, isAuthenticated],
+    () => {
+      cancelHistory();
+      resetResults();
+    },
+    { flush: 'sync' },
+  );
   watch([search, pageSize, types, query], resetResults, { deep: true, flush: 'sync' });
 
   // Keep the watchers in Pinia's scope, including when restoration is asynchronous.
@@ -242,6 +281,7 @@ export const useSearchStore = defineStore(SearchStoreConstants.Store, () => {
     search,
     history,
     addToHistory,
+    recordBlur,
     clearState,
     initSearchStore,
     fetchSearchResults,
