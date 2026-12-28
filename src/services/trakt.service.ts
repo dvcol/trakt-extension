@@ -2,7 +2,6 @@ import { type BaseCacheOption, type CacheResponse } from '@dvcol/base-http-clien
 
 import { CacheRetention } from '@dvcol/common-utils/common/cache';
 import { DateUtils } from '@dvcol/common-utils/common/date';
-import { SimklClient } from '@dvcol/simkl-http-client';
 import { TmdbClient } from '@dvcol/tmdb-http-client';
 
 import {
@@ -23,7 +22,7 @@ import { createTab } from '@dvcol/web-extension-utils/chrome/tabs';
 import type { JsonWriterOptions } from '@dvcol/common-utils/common/save';
 
 import type { CancellablePromise } from '@dvcol/common-utils/http/fetch';
-import type { SimklApiResponse, SimklUserSettings } from '@dvcol/simkl-http-client/models';
+import type { SimklUserSettings } from '@dvcol/simkl-http-client/models';
 import type {
   TraktApiResponse,
   TraktAuthenticationApprove,
@@ -66,10 +65,10 @@ import { ErrorService } from '~/services/error.service';
 import { LoadingBarService } from '~/services/loading-bar.service';
 import { Logger } from '~/services/logger.service';
 import { expired, validToken, withSessionTimeout } from '~/services/trakt/grant-store';
+import { clearProfileCache, readProfile, removeLegacyCaches } from '~/services/trakt/profile-cache';
+import { ProfileClients } from '~/services/trakt/profile-clients';
 import { isSessionRejection, readSession } from '~/services/trakt/session-read';
 import { DeviceClient, exchangeToken } from '~/services/trakt/token';
-import { simklClientSettings } from '~/settings/simkl.api';
-import { simklUsedApi } from '~/settings/simkl.used.api';
 import { tmdbClientSettings } from '~/settings/tmdb.api';
 import { tmdbUsedApi } from '~/settings/tmdb.used.api';
 import { traktUsedApi } from '~/settings/trakt-used.api';
@@ -80,7 +79,7 @@ import { type SaveLogin, useAuthSettingsStore } from '~/stores/settings/auth.sto
 import { useExtensionSettingsStore } from '~/stores/settings/extension.store';
 import { useUserSettingsStore } from '~/stores/settings/user.store';
 import { CachePrefix, TraktChromeCacheStore } from '~/utils/cache.utils';
-import { cancellablePaginatedWriteJson, getCachedProgressEndpoint, getSessionUser } from '~/utils/trakt-service.utils';
+import { cancellablePaginatedWriteJson, getSessionUser } from '~/utils/trakt-service.utils';
 
 // The v1 client copies request options into its call event. Symbol keys stay out of HTTP headers and serialized cache keys.
 const MANAGED_READ = Symbol('session read');
@@ -110,18 +109,23 @@ const imageResponseEmpty = (payload: ImagePayload) => {
 };
 
 type SettingsAndAuth = { auth: SettingsAuth; settings: { trakt: UserSetting; simkl?: SimklUserSettings } };
-type SettingsCaches = {
-  trakt: TraktChromeCacheStore<TraktApiResponse>;
-  simkl: TraktChromeCacheStore<SimklApiResponse>;
-  tmdb: TraktChromeCacheStore<TmdbApiResponse>;
-};
+type Retention = Record<keyof SettingsAuth, number>;
 
 export class TraktService {
-  private static traktClient: TraktClient;
-  private static tmdbClient: TmdbClient;
-  private static simklClient: SimklClient;
+  private static profile = new ProfileClients('');
+  private static tmdbCache = new TraktChromeCacheStore<TmdbApiResponse>({ prefix: CachePrefix.Tmdb, retention: CacheRetention.Year });
+  private static tmdbClient = new TmdbClient({ ...tmdbClientSettings, cacheStore: this.tmdbCache }, {}, tmdbUsedApi);
+  private static listeners?: { stop: () => void };
 
-  private static caches: SettingsCaches;
+  private static get traktClient() {
+    return this.profile.trakt;
+  }
+  private static get simklClient() {
+    return this.profile.simkl;
+  }
+  private static get cachedProgress() {
+    return this.profile.progress;
+  }
 
   static get auth(): SettingsAuth {
     return {
@@ -135,21 +139,22 @@ export class TraktService {
     return this.traktClient.isStaging;
   }
 
-  static {
-    this.caches = {
-      trakt: new TraktChromeCacheStore<TraktApiResponse>({ prefix: CachePrefix.Trakt, retention: CacheRetention.Week }),
-      simkl: new TraktChromeCacheStore<SimklApiResponse>({ prefix: CachePrefix.Simkl, retention: CacheRetention.Week }),
-      tmdb: new TraktChromeCacheStore<TmdbApiResponse>({ prefix: CachePrefix.Tmdb, retention: CacheRetention.Year }),
-    };
-
-    this.traktClient = new TraktClient({ ...traktClientSettings, cacheStore: this.caches.trakt }, {}, traktUsedApi);
-    this.simklClient = new SimklClient({ ...simklClientSettings, cacheStore: this.caches.simkl }, {}, simklUsedApi);
-    this.tmdbClient = new TmdbClient({ ...tmdbClientSettings, cacheStore: this.caches.tmdb }, {}, tmdbUsedApi);
+  static changeUser(account: string) {
+    this.profile.close();
+    this.listeners?.stop();
+    this.profile = new ProfileClients(account, this.profile.caches);
+    if (this.listeners) this.listeners.stop = this.subscribe();
   }
 
-  static changeUser(user: string) {
-    this.caches.trakt.prefix = `trakt-cache-${user}`;
-    this.caches.simkl.prefix = `simkl-cache-${user}`;
+  static changeCompanion(auth: SettingsAuth['simkl']) {
+    this.listeners?.stop();
+    this.profile.changeCompanion(auth);
+    if (this.listeners) this.listeners.stop = this.subscribe();
+  }
+
+  private static readPersonal<Result>(read: (client: TraktClient) => Promise<Result>) {
+    const { profile } = this;
+    return readProfile(profile, () => read(profile.trakt));
   }
 
   static async getUserSettings(client = this.traktClient) {
@@ -160,10 +165,10 @@ export class TraktService {
     );
   }
 
-  static changeRetention({ trakt, tmdb, simkl }: Record<keyof SettingsCaches, number>) {
-    if (trakt !== undefined) this.caches.trakt.retention = trakt;
-    if (tmdb !== undefined) this.caches.tmdb.retention = tmdb;
-    if (simkl !== undefined) this.caches.simkl.retention = simkl;
+  static changeRetention({ trakt, tmdb, simkl }: Retention) {
+    if (trakt !== undefined) this.profile.caches.trakt.retention = trakt;
+    if (tmdb !== undefined) this.tmdbCache.retention = tmdb;
+    if (simkl !== undefined) this.profile.caches.simkl.retention = simkl;
   }
 
   static async renewGrant(token: string): Promise<NonNullable<SettingsAuth['trakt']>> {
@@ -215,20 +220,25 @@ export class TraktService {
     }
   }
 
-  static async logout(account?: string) {
-    await useAuthSettingsStore().setAuth(undefined, account);
-    await useUserSettingsStore().setUserSetting(undefined, account);
-    this.evict.trakt().catch(err => Logger.error('Failed to evict trakt cache', err));
+  static async logout(account = useAuthSettingsStore().user) {
+    const auth = useAuthSettingsStore();
+    const profiles = useUserSettingsStore();
+    await auth.setAuth(undefined, account);
+    await clearProfileCache('trakt', account);
+    await profiles.setUserSetting(undefined, account);
   }
 
-  static async loadingBar<T>(query: Promise<T> | CancellablePromise<T>, sessionRead = false) {
+  static async loadingBar<T>(
+    query: Promise<T> | CancellablePromise<T>,
+    { sessionRead, signal }: { sessionRead?: boolean; signal?: AbortSignal } = {},
+  ) {
     const { loadingHysteresis } = useExtensionSettingsStore();
     if (loadingHysteresis >= 0) LoadingBarService.start(loadingHysteresis);
     try {
       await query;
       if (loadingHysteresis >= 0) LoadingBarService.finish();
     } catch (error) {
-      if (sessionRead && isSessionRejection(error)) {
+      if (signal?.aborted || (sessionRead && isSessionRejection(error))) {
         if (loadingHysteresis >= 0) LoadingBarService.finish();
         return;
       }
@@ -237,21 +247,34 @@ export class TraktService {
     }
   }
 
-  static listen(subs: (() => void)[] = []) {
-    subs.push(
+  static listen() {
+    this.listeners?.stop();
+    const listeners = { stop: this.subscribe() };
+    this.listeners = listeners;
+    return () => {
+      if (this.listeners !== listeners) return;
+      this.profile.close();
+      listeners.stop();
+      this.listeners = undefined;
+    };
+  }
+
+  private static subscribe() {
+    const { signal, companionSignal } = this.profile;
+    const subs = [
       this.traktClient.onAuthChange(async () => {
         Logger.debug('TraktClient.onAuthChange');
       }),
       this.traktClient.onCall(async call => {
         Logger.debug('TraktClient.onCall');
-        await this.loadingBar(call.query, !!call.request.init && MANAGED_READ in call.request.init);
+        await this.loadingBar(call.query, { signal, sessionRead: !!call.request.init && MANAGED_READ in call.request.init });
       }),
       this.simklClient.onAuthChange(async () => {
         Logger.debug('SimklClient.onAuthChange');
       }),
       this.simklClient.onCall(async call => {
         Logger.debug('SimklClient.onCall');
-        await this.loadingBar(call.query);
+        await this.loadingBar(call.query, { signal: companionSignal });
       }),
       this.tmdbClient.onAuthChange(async () => {
         Logger.debug('TmdbClient.onAuthChange');
@@ -264,7 +287,7 @@ export class TraktService {
           ErrorService.registerError(error);
         }
       }),
-    );
+    ];
     return () => subs.forEach(sub => sub());
   }
 
@@ -318,60 +341,74 @@ export class TraktService {
   };
 
   static async history(query: TraktHistoryGetQuery, force?: boolean) {
-    const response = await this.traktClient.sync.history.get.cached(query, undefined, { force });
-    return { data: await response.json(), pagination: response.pagination };
+    return TraktService.readPersonal(async client => {
+      const response = await client.sync.history.get.cached(query, undefined, { force });
+      return { data: await response.json(), pagination: response.pagination };
+    });
   }
 
   static async watchlist(query: TraktWatchlistGetQuery, force?: boolean) {
-    const response = await this.traktClient.sync.watchlist.get.cached(query, undefined, { force });
-    return { data: await response.json(), pagination: response.pagination };
+    return TraktService.readPersonal(async client => {
+      const response = await client.sync.watchlist.get.cached(query, undefined, { force });
+      return { data: await response.json(), pagination: response.pagination };
+    });
   }
 
   static async favorites(query: TraktFavoriteGetQuery, force?: boolean) {
-    const response = await this.traktClient.sync.favorites.get.cached(query, undefined, { force });
-    return { data: await response.json(), pagination: response.pagination };
+    return TraktService.readPersonal(async client => {
+      const response = await client.sync.favorites.get.cached(query, undefined, { force });
+      return { data: await response.json(), pagination: response.pagination };
+    });
   }
 
   static async collection(query: TraktCollectionGetQuery, force?: boolean) {
-    const response = await this.traktClient.sync.collection.get.cached(query, undefined, { force });
-    return { data: await response.json(), pagination: response.pagination };
+    return TraktService.readPersonal(async client => {
+      const response = await client.sync.collection.get.cached(query, undefined, { force });
+      return { data: await response.json(), pagination: response.pagination };
+    });
   }
 
   static async lists(userId: string, collaboration?: boolean) {
-    let response: TraktApiResponse<TraktList[]>;
-    if (collaboration) {
-      response = await this.traktClient.users.lists.collaborations.cached({ id: userId });
-    } else {
-      response = await this.traktClient.users.lists.get.cached({ id: userId });
-    }
-    return response.json();
+    return TraktService.readPersonal(async client => {
+      let response: TraktApiResponse<TraktList[]>;
+      if (collaboration) {
+        response = await client.users.lists.collaborations.cached({ id: userId });
+      } else {
+        response = await client.users.lists.get.cached({ id: userId });
+      }
+      return response.json();
+    });
   }
 
   static async list(query: TraktListItemsGetQuery, force?: boolean) {
-    const response = await this.traktClient.users.list.items.get.cached(query, undefined, { force });
-    return { data: await response.json(), pagination: response.pagination };
+    return TraktService.readPersonal(async client => {
+      const response = await client.users.list.items.get.cached(query, undefined, { force });
+      return { data: await response.json(), pagination: response.pagination };
+    });
   }
 
   static async calendar(query: TraktCalendarQuery, type: 'movies' | 'shows' = 'shows', variant?: 'new' | 'premieres' | 'finales') {
     return readSession(async () => {
-      if (type === 'movies') {
-        const response = await this.traktClient.calendars.my.movies.cached(query, readOptions({ cache: 'reload' }));
+      return TraktService.readPersonal(async client => {
+        if (type === 'movies') {
+          const response = await client.calendars.my.movies.cached(query, readOptions({ cache: 'reload' }));
+          return response.json();
+        }
+        if (variant === 'new') {
+          const response = await client.calendars.my.shows.new.cached(query, readOptions({ cache: 'reload' }));
+          return response.json();
+        }
+        if (variant === 'premieres') {
+          const response = await client.calendars.my.shows.premieres.cached(query, readOptions({ cache: 'reload' }));
+          return response.json();
+        }
+        if (variant === 'finales') {
+          const response = await client.calendars.my.shows.finales.cached(query, readOptions({ cache: 'reload' }));
+          return response.json();
+        }
+        const response = await client.calendars.my.shows.get.cached(query, readOptions({ cache: 'reload' }));
         return response.json();
-      }
-      if (variant === 'new') {
-        const response = await this.traktClient.calendars.my.shows.new.cached(query, readOptions({ cache: 'reload' }));
-        return response.json();
-      }
-      if (variant === 'premieres') {
-        const response = await this.traktClient.calendars.my.shows.premieres.cached(query, readOptions({ cache: 'reload' }));
-        return response.json();
-      }
-      if (variant === 'finales') {
-        const response = await this.traktClient.calendars.my.shows.finales.cached(query, readOptions({ cache: 'reload' }));
-        return response.json();
-      }
-      const response = await this.traktClient.calendars.my.shows.get.cached(query, readOptions({ cache: 'reload' }));
-      return response.json();
+      });
     });
   }
 
@@ -380,47 +417,52 @@ export class TraktService {
     return { data: await response.json(), pagination: response.pagination };
   }
 
-  private static cachedProgress = getCachedProgressEndpoint(this.caches.trakt);
-
   static progress = {
     async onDeck() {
-      const sessionUser = await getSessionUser();
-      const call = TraktService.cachedProgress(sessionUser ? { headers: { 'X-session-user': sessionUser } } : undefined);
-      TraktService.loadingBar(call).catch(); // ignore loading error
-      const response = await call;
-      if (!response.ok) throw response;
-      return response.json();
+      const { profile } = TraktService;
+      return readProfile(profile, async () => {
+        const { progress } = profile;
+        const sessionUser = await getSessionUser();
+        const call = progress(sessionUser ? { headers: { 'X-session-user': sessionUser } } : undefined);
+        const [response] = await Promise.all([call, TraktService.loadingBar(call, { signal: profile.signal })]);
+        if (!response.ok) throw response;
+        return response.json();
+      });
     },
 
     show: {
       async watched(showId: string | number, cacheOption?: BaseCacheOption) {
-        const response = await TraktService.traktClient.shows.progress.watched.cached(
-          { id: showId, specials: true, count_specials: true },
-          undefined,
-          cacheOption,
-        );
-        return response.json() as Promise<TraktWatchedProgress>;
+        return TraktService.readPersonal(async client => {
+          const response = await client.shows.progress.watched.cached({ id: showId, specials: true, count_specials: true }, undefined, cacheOption);
+          return response.json() as Promise<TraktWatchedProgress>;
+        });
       },
 
       async collection(showId: string | number, cacheOption?: BaseCacheOption) {
-        const response = await TraktService.traktClient.shows.progress.collection.cached(
-          { id: showId, specials: true, count_specials: true },
-          undefined,
-          cacheOption,
-        );
-        return response.json() as Promise<TraktCollectionProgress>;
+        return TraktService.readPersonal(async client => {
+          const response = await client.shows.progress.collection.cached(
+            { id: showId, specials: true, count_specials: true },
+            undefined,
+            cacheOption,
+          );
+          return response.json() as Promise<TraktCollectionProgress>;
+        });
       },
     },
 
     movie: {
       async watched(force?: boolean): Promise<TraktWatched<'movie', 'short'>[]> {
-        const response = await TraktService.traktClient.sync.watched.cached({ type: 'movies' }, undefined, { force });
-        return response.json() as Promise<TraktWatched<'movie', 'short'>[]>;
+        return TraktService.readPersonal(async client => {
+          const response = await client.sync.watched.cached({ type: 'movies' }, undefined, { force });
+          return response.json() as Promise<TraktWatched<'movie', 'short'>[]>;
+        });
       },
 
       async collection(force?: boolean): Promise<TraktCollection<'movie', 'short', 'short'>[]> {
-        const response = await TraktService.traktClient.sync.collection.get.cached({ type: 'movies' }, undefined, { force });
-        return response.json() as Promise<TraktCollection<'movie', 'short', 'short'>[]>;
+        return TraktService.readPersonal(async client => {
+          const response = await client.sync.collection.get.cached({ type: 'movies' }, undefined, { force });
+          return response.json() as Promise<TraktCollection<'movie', 'short', 'short'>[]>;
+        });
       },
     },
   };
@@ -629,8 +671,10 @@ export class TraktService {
     },
 
     get: async (query: TraktSyncRatingRequest) => {
-      const response = await TraktService.traktClient.sync.ratings.get.cached(query);
-      return { data: await response.json(), pagination: response.pagination };
+      return TraktService.readPersonal(async client => {
+        const response = await client.sync.ratings.get.cached(query);
+        return { data: await response.json(), pagination: response.pagination };
+      });
     },
 
     show: async (id: string | number, force?: boolean) => {
@@ -663,8 +707,10 @@ export class TraktService {
 
   static stats = {
     user: async (username: string) => {
-      const response = await TraktService.traktClient.users.stats.cached({ id: username }, undefined, { retention: CacheRetention.Day });
-      return response.json();
+      return TraktService.readPersonal(async client => {
+        const response = await client.users.stats.cached({ id: username }, undefined, { retention: CacheRetention.Day });
+        return response.json();
+      });
     },
   };
 
@@ -685,11 +731,11 @@ export class TraktService {
       await useAuthSettingsStore().setAuth({ simkl });
       return { auth: { simkl }, settings };
     },
-    logout: async (account?: string) => {
-      await useAuthSettingsStore().setAuth({ simkl: null }, account);
-      await useSimklStore().setUserSetting(undefined, account);
-      this.evict.simkl().catch(err => Logger.error('Failed to evict simkl cache', { account, err }));
-      return this.simklClient.importAuthentication({});
+    logout: async (account = useAuthSettingsStore().user) => {
+      const session = useAuthSettingsStore();
+      const profiles = useSimklStore();
+      await session.setAuth({ simkl: null }, account);
+      await profiles.setUserSetting(undefined, account);
     },
     show: async (id: string | number, extended?: boolean, force?: boolean) => {
       const response = await this.simklClient.show.id.cached({ id, extended }, undefined, { force });
@@ -730,16 +776,16 @@ export class TraktService {
         TraktService.tmdbClient.v3.providers.regions.cached.evict(),
         TraktService.traktClient.search.id.cached.evict(),
       ]),
-    history: TraktService.traktClient.sync.history.get.cached.evict,
-    watchlist: TraktService.traktClient.sync.watchlist.get.cached.evict,
-    favorites: TraktService.traktClient.sync.favorites.get.cached.evict,
-    movies: TraktService.traktClient.movies.summary.cached.evict,
-    people: TraktService.traktClient.people.summary.cached.evict,
-    shows: TraktService.traktClient.shows.summary.cached.evict,
+    history: () => TraktService.traktClient.sync.history.get.cached.evict(),
+    watchlist: () => TraktService.traktClient.sync.watchlist.get.cached.evict(),
+    favorites: () => TraktService.traktClient.sync.favorites.get.cached.evict(),
+    movies: () => TraktService.traktClient.movies.summary.cached.evict(),
+    people: () => TraktService.traktClient.people.summary.cached.evict(),
+    shows: () => TraktService.traktClient.shows.summary.cached.evict(),
     seasons: () => Promise.all([TraktService.traktClient.seasons.summary.cached.evict(), TraktService.traktClient.seasons.season.cached.evict()]),
-    episodes: TraktService.traktClient.episodes.summary.cached.evict,
-    search: TraktService.traktClient.search.text.cached.evict,
-    list: TraktService.traktClient.users.list.items.get.cached.evict,
+    episodes: () => TraktService.traktClient.episodes.summary.cached.evict(),
+    search: () => TraktService.traktClient.search.text.cached.evict(),
+    list: () => TraktService.traktClient.users.list.items.get.cached.evict(),
     lists: () =>
       Promise.all([
         TraktService.traktClient.users.lists.get.cached.evict(),
@@ -769,7 +815,7 @@ export class TraktService {
           // Progress for watched episodes
           TraktService.traktClient.sync.watched.cached.evict(),
         ]),
-      deck: TraktService.cachedProgress.evict,
+      deck: () => TraktService.cachedProgress.evict(),
     },
     collection: {
       show: () =>
@@ -779,7 +825,7 @@ export class TraktService {
           // Collection progress for shows
           TraktService.traktClient.shows.progress.collection.cached.evict(),
         ]),
-      movie: TraktService.traktClient.sync.collection.get.cached.evict,
+      movie: () => TraktService.traktClient.sync.collection.get.cached.evict(),
     },
     ratings: () =>
       Promise.all([
@@ -789,9 +835,15 @@ export class TraktService {
         TraktService.traktClient.episodes.ratings.cached.evict(),
         TraktService.traktClient.movies.ratings.cached.evict(),
       ]),
-    stats: TraktService.traktClient.users.stats.cached.evict,
-    settings: TraktService.traktClient.users.settings.cached.evict,
-    clean: () => Promise.all([TraktService.caches.trakt.clean(), TraktService.caches.simkl.clean(), TraktService.caches.tmdb.clean()]),
+    stats: () => TraktService.traktClient.users.stats.cached.evict(),
+    settings: () => TraktService.traktClient.users.settings.cached.evict(),
+    clean: () =>
+      Promise.all([
+        removeLegacyCaches(),
+        TraktService.profile.caches.trakt.clean(),
+        TraktService.profile.caches.simkl.clean(),
+        TraktService.tmdbCache.clean(),
+      ]),
   };
 
   static export = {
