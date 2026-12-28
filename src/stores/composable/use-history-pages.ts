@@ -13,6 +13,8 @@ import { useActivityStore } from '~/stores/data/activity.store';
 import { readWithDeadline } from '~/utils/read-deadline';
 import { defaultDebounceLoadingDelay } from '~/utils/store.utils';
 
+type Reload = (page?: number) => Promise<boolean | undefined>;
+
 const READ_TIMEOUT = 15_000;
 
 /** One selection owns the committed pages. Only its current request can publish new rows or errors. */
@@ -31,8 +33,10 @@ export function useHistoryPages(user: Ref<string>, placeholders: Ref<HistoryPlay
 
   let selection: string | undefined;
   let lastPage = 0;
-  let retryPage: number | undefined;
-  let pending: { key: string; controller: AbortController; timer: ReturnType<typeof setTimeout>; task: Promise<boolean | undefined> } | undefined;
+  let retry: { page?: number; reload: Reload } | undefined;
+  let pending:
+    | { reconnected?: boolean; key: string; controller: AbortController; timer: ReturnType<typeof setTimeout>; task: Promise<boolean | undefined> }
+    | undefined;
 
   const cancel = () => {
     if (!pending) return;
@@ -46,7 +50,7 @@ export function useHistoryPages(user: Ref<string>, placeholders: Ref<HistoryPlay
     cancel();
     selection = undefined;
     lastPage = 0;
-    retryPage = undefined;
+    retry = undefined;
     failed.value = false;
     history.value = [];
     pagination.value = {};
@@ -55,13 +59,13 @@ export function useHistoryPages(user: Ref<string>, placeholders: Ref<HistoryPlay
   onScopeDispose(cancel);
   watch(() => activity.historyRevision, cancel, { flush: 'sync' });
 
-  const read = async (input: TraktHistoryGetQuery) => {
+  const read = async (input: TraktHistoryGetQuery, reload: Reload): Promise<boolean | undefined> => {
     const { start_at: start, end_at: end, extended } = input;
     const limit = input.pagination?.limit;
     const scope = JSON.stringify([user.value, start, end, limit, extended]);
     const invalidated = Boolean(activity.evicted.history);
     const page = invalidated || scope !== selection ? undefined : input.pagination?.page;
-    const force = invalidated || (scope === selection && retryPage === (page || 1));
+    const force = invalidated || (scope === selection && !!retry && (retry.page || 1) === (page || 1));
     const append = !!page && page > 1;
     const key = JSON.stringify([scope, page || 1, activity.historyRevision, force]);
     if (pending?.key === key) return pending.task;
@@ -91,14 +95,18 @@ export function useHistoryPages(user: Ref<string>, placeholders: Ref<HistoryPlay
           if (response.data.length && !fresh.length) throw new Error('Repeated History page');
           history.value = [...history.value, ...fresh];
         } else history.value = response.data;
-        retryPage = undefined;
+        retry = undefined;
         pagination.value = response.pagination ?? {};
         lastPage = received;
         activity.evicted.history = false;
         return append;
       } catch (error) {
         if (controller.signal.aborted || error instanceof SnapshotInvalidated) return;
-        retryPage = page || 1;
+        retry = { page, reload };
+        if (pending?.controller === controller && pending.reconnected) {
+          cancel();
+          return reload(page);
+        }
         failed.value = true;
         Logger.error('Failed to fetch history');
         NotificationService.error('Failed to fetch history', error);
@@ -116,5 +124,14 @@ export function useHistoryPages(user: Ref<string>, placeholders: Ref<HistoryPlay
     pending = { key, controller, timer, task };
     return task;
   };
-  return { history, pagination, visible, loading, failed, reset, read };
+  function reconnect() {
+    if (pending) {
+      // The offline response can still be in flight when the browser signals recovery.
+      pending.reconnected = true;
+      return;
+    }
+    if (failed.value && retry) retry.reload(retry.page).catch(() => Logger.warn('Unable to refresh History on reconnect'));
+  }
+
+  return { history, pagination, visible, loading, failed, reset, read, reconnect };
 }

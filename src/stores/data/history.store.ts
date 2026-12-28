@@ -11,6 +11,7 @@ import type { HistoryDays, HistoryRange, HistoryTimes, SavedHistoryRange } from 
 import { dayRange, exactRange, restoreRange } from '~/models/history-range.model';
 import { PageSize } from '~/models/page-size.model';
 import { Logger } from '~/services/logger.service';
+import { libraryPreferences } from '~/stores/composable/library-preferences';
 import { useHistoryPages } from '~/stores/composable/use-history-pages';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
@@ -52,9 +53,11 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
   const { user, isAuthenticated } = useAuthSettingsStoreRefs();
   const pageSize = ref(PageSize.p100);
   const loadingPlaceholder = useLoadingPlaceholder<HistoryPlay>(pageSize);
-  const { history, pagination, visible, loading, failed, read, reset } = useHistoryPages(user, loadingPlaceholder);
+  const { history, pagination, visible, loading, failed, read, reset, reconnect } = useHistoryPages(user, loadingPlaceholder);
   const latest = computed(() => latestPlays(history.value));
   let ready = false;
+  let disposed = false;
+  let lifetime: AbortSignal | undefined;
   let revision = 0;
   const extended = ref(false);
   const init = ref(false);
@@ -81,15 +84,12 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
       init: init.value,
     });
 
-  const restoreState = async (signal?: AbortSignal) => {
-    const owner = revision;
-    const restored = await storage.local.get<HistoryState>(HistoryStoreConstants.Store);
-    if (signal?.aborted || owner !== revision) return;
-
-    if (restored?.pageSize !== undefined) pageSize.value = restored.pageSize;
+  const restoreState = (restored?: HistoryState) => {
+    if (!restored) return;
+    if (Number.isSafeInteger(restored.pageSize) && restored.pageSize > 0 && restored.pageSize <= PageSize.p1000) pageSize.value = restored.pageSize;
     range.value = restoreRange(restored);
-    if (restored?.extended) extended.value = restored.extended;
-    if (restored?.init) init.value = restored.init;
+    extended.value = restored.extended === true;
+    init.value = restored.init === true;
   };
 
   const clearState = () => {
@@ -100,10 +100,17 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
   };
 
   watch([user, isAuthenticated], clearState, { flush: 'sync' });
-  onScopeDispose(clearState);
+  function dispose() {
+    disposed = true;
+    ready = false;
+    lifetime?.removeEventListener('abort', dispose);
+    if (typeof window !== 'undefined') window.removeEventListener('online', reconnect);
+    clearState();
+  }
+  onScopeDispose(dispose);
 
-  const fetchHistory = async (options: HistoryTimes & { page?: number; limit?: number } = {}) => {
-    if (!isAuthenticated.value) return;
+  const fetchHistory = async (options: HistoryTimes & { page?: number; limit?: number } = {}): Promise<boolean | undefined> => {
+    if (disposed || !isAuthenticated.value) return;
     let { page } = options;
     const { limit = pageSize.value } = options;
     if (range.value?.days) {
@@ -122,7 +129,13 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
       end_at: end?.toISOString(),
     };
     if (extended.value) query.extended = TraktApiExtended.Full;
-    return read(query);
+    // Rebuild local day boundaries after travel, preserving explicit instants and the page that was actually fetched.
+    const retry = {
+      limit,
+      start: options.start && new Date(options.start),
+      end: options.end && new Date(options.end),
+    };
+    return read(query, effectivePage => fetchHistory({ ...retry, page: effectivePage }));
   };
 
   // UI and lifecycle callbacks have no caller to consume a rejected read.
@@ -138,9 +151,17 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
   const setHistoryRange = async (selection: HistoryDays | HistoryTimes = {}) => {
     const next = 'first' in selection ? dayRange(selection) : exactRange(selection);
     if (!next || (!next.start && !next.end && !historyStart.value && !historyEnd.value)) return;
+    revision += 1;
+    const owner = revision;
     range.value = next;
-    await fetchHistory();
-    if (range.value === next) await saveState();
+    try {
+      await fetchHistory();
+    } finally {
+      // The selected filter remains valid offline. Never persist one belonging to a replaced selection.
+      if (revision === owner) {
+        await saveState().catch(() => Logger.warn('Unable to save History date selection'));
+      }
+    }
   };
 
   const getHistory = (id: number, type: HistoryPlay['type']) => computed(() => latest.value[type].get(id));
@@ -159,14 +180,18 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
   );
 
   const initHistoryStore = async (signal?: AbortSignal) => {
-    if (signal?.aborted) return;
-    signal?.addEventListener('abort', clearState, { once: true });
-    await restoreState(signal);
-    if (signal?.aborted) return;
+    if (disposed || signal?.aborted) return;
+    lifetime?.removeEventListener('abort', dispose);
+    lifetime = signal;
+    signal?.addEventListener('abort', dispose, { once: true });
+    const owner = revision;
+    const restored = await libraryPreferences<HistoryState>(HistoryStoreConstants.Store, signal);
+    if (disposed || signal?.aborted) return;
+    if (owner === revision) restoreState(restored);
     ready = true;
-    if (!init.value) return;
-    if (!isAuthenticated.value) return;
-    await fetchHistory();
+    if (typeof window !== 'undefined') window.addEventListener('online', reconnect);
+    // Initial History is optional. The first route can join this read without holding up startup.
+    if (owner === revision && init.value && isAuthenticated.value) refreshHistory();
   };
 
   return {
