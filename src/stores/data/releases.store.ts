@@ -1,5 +1,3 @@
-import { DateUtils } from '@dvcol/common-utils/common/date';
-
 import { getIntlRegion, getNavigatorRegion } from '@dvcol/common-utils/common/intl';
 import {
   type TmdbConfigurationCounty,
@@ -10,19 +8,19 @@ import {
 } from '@dvcol/tmdb-http-client/models';
 import { defineStore, storeToRefs } from 'pinia';
 
-import { computed, reactive, ref, type Ref } from 'vue';
+import { computed, ref, watch, onScopeDispose } from 'vue';
+
+import type { CalendarItem } from '~/stores/composable/use-calendar';
 
 import { releaseDay, validCenter, validWeeks } from '~/models/calendar-day.model';
 import { ListScrollItemType } from '~/models/list-scroll.model';
-import { ErrorService } from '~/services/error.service';
 import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
 import { TraktService } from '~/services/trakt.service';
-import { type CalendarItem, getEmptyWeeks, getLoadingPlaceholder, spaceDate } from '~/stores/composable/use-calendar';
+import { useCalendarWindow, type CalendarDirection } from '~/stores/composable/use-calendar-window';
+import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
-import { ErrorCount, type ErrorDictionary } from '~/utils/retry.utils';
-import { defaultDebounceLoadingDelay } from '~/utils/store.utils';
-import { clearProxy } from '~/utils/vue.utils';
+import { readWithDeadline } from '~/utils/read-deadline';
 
 const ReleasesStoreConstants = {
   Store: 'data.releases',
@@ -71,27 +69,42 @@ const parseData = ({
 };
 
 export const useReleasesStore = defineStore(ReleasesStoreConstants.Store, () => {
-  const firstLoad = ref(true);
-  const loading = ref(true);
-  const releases: Ref<CalendarItem[]> = ref([]);
-
   const weeks = ref(1);
-  const days = computed(() => weeks.value * 7 * 2);
-
   const savedCenter = ref<Date>();
   const center = computed(() => savedCenter.value ?? new Date());
 
-  const startCalendar = ref<Date>(DateUtils.weeks.previous(weeks.value, center.value));
-  const endCalendar = ref<Date>(DateUtils.weeks.next(weeks.value, center.value));
-
   const regionLoading = ref(true);
-  const regionLoadingPromise = ref<Promise<TmdbConfigurationCounty[]>>();
+  const lifetime = new AbortController();
+  onScopeDispose(() => lifetime.abort());
+  let discovering: Promise<void> | undefined;
   const regions = ref<TmdbConfigurationCounty[]>([]);
   const region = ref<TmdbConfigurationCounty | undefined>();
   const releaseType = ref<TmdbMovieReleaseTypes>(TmdbMovieReleaseType.Theatrical);
 
-  const releasesErrors = reactive<ErrorDictionary>({});
-  ErrorService.registerDictionary('releases', releasesErrors);
+  const coverage = useCalendarWindow({
+    source: 'releases',
+    center,
+    weeks,
+    read: async ({ startDate, endDate }, signal, retry) => {
+      const query = { from: startDate, to: endDate, region: region.value?.iso_3166_1, release: [releaseType.value] };
+      const entries: CalendarItem[] = [];
+      let total = 1;
+      for (let page = 1; page <= total; page += 1) {
+        // eslint-disable-next-line no-await-in-loop -- validate each page before requesting its successor
+        const payload = await TraktService.releases.movie(query, { page }, { force: retry });
+        if (signal.aborted) throw new DOMException('Releases cancelled', 'AbortError');
+        const { page: received, total_pages: count } = payload.pagination ?? {};
+        if (received !== page || count === undefined || !Number.isSafeInteger(count) || count < 0 || count > 500)
+          throw new Error('Invalid release pagination');
+        if (!count && (page !== 1 || payload.data.length)) throw new Error('Unexpected nonempty releases');
+        if (page > 1 && total !== count) throw new Error('Release pagination changed');
+        total = count;
+        entries.push(...parseData({ payload, startDate, endDate }));
+      }
+      return entries;
+    },
+  });
+  const { items: releases, startCalendar, endCalendar, loading, failed } = coverage;
 
   const saveState = async () =>
     storage.local.set<ReleaseState>(ReleasesStoreConstants.Store, {
@@ -101,28 +114,26 @@ export const useReleasesStore = defineStore(ReleasesStoreConstants.Store, () => 
       releaseType: releaseType.value,
     });
 
-  const clearState = (date?: Date) => {
+  const clearState = (date?: Date, save = true) => {
     if (date && !validCenter(date, weeks.value)) return;
-    if (!date && !savedCenter.value) return;
-    releases.value = [];
+    coverage.reset();
     savedCenter.value = date;
-    startCalendar.value = DateUtils.weeks.previous(weeks.value, center.value);
-    endCalendar.value = DateUtils.weeks.next(weeks.value, center.value);
-    clearProxy(releasesErrors);
+    if (!save) return;
     saveState().catch(e => Logger.error('Failed to save calendar state', e));
   };
 
   const restoreState = async () => {
+    const { signal } = coverage;
     const restored = await storage.local.get<ReleaseState>(ReleasesStoreConstants.Store);
+    if (signal.aborted) return;
+    coverage.reset();
 
     if (restored && validWeeks(restored.weeks)) {
       weeks.value = restored.weeks;
-      startCalendar.value = DateUtils.weeks.previous(weeks.value, center.value);
-      endCalendar.value = DateUtils.weeks.next(weeks.value, center.value);
     }
     if (restored?.region) region.value = restored.region;
     if (restored?.releaseType) releaseType.value = restored.releaseType;
-    if (typeof restored?.center === 'number') clearState(new Date(restored.center));
+    if (typeof restored?.center === 'number') clearState(new Date(restored.center), false);
   };
 
   const getLocaleRegion = () => {
@@ -132,108 +143,50 @@ export const useReleasesStore = defineStore(ReleasesStoreConstants.Store, () => 
     return regions.value[0];
   };
 
-  const fetchRegions = async () => {
+  /** Both the navbar and the view can request regions on first mount. */
+  const fetchRegions = () => {
+    if (discovering) return discovering;
     regionLoading.value = true;
-    try {
-      regionLoadingPromise.value = TraktService.providers.regions();
-      regions.value = await regionLoadingPromise.value;
-      if (!region.value) region.value = getLocaleRegion();
-    } catch (e) {
-      Logger.error('Failed to fetch regions');
-      NotificationService.error('Failed to fetch regions', e);
-    } finally {
-      regionLoading.value = false;
-      regionLoadingPromise.value = undefined;
-    }
+    discovering = readWithDeadline(() => TraktService.providers.regions(), lifetime.signal, 15000)
+      .then(data => {
+        if (lifetime.signal.aborted) return;
+        regions.value = data;
+        if (!region.value) region.value = getLocaleRegion();
+      })
+      .catch(error => {
+        if (lifetime.signal.aborted) return;
+        Logger.error('Failed to fetch regions');
+        NotificationService.error('Failed to fetch regions', error);
+      })
+      .finally(() => {
+        regionLoading.value = false;
+        discovering = undefined;
+      });
+    return discovering;
   };
 
-  const fetchReleases = async (mode: 'start' | 'end' | 'reload' = 'reload') => {
-    if (!firstLoad.value && loading.value) {
-      Logger.warn('Already fetching releases');
-      return;
-    }
-
-    if (regionLoading.value && regionLoadingPromise.value) {
-      Logger.warn('Waiting for region to load...');
-      await regionLoadingPromise.value;
-    }
-
-    if (!region.value) {
-      Logger.warn('Region not selected', { region: region.value, regions: [...regions.value], regionLoading: regionLoading.value });
-      return;
-    }
-
-    loading.value = true;
-
-    if (mode === 'start') startCalendar.value = DateUtils.previous(days.value, startCalendar.value);
-
-    const startDate = ['start', 'reload'].includes(mode) ? startCalendar.value : endCalendar.value;
-    const endDate = DateUtils.next(days.value - 1, startDate);
-
-    if (mode === 'end') endCalendar.value = DateUtils.next(days.value, endCalendar.value);
-
-    Logger.debug('Fetching releases', {
-      mode,
-      startDate: startDate.toLocaleDateString(),
-      endDate: endDate.toLocaleDateString(),
-      days: days.value,
-      region: region.value,
-      releaseType: releaseType.value,
-    });
-
-    const timeout = setTimeout(() => {
-      if (mode === 'reload') releases.value = getEmptyWeeks({ startDate, loading: true, days: days.value });
-      else if (mode === 'start') releases.value = [getLoadingPlaceholder(DateUtils.previous(1, endDate)), ...releases.value];
-      else if (mode === 'end') releases.value = [...releases.value, ...getEmptyWeeks({ startDate, loading: true, days: days.value })];
-    }, defaultDebounceLoadingDelay);
-
-    const query = {
-      from: startDate,
-      to: endDate,
-      region: region.value?.iso_3166_1,
-      release: [releaseType.value],
-    };
-
-    const newData: CalendarItem[] = [];
-
-    try {
-      let movies = await TraktService.releases.movie(query, { page: 1 });
-
-      newData.push(...parseData({ payload: movies, startDate, endDate }));
-      if (movies?.pagination?.page && movies.pagination.total_pages && movies.pagination.page < movies.pagination.total_pages) {
-        while (movies?.pagination?.page && movies.pagination.total_pages && movies.pagination.page < movies.pagination.total_pages) {
-          // eslint-disable-next-line no-await-in-loop
-          movies = await TraktService.releases.movie(query, { page: movies.pagination.page + 1 });
-          newData.push(...parseData({ payload: movies, startDate, endDate }));
-        }
-      }
-
-      delete releasesErrors[JSON.stringify(query)];
-
-      newData.sort((a: CalendarItem, b: CalendarItem) => a.date.getTime() - b.date.getTime());
-
-      const spacedData = spaceDate(newData, { startDate, endDate, days: days.value });
-
-      if (mode === 'reload') {
-        releases.value = [...spacedData];
-      } else if (mode === 'start') {
-        releases.value = [...spacedData, ...releases.value.filter(c => c.type !== ListScrollItemType.Loading)];
-      } else if (mode === 'end') {
-        releases.value = [...releases.value.filter(c => c.type !== ListScrollItemType.Loading), ...spacedData];
-      }
-    } catch (e) {
-      Logger.error('Failed to fetch releases');
-      NotificationService.error('Failed to fetch releases', e);
-      releases.value = releases.value.filter(c => c.type !== ListScrollItemType.Loading);
-      const errorKey = JSON.stringify(query);
-      releasesErrors[errorKey] = ErrorCount.fromDictionary(releasesErrors, errorKey, e);
-      throw e;
-    } finally {
-      clearTimeout(timeout);
-      loading.value = false;
-      if (firstLoad.value) firstLoad.value = false;
-    }
+  const { user, isAuthenticated } = useAuthSettingsStoreRefs();
+  watch(user, () => clearState(), { flush: 'sync' });
+  watch(
+    isAuthenticated,
+    active => {
+      if (!active) coverage.reset();
+    },
+    { flush: 'sync' },
+  );
+  const fetchReleases = async (mode: CalendarDirection = 'reload') => {
+    const { signal } = coverage;
+    if (!region.value) await fetchRegions();
+    if (signal.aborted || !region.value) return;
+    await coverage.fetchWindow(mode);
   };
+
+  /** A changed region or release type replaces the window without discarding the picked day. */
+  function updateSelection() {
+    coverage.reset();
+    saveState().catch(error => Logger.error('Failed to save release settings', error));
+    fetchReleases().catch(() => Logger.warn('Unable to load releases for the new selection'));
+  }
 
   const initReleasesStore = async () => {
     await restoreState();
@@ -244,6 +197,7 @@ export const useReleasesStore = defineStore(ReleasesStoreConstants.Store, () => 
     saveState,
     restoreState,
     loading,
+    failed,
     releases,
     startCalendar,
     endCalendar,
@@ -256,19 +210,19 @@ export const useReleasesStore = defineStore(ReleasesStoreConstants.Store, () => 
     region: computed<string | undefined>({
       get: () => region.value?.iso_3166_1,
       set: (value?: string) => {
-        region.value = regions.value?.find(r => r.iso_3166_1 === value) ?? getLocaleRegion();
-        saveState().catch(error => Logger.error('Failed to save region state', error));
-        clearState();
-        return fetchReleases();
+        if (value && value === region.value?.iso_3166_1) return;
+        const next = regions.value?.find(r => r.iso_3166_1 === value) ?? getLocaleRegion();
+        if (!next || next.iso_3166_1 === region.value?.iso_3166_1) return;
+        region.value = next;
+        updateSelection();
       },
     }),
     releaseType: computed({
       get: () => releaseType.value,
       set: (value: TmdbMovieReleaseTypes) => {
+        if (releaseType.value === value) return;
         releaseType.value = value;
-        saveState().catch(error => Logger.error('Failed to save release type state', error));
-        clearState();
-        return fetchReleases();
+        updateSelection();
       },
     }),
     initReleasesStore,

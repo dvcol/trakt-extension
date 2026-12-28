@@ -20,7 +20,7 @@ vi.mock('~/services/logger.service', () => ({ Logger: { warn, debug: vi.fn(), er
 vi.mock('~/services/error.service', () => ({ ErrorService: { registerDictionary: vi.fn() } }));
 vi.mock('~/services/notification.service', () => ({ NotificationService: { error: vi.fn() } }));
 vi.mock('~/utils/browser/browser-storage.utils', () => ({ storage: { local: { get: read, set: vi.fn(async () => {}) } } }));
-vi.mock('~/stores/settings/auth.store', () => ({ useAuthSettingsStoreRefs: vi.fn() }));
+vi.mock('~/stores/settings/auth.store', () => ({ useAuthSettingsStoreRefs: () => ({ user: ref('viewer'), isAuthenticated: ref(true) }) }));
 vi.mock('~/stores/data/activity.store', () => ({ useActivityStore: vi.fn() }));
 
 describe('calendar day projection', () => {
@@ -162,7 +162,9 @@ describe('calendar day projection', () => {
     read.mockResolvedValueOnce({ region: { iso_3166_1: 'US' }, weeks: 1 });
     const old = { id: 42, title: 'Classic', release_date: '1996-12-01' };
     const recent = { id: 21, title: 'New', release_date: '2026-12-27' };
-    releases.mockResolvedValueOnce({ data: [old, recent] }).mockResolvedValueOnce({ data: [old, recent, old] });
+    releases
+      .mockResolvedValueOnce({ data: [old, recent], pagination: { page: 1, total_pages: 1 } })
+      .mockResolvedValueOnce({ data: [old, recent, old], pagination: { page: 1, total_pages: 1 } });
     const store = useReleasesStore();
     await store.restoreState();
     await store.fetchReleases();
@@ -183,6 +185,7 @@ describe('calendar day projection', () => {
     vi.setSystemTime(new Date(2026, 11, 27, 12));
     read.mockResolvedValueOnce({ region: { iso_3166_1: 'US' }, weeks: 1 });
     releases.mockResolvedValueOnce({
+      pagination: { page: 1, total_pages: 1 },
       data: [
         { id: 1, title: 'Film', release_date: '2026-12-27' },
         { id: 2, title: 'Unknown', release_date: null },

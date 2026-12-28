@@ -1,6 +1,4 @@
 <script lang="ts" setup>
-import { watch } from 'vue';
-
 import type { TraktSearchResult } from '@dvcol/trakt-http-client/models';
 import type { ListScrollItem } from '~/models/list-scroll.model';
 
@@ -13,17 +11,17 @@ import { Route } from '~/models/router.model';
 import { TraktService } from '~/services/trakt.service';
 import { useAppStateStoreRefs } from '~/stores/app-state.store';
 import { useCalendar, useCenterButton } from '~/stores/composable/use-calendar';
+import { useCalendarRoute } from '~/stores/composable/use-calendar-route';
 import { useReleasesStore, useReleasesStoreRefs } from '~/stores/data/releases.store';
 import { useExtensionSettingsStore } from '~/stores/settings/extension.store';
 import { useI18n } from '~/utils/i18n.utils';
-import { useActiveAndDocumentVisible, watchUserChange } from '~/utils/store.utils';
 
 const i18n = useI18n('releases');
 
 const { footerOpen } = useAppStateStoreRefs();
 
-const { releases, loading, center } = useReleasesStoreRefs();
-const { fetchReleases, clearState } = useReleasesStore();
+const { releases, loading, center, regionLoading } = useReleasesStoreRefs();
+const { fetchReleases } = useReleasesStore();
 
 const list = useListScroll(releases, 'date');
 
@@ -39,22 +37,7 @@ const { listRef, onClick, onScrollTop, onScrollBottom, reload } = useCalendar({
   fetchData: fetchReleases,
 });
 
-watch(center, () => reload());
-
-watchUserChange({
-  mounted: reload,
-  activated: async changed => {
-    if (changed) await reload();
-  },
-  userChange: async ({ active, authenticated }) => {
-    clearState();
-    if (active && authenticated) await reload();
-  },
-});
-
-useActiveAndDocumentVisible({
-  onVisible: fetchReleases,
-});
+useCalendarRoute({ center, rows: releases, loading, reload, refresh: fetchReleases });
 
 const { onItemClick } = usePanelItem();
 
@@ -82,7 +65,7 @@ const onMovieClick = async ({
     <ListScroll
       ref="listRef"
       :items="list"
-      :loading="loading"
+      :loading="loading || (regionLoading && !releases.length)"
       :content-height="3"
       :backdrop="imageSettings.backdrop"
       :poster-type="imageSettings.type"
