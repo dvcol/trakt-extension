@@ -97,7 +97,7 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
     const current = sessionOwner();
     const renew = async () => {
       try {
-        const saved = await restoreAuth(owner, TraktService.renewGrant, grant);
+        const saved = await restoreAuth(owner, TraktService.renewGrant, { rejected: grant });
         if (!current()) return;
         if (!saved?.trakt) throw new SignInRequired();
         await TraktService.importAuthentication(saved);
@@ -132,7 +132,7 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
       await TraktService.importAuthentication();
       if (!current()) return;
       const denied = rejected?.account === owner ? rejected.grant : undefined;
-      const saved = owner === defaultUser ? undefined : await restoreAuth(owner, TraktService.renewGrant, denied);
+      const saved = owner === defaultUser ? undefined : await restoreAuth(owner, TraktService.renewGrant, { rejected: denied, signal });
       if (!current()) return;
       await TraktService.importAuthentication(saved);
       if (!current()) return;

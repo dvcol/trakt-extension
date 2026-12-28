@@ -1,16 +1,38 @@
+import { z } from 'zod';
+
+import { checkPending, forgetPending, protectPending, unsaved } from './pending-grant';
+
 import type { SettingsAuth } from '~/models/trakt-service.model';
 
 import { storage } from '~/utils/browser/browser-storage.utils';
 import { withStorageLock } from '~/utils/browser/storage-lock.utils';
+import { readWithDeadline } from '~/utils/read-deadline';
 
-type Grant = NonNullable<SettingsAuth['trakt']>;
+type Grant = NonNullable<SettingsAuth['trakt']> & { upgradeDeclined?: boolean };
 type Renew = (token: string) => Promise<Grant>;
+type RestoreOptions = {
+  rejected?: Grant;
+  needsUpgrade?: (grant: Grant) => boolean;
+  signal?: AbortSignal;
+};
 type SignIn = { current: () => boolean; select: () => Promise<void> };
 type Change = (auth: SettingsAuth | undefined) => SettingsAuth | undefined;
 
 const SESSION_TIMEOUT = 15000;
 
-const unsaved = new Map<string, { before: Grant; after: Grant }>();
+const providerClock = z.object({
+  created_at: z.number().int().positive(),
+  expires_in: z.number().int().positive(),
+});
+
+/** Convert the provider's original seconds to the millisecond timestamps used by older clients. */
+function providerLifetime(grant: unknown) {
+  const result = providerClock.safeParse(grant);
+  if (!result.success) return;
+  const created = result.data.created_at * 1000;
+  return { created, expires: created + result.data.expires_in * 1000 };
+}
+
 const authPrefix = 'settings.auth.';
 const authKey = (account: string) => authPrefix + encodeURIComponent(account);
 
@@ -50,7 +72,7 @@ async function changeAuth(account: string, change: Change, login?: SignIn) {
       }
     }
     const pending = unsaved.get(key);
-    if (pending && !sameGrant(next?.trakt, pending.before)) unsaved.delete(key);
+    if (pending && !sameGrant(next?.trakt, pending.before)) forgetPending(key);
     return next;
   });
 }
@@ -92,12 +114,13 @@ class SignInRequired extends Error {}
 async function refresh(key: string, grant: Grant, renew: Renew) {
   const pending = unsaved.get(key);
   const candidate = pending && sameGrant(grant, pending.before) ? pending.after : grant;
-  if (candidate === grant) unsaved.delete(key);
+  if (candidate === grant) forgetPending(key);
   else if (!expired(candidate)) return candidate;
   if (!validToken(candidate.refresh_token)) throw new SignInRequired();
   const next = await renew(candidate.refresh_token);
   if (!validToken(next.refresh_token) || expired(next)) throw new Error('Invalid token response');
-  unsaved.set(key, { before: grant, after: next });
+  if (pending && candidate === pending.after) pending.after = next;
+  else unsaved.set(key, { before: grant, after: next });
   return next;
 }
 
@@ -110,33 +133,65 @@ async function rotate(account: string, grant: Grant, renew: Renew) {
       if (!current || !sameGrant(current.trakt, grant)) return current;
       return { ...current, trakt: next };
     });
-    unsaved.delete(key);
+    forgetPending(key);
     return result;
   } catch (error) {
+    await protectPending(key);
     const latest = await readAuth(key);
     if (sameGrant(latest?.trakt, grant)) throw error;
-    unsaved.delete(key);
+    forgetPending(key);
     return latest;
   }
 }
 
+/** An optional upgrade can be declined while the current access token remains valid. */
+async function upgrade(account: string, grant: Grant, renew: Renew) {
+  try {
+    return await rotate(account, grant, renew);
+  } catch (error) {
+    if (!(error instanceof SignInRequired) || expired(grant)) throw error;
+    return changeAuth(account, current => {
+      if (!current?.trakt || !sameGrant(current.trakt, grant)) return current;
+      const fallback: Grant = { ...current.trakt, upgradeDeclined: true };
+      return { ...current, trakt: fallback };
+    });
+  }
+}
+
 /** Reread inside the rotation lock so a second page uses the first page's saved result. */
-async function restoreAuth(account: string, renew: Renew, rejected?: Grant) {
+async function restoreAuth(account: string, renew: Renew, { rejected, needsUpgrade, signal = new AbortController().signal }: RestoreOptions = {}) {
   const key = authKey(account);
-  const waiter = new AbortController();
-  const task = withStorageLock(
-    `trakt-extension.rotate.${key}`,
-    async () => {
-      const saved = await readAuth(key, waiter.signal);
-      if (waiter.signal.aborted) throw new DOMException('Session wait cancelled', 'AbortError');
-      if (!saved?.trakt) return saved;
-      if (!expired(saved.trakt) && !(rejected && sameGrant(saved.trakt, rejected))) return saved;
-      return rotate(account, saved.trakt, renew);
-    },
-    waiter.signal,
-  );
-  return withSessionTimeout(task, () => waiter.abort());
+  async function restore(waiter: AbortSignal) {
+    // Inspect pending writes first. A sign-out or replacement can commit while the lock query is in flight.
+    const locks = await navigator.locks?.query();
+    const saved = await readAuth(key, waiter);
+    const pending = unsaved.get(key);
+    if (pending && !sameGrant(saved?.trakt, pending.before)) forgetPending(key);
+    if (!saved?.trakt) return saved;
+    if (!unsaved.has(key)) checkPending(key, saved.trakt, locks);
+    if (waiter.aborted) throw new DOMException('Session wait cancelled', 'AbortError');
+    const grant: Grant = { ...saved.trakt };
+    if (grant.created === undefined && grant.expires === undefined) Object.assign(grant, providerLifetime(grant));
+    const denied = rejected && sameGrant(grant, rejected);
+    if (unsaved.has(key) || expired(grant) || denied) return rotate(account, grant, renew);
+    if (grant.upgradeDeclined !== true && needsUpgrade?.(grant)) return upgrade(account, grant, renew);
+    return { ...saved, trakt: grant };
+  }
+  // Detach cancelled callers immediately. Once dispatched the exchange must finish saving.
+  return readWithDeadline(waiter => withStorageLock(`trakt-extension.rotate.${key}`, () => restore(waiter), waiter), signal, SESSION_TIMEOUT);
 }
 
 export type { Grant };
-export { authKey, authPrefix, changeAuth, expired, restoreAuth, sameGrant, SignInRequired, validToken, withSessionTimeout };
+export {
+  authKey,
+  authPrefix,
+  changeAuth,
+  expired,
+  providerClock,
+  providerLifetime,
+  restoreAuth,
+  sameGrant,
+  SignInRequired,
+  validToken,
+  withSessionTimeout,
+};
