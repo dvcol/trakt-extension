@@ -23,7 +23,6 @@
     "message": "Delete",
     "description": "Button to delete an item."
   },
-
   "common__button__save": {
     "message": "Save",
     "description": "Button to save an item."
@@ -171,5 +170,13 @@
   "common__button__picker": {
     "message": "Picker",
     "description": "Picker to select a colors."
+  },
+  "common__button__remove_viewing": {
+    "message": "Remove this viewing",
+    "description": "Remove only the selected entry from History."
+  },
+  "common__button__remove_all_viewings": {
+    "message": "Remove all viewings",
+    "description": "Remove the watched history of the entire title."
   }
 }

@@ -317,6 +317,7 @@ export const useShowStore = defineStore('data.show', () => {
     getShow,
     fetchShow,
     fetchShowProgress,
+    refreshShowProgress: watched.refresh,
     fetchShowCollectionProgress,
     getShowLoading,
     getShowSeasons,

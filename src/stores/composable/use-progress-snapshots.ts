@@ -13,7 +13,7 @@ const PROGRESS_TIMEOUT = 15_000;
 
 type ProgressRead = {
   controller: AbortController;
-  task?: Promise<void>;
+  task?: Promise<true | undefined>;
   refresh?: BaseCacheOption;
   reconnected?: boolean;
   input?: BaseCacheOption;
@@ -45,7 +45,7 @@ export function useProgressSnapshots<Snapshot>({ label, read, notify }: Progress
 
   watch([user, isAuthenticated], clear, { flush: 'sync' });
 
-  async function load(id: string, options: BaseCacheOption = {}) {
+  async function requestSnapshot(id: string, options: BaseCacheOption = {}) {
     if (disposed || !isAuthenticated.value) return;
     const active = pending.get(id);
     if (active) {
@@ -68,7 +68,7 @@ export function useProgressSnapshots<Snapshot>({ label, read, notify }: Progress
     const { signal } = request.controller;
     const current = () => !signal.aborted && pending.get(id) === request;
 
-    const run = async (input: BaseCacheOption): Promise<void> => {
+    const run = async (input: BaseCacheOption): Promise<true | undefined> => {
       if (!current()) return;
       let continuing = false;
       try {
@@ -81,6 +81,7 @@ export function useProgressSnapshots<Snapshot>({ label, read, notify }: Progress
           if (!request.refresh) {
             snapshots.set(id, next);
             if (current()) delete errors[id];
+            if (current() && !request.refresh) return true;
           }
         } catch (error) {
           if (!current()) return;
@@ -99,10 +100,10 @@ export function useProgressSnapshots<Snapshot>({ label, read, notify }: Progress
           }
         }
         if (!current() || !request.refresh) return;
-        const { refresh } = request;
+        const queued = request.refresh;
         request.refresh = undefined;
         continuing = true;
-        return run(refresh);
+        return run(queued);
       } finally {
         if (!continuing && current()) pending.delete(id);
       }
@@ -112,6 +113,15 @@ export function useProgressSnapshots<Snapshot>({ label, read, notify }: Progress
     const input = errors[id] ? { ...options, force: true } : { ...options };
     request.task = run(input);
     return request.task;
+  }
+
+  async function load(id: string, options?: BaseCacheOption) {
+    await requestSnapshot(id, options);
+  }
+
+  /** A cancelled load settles quietly. A write needs positive confirmation that its replacement was published. */
+  async function refresh(id: string) {
+    return (await requestSnapshot(id, { force: true })) === true;
   }
 
   function retry() {
@@ -146,6 +156,7 @@ export function useProgressSnapshots<Snapshot>({ label, read, notify }: Progress
     errors,
     clear,
     load,
+    refresh,
     init,
   };
 }

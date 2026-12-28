@@ -10,6 +10,8 @@ import type { RateLimit } from '@dvcol/trakt-v2';
 
 import { historyId, type HistoryId } from '~/models/history-page.model';
 
+import { readRemovalBody } from '~/models/history-removal.model';
+
 // Reselecting a profile must not reset its quota. Keep no reference to old clients or credentials.
 const quotas = new WeakMap<Pinia, Map<string, RateLimit>>();
 type Owner = { signal: AbortSignal; account: string };
@@ -70,7 +72,7 @@ export class ProfileTraktClient extends TraktClient {
       try {
         const response = await request;
         if (response.status !== 200) throw new Error('Unexpected Trakt removal status');
-        return await response.json();
+        return await readRemovalBody(response);
       } finally {
         signal.removeEventListener('abort', cancel);
       }

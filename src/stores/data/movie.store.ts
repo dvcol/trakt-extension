@@ -145,6 +145,7 @@ export const useMovieStore = defineStore(MovieStoreConstants.Store, () => {
     getMovie,
     getMovieLoading,
     fetchMovieWatched,
+    refreshMovieWatched: () => watched.refresh('all'),
     getMovieWatched,
     loadingWatched,
     fetchMovieCollected,
