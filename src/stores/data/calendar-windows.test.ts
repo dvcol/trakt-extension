@@ -1,0 +1,472 @@
+import { mount } from '@vue/test-utils';
+import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { ref, h, reactive, KeepAlive, nextTick } from 'vue';
+
+import { useCalendarStore } from './calendar.store';
+import { useReleasesStore } from './releases.store';
+
+import CalendarComponent from '~/components/views/calendar/CalendarComponent.vue';
+import ReleasesComponent from '~/components/views/releases/ReleasesComponent.vue';
+
+import { dayKey } from '~/models/calendar-day.model';
+
+const { calendar, releases, regions, notify, restore } = vi.hoisted(() => ({
+  calendar: vi.fn(),
+  releases: vi.fn(),
+  regions: vi.fn(),
+  notify: vi.fn(),
+  restore: vi.fn(),
+}));
+const user = ref('viewer');
+const isAuthenticated = ref(true);
+const evicted = reactive({ calendar: false });
+const activity = reactive({ evicted, calendarRevision: 0 });
+vi.mock('~/services/trakt.service', () => ({ TraktService: { calendar, releases: { movie: releases }, providers: { regions } } }));
+vi.mock('~/services/logger.service', () => ({ Logger: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+vi.mock('~/services/error.service', () => ({ ErrorService: { registerDictionary: vi.fn() } }));
+vi.mock('~/services/notification.service', () => ({ NotificationService: { error: notify } }));
+vi.mock('~/utils/browser/browser-storage.utils', () => ({ storage: { local: { get: restore, set: vi.fn(async () => {}) } } }));
+vi.mock('~/stores/settings/auth.store', () => ({ useAuthSettingsStoreRefs: () => ({ user, isAuthenticated }) }));
+vi.mock('~/stores/data/activity.store', () => ({ useActivityStore: () => activity }));
+vi.mock('~/services/router.service', () => ({}));
+
+vi.mock('~/components/common/list/ListScroll.vue', () => ({ default: { name: 'ListSurface', render: () => h('div') } }));
+vi.mock('~/components/common/list/ListButtons.vue', () => ({ default: { render: () => null } }));
+vi.mock('~/components/common/buttons/FloatingButton.vue', () => ({ default: { render: () => null } }));
+vi.mock('~/components/common/panel/use-panel-item', () => ({ usePanelItem: () => ({ onItemClick: vi.fn() }) }));
+vi.mock('~/stores/app-state.store', () => ({ useAppStateStoreRefs: () => ({ footerOpen: ref(false) }) }));
+vi.mock('~/stores/settings/extension.store', () => ({ useExtensionSettingsStore: () => ({ getImageSettings: () => ({}) }) }));
+vi.mock('~/settings/external.links', () => ({ ResolveExternalLinks: { search: () => '' } }));
+vi.mock('~/stores/settings/links.store', () => ({ useLinksStore: () => ({ getLinks: () => [], getAlias: () => '' }) }));
+vi.mock('~/utils/i18n.utils', () => ({ useI18n: () => () => 'label' }));
+
+const movie = { movie: { title: 'Moonrise', ids: { trakt: 42 } }, released: '2026-12-27' };
+const film = { title: 'Classic', id: 42, release_date: '2026-12-27' };
+const france = { iso_3166_1: 'FR' };
+const japan = { iso_3166_1: 'JP' };
+const page = (number = 1, total = 1, data = [film]) => ({ data, pagination: { page: number, total_pages: total } });
+const dates = (rows: { date: Date }[]) => rows.map(row => dayKey(row.date));
+const sequence = (start: string, days: number) =>
+  Array.from({ length: days }, (_, index) => new Date(Date.parse(start) + index * 86400000).toISOString().slice(0, 10));
+
+describe('calendar windows', () => {
+  let pinia: Pinia;
+  beforeEach(() => {
+    pinia = createPinia();
+    setActivePinia(pinia);
+    vi.stubEnv('TZ', 'UTC');
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 27, 12));
+    user.value = 'viewer';
+    isAuthenticated.value = true;
+    evicted.calendar = false;
+    activity.calendarRevision = 0;
+    calendar.mockImplementation(async (_query, type) => (type === 'movies' ? [movie] : []));
+    releases.mockResolvedValue(page());
+    restore.mockResolvedValue({ weeks: 1, region: france });
+    regions.mockResolvedValue([france, japan]);
+  });
+  afterEach(() => {
+    disposePinia(pinia);
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+    vi.resetAllMocks();
+  });
+
+  it.each(['calendar', 'releases'] as const)('restores the active %s after the profile loads', async route => {
+    expect.assertions(5);
+    const events = useCalendarStore();
+    const films = useReleasesStore();
+    await films.restoreState();
+    const rows = () => (route === 'calendar' ? events.calendar : films.releases);
+    const view = route === 'calendar' ? CalendarComponent : ReleasesComponent;
+    const wrapper = mount({ setup: () => () => h(KeepAlive, null, { default: () => h(view) }) });
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      expect(rows()).toHaveLength(14);
+      expect(rows().some(row => row.id === 42)).toBeTruthy();
+      isAuthenticated.value = false;
+      user.value = 'second';
+      await nextTick();
+      expect(rows()).toHaveLength(0);
+      calendar.mockResolvedValue([]);
+      releases.mockResolvedValue(page(1, 0, []));
+      isAuthenticated.value = true;
+      await vi.advanceTimersByTimeAsync(1);
+      expect(rows()).toHaveLength(14);
+      expect(rows().some(row => row.id === 42)).toBeFalsy();
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('loads the changed detail level when returning to the cached route', async () => {
+    expect.assertions(4);
+    const store = useCalendarStore();
+    const active = ref(true);
+    const wrapper = mount({ setup: () => () => h(KeepAlive, null, { default: () => (active.value ? h(CalendarComponent) : h('div')) }) });
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      expect(store.calendar).toHaveLength(14);
+      active.value = false;
+      await nextTick();
+      store.extended = true;
+      await nextTick();
+      expect(calendar).toHaveBeenCalledTimes(2);
+      active.value = true;
+      await vi.advanceTimersByTimeAsync(1);
+      expect(store.calendar).toHaveLength(14);
+      expect(calendar.mock.calls.at(-1)?.[0].extended).toBe('full');
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('ignores repeated selections and preserves committed release rows', async () => {
+    expect.assertions(3);
+    const store = useReleasesStore();
+    await store.restoreState();
+    await store.fetchReleases();
+    await store.fetchReleases('end');
+    const before = store.releases;
+    store.region = 'FR';
+    const { releaseType } = store;
+    store.releaseType = releaseType;
+    await vi.advanceTimersByTimeAsync(1);
+    expect(store.releases).toBe(before);
+    expect(store.releases).toHaveLength(28);
+    expect(releases).toHaveBeenCalledTimes(2);
+  });
+
+  it('bounds region discovery and recovers without a saved selection', async () => {
+    expect.assertions(5);
+    const store = useReleasesStore();
+    const held = Promise.withResolvers<(typeof france)[]>();
+    regions.mockReturnValueOnce(held.promise);
+    const settled = Promise.all([store.fetchRegions(), store.fetchReleases()]);
+    await vi.advanceTimersByTimeAsync(15001);
+    await settled;
+    expect(regions).toHaveBeenCalledTimes(1);
+    expect(store.regionLoading).toBeFalsy();
+    expect(store.loading).toBeFalsy();
+    await store.fetchReleases();
+    held.resolve([japan]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(store.releases).toHaveLength(14);
+    expect(releases.mock.calls[0][0].region).toBe('FR');
+  });
+
+  it('keeps private boundaries separate from the displayed dates', async () => {
+    expect.assertions(2);
+    const store = useCalendarStore();
+    await store.fetchCalendar();
+    store.endCalendar.setDate(6);
+    await store.fetchCalendar('end');
+    store.startCalendar.setDate(10);
+    await store.fetchCalendar('start');
+    expect(dates(store.calendar)).toStrictEqual(sequence('2026-12-06', 42));
+    expect(dayKey(store.endCalendar)).toBe('2027-01-17');
+  });
+
+  it('invalidates an earlier read when the restored range changes', async () => {
+    expect.assertions(2);
+    const store = useCalendarStore();
+    const held = Promise.withResolvers<{ weeks: number }>();
+    restore.mockReturnValueOnce(held.promise);
+    const init = store.initCalendarStore();
+    await store.fetchCalendar();
+    held.resolve({ weeks: 2 });
+    await init;
+    await store.fetchCalendar();
+    await store.fetchCalendar('end');
+    expect(dates(store.calendar)).toStrictEqual(sequence('2026-12-13', 56));
+    expect(calendar.mock.calls.at(-1)?.[0].days).toBe(28);
+  });
+
+  it('keeps a newer activity invalidation while an older refresh finishes', async () => {
+    expect.assertions(4);
+    const store = useCalendarStore();
+    await store.fetchCalendar();
+    await store.fetchCalendar('end');
+    const held = Promise.withResolvers<never[]>();
+    calendar.mockReturnValueOnce(held.promise);
+    const stale = store.fetchCalendar();
+    evicted.calendar = true;
+    await stale;
+    expect(evicted.calendar).toBeTruthy();
+    expect(store.calendar.some(row => row.id === 42)).toBeTruthy();
+    calendar.mockResolvedValue([]);
+    await store.fetchCalendar();
+    held.resolve([]);
+    expect(evicted.calendar).toBeFalsy();
+    expect(store.calendar.some(row => row.id === 42)).toBeFalsy();
+  });
+
+  it('applies the newest of two activity changes during a mounted reload', async () => {
+    expect.assertions(5);
+    const store = useCalendarStore();
+    const wrapper = mount(CalendarComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      const held = Promise.withResolvers<(typeof movie)[]>();
+      calendar.mockResolvedValueOnce([]).mockReturnValueOnce(held.promise).mockResolvedValue([]);
+      activity.calendarRevision += 1;
+      evicted.calendar = true;
+      await vi.advanceTimersByTimeAsync(1);
+      expect(store.loading).toBeTruthy();
+      expect(evicted.calendar).toBeTruthy();
+      activity.calendarRevision += 1;
+      await vi.advanceTimersByTimeAsync(1);
+      held.resolve([movie]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(evicted.calendar).toBeFalsy();
+      expect(store.calendar.some(row => row.id === 42)).toBeFalsy();
+      expect(calendar).toHaveBeenCalledTimes(6);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('repopulates the final profile after two selections in one tick', async () => {
+    expect.assertions(2);
+    const store = useCalendarStore();
+    const wrapper = mount(CalendarComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      user.value = 'second';
+      user.value = 'viewer';
+      await vi.advanceTimersByTimeAsync(1);
+      expect(store.calendar).toHaveLength(14);
+      expect(store.calendar.some(row => row.id === 42)).toBeTruthy();
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('does not replace a window with a truncated first page', async () => {
+    expect.assertions(2);
+    const store = useReleasesStore();
+    await store.restoreState();
+    await store.fetchReleases();
+    const before = store.releases;
+    releases.mockResolvedValueOnce({ data: [] });
+    await expect(store.fetchReleases()).rejects.toThrow('Invalid release pagination');
+    expect(store.releases).toBe(before);
+  });
+
+  it.each(['start', 'end'] as const)('refreshes both pages before extending the %s edge', async edge => {
+    expect.assertions(6);
+    const store = useCalendarStore();
+    await store.fetchCalendar();
+    await store.fetchCalendar(edge);
+    const first = edge === 'start' ? '2026-12-06' : '2026-12-20';
+    const second = edge === 'start' ? '2026-12-20' : '2027-01-03';
+    calendar.mockClear();
+    await store.fetchCalendar();
+    expect(calendar.mock.calls.map(([q]) => q.start_date)).toStrictEqual([first, first, second, second]);
+    expect(dates(store.calendar)).toStrictEqual(sequence(first, 28));
+    await store.fetchCalendar(edge);
+    const final = edge === 'start' ? '2026-11-22' : '2026-12-20';
+    expect(dates(store.calendar)).toStrictEqual(sequence(final, 42));
+    expect(dayKey(store.startCalendar)).toBe(final);
+    expect(dayKey(store.endCalendar)).toBe(sequence(final, 43).at(-1));
+    expect(store.calendar.filter(row => row.id === 42)).toHaveLength(1);
+  });
+
+  it.each(['shows', 'movies'])('does not replace any interval if %s fails on the last page', async feed => {
+    expect.assertions(10);
+    const store = useCalendarStore();
+    await store.fetchCalendar();
+    await store.fetchCalendar('end');
+    const before = store.calendar;
+    const held = Promise.withResolvers<never[]>();
+    evicted.calendar = true;
+    calendar.mockImplementation(async (q, type) => (q.start_date === '2027-01-03' && type === feed ? held.promise : []));
+    const refreshing = store.fetchCalendar();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(store.loading).toBeTruthy();
+    expect(store.calendar).toBe(before);
+    held.reject(new Error('offline'));
+    await expect(refreshing).rejects.toThrow('offline');
+    expect(store.calendar).toBe(before);
+    expect(store.failed).toBe('reload');
+    expect(evicted.calendar).toBeTruthy();
+    calendar.mockResolvedValue([]);
+    await store.fetchCalendar();
+    expect(store.failed).toBeUndefined();
+    expect(store.calendar.some(row => row.id === 42)).toBeFalsy();
+    expect(dates(store.calendar)).toStrictEqual(sequence('2026-12-20', 28));
+    expect(evicted.calendar).toBeFalsy();
+  });
+
+  it.each(['start', 'end'] as const)('retries the same failed %s edge in Releases after the loading delay', async edge => {
+    expect.assertions(8);
+    const store = useReleasesStore();
+    await store.restoreState();
+    await store.fetchReleases();
+    const held = Promise.withResolvers<never>();
+    releases.mockReturnValueOnce(held.promise);
+    const next = store.fetchReleases(edge);
+    await vi.advanceTimersByTimeAsync(301);
+    expect(dayKey(store.startCalendar)).toBe('2026-12-20');
+    expect(dayKey(store.endCalendar)).toBe('2027-01-03');
+    held.reject(new Error('offline'));
+    await expect(next).rejects.toThrow('offline');
+    expect(store.failed).toBe(edge);
+    expect(dates(store.releases)).toStrictEqual(sequence('2026-12-20', 14));
+    await store.fetchReleases(edge);
+    expect(releases.mock.calls[2]).toStrictEqual([...releases.mock.calls[1].slice(0, 2), { force: true }]);
+    await store.fetchReleases();
+    expect(store.failed).toBeUndefined();
+    expect(dates(store.releases)).toStrictEqual(sequence(edge === 'start' ? '2026-12-06' : '2026-12-20', 28));
+  });
+
+  it.each(['profile', 'sign-out', 'clear'] as const)('clears rows and rejects delayed work after a %s change', async change => {
+    expect.assertions(9);
+    const store = useCalendarStore();
+    const other = useReleasesStore();
+    await other.restoreState();
+    await store.fetchCalendar();
+    await other.fetchReleases();
+    const first = Promise.withResolvers<never[]>();
+    const second = Promise.withResolvers<never>();
+    calendar.mockReturnValueOnce(first.promise);
+    releases.mockReturnValueOnce(second.promise);
+    const old = Promise.all([store.fetchCalendar('end'), other.fetchReleases('start')]);
+    await vi.advanceTimersByTimeAsync(300);
+    store.filter = 'Moonrise';
+    const reset = {
+      profile: () => {
+        user.value = 'second';
+      },
+      'sign-out': () => {
+        isAuthenticated.value = false;
+      },
+      clear: () => {
+        store.clearState();
+        other.clearState();
+      },
+    };
+    reset[change]();
+    expect(store.filter).toBe('');
+    expect(store.calendar).toHaveLength(0);
+    expect(other.releases).toHaveLength(0);
+    expect(store.loading).toBeFalsy();
+    expect(other.loading).toBeFalsy();
+    first.reject(new Error('late'));
+    second.reject(new Error('late'));
+    await old;
+    expect(notify).not.toHaveBeenCalled();
+    expect(store.failed).toBeUndefined();
+    expect(other.failed).toBeUndefined();
+    expect(store.calendar).toHaveLength(0);
+  });
+
+  it('ignores a late response and lets the replacement load immediately', async () => {
+    expect.assertions(4);
+    const store = useCalendarStore();
+    const old = Promise.withResolvers<never[]>();
+    calendar.mockReturnValueOnce(old.promise);
+    const before = store.fetchCalendar();
+    store.clearState(new Date(2027, 0, 20));
+    const replacement = Promise.withResolvers<never[]>();
+    calendar.mockReturnValueOnce(replacement.promise);
+    const current = store.fetchCalendar();
+    old.resolve([]);
+    await before;
+    expect(store.loading).toBeTruthy();
+    expect(store.calendar).toHaveLength(0);
+    replacement.resolve([]);
+    await current;
+    expect(dates(store.calendar)).toStrictEqual(sequence('2027-01-13', 14));
+    expect(store.loading).toBeFalsy();
+  });
+
+  it('bounds an unresponsive refresh without replacing committed rows', async () => {
+    expect.assertions(4);
+    const store = useCalendarStore();
+    await store.fetchCalendar();
+    const held = Promise.withResolvers<never[]>();
+    calendar.mockReturnValueOnce(held.promise);
+    const before = store.calendar;
+    const refresh = Promise.allSettled([store.fetchCalendar()]);
+    await vi.advanceTimersByTimeAsync(30001);
+    await expect(refresh).resolves.toMatchObject([{ status: 'rejected', reason: { name: 'AbortError' } }]);
+    expect(store.loading).toBeFalsy();
+    expect(store.calendar).toBe(before);
+    held.resolve([]);
+    await store.fetchCalendar();
+    expect(store.failed).toBeUndefined();
+  });
+
+  it.each([page(1, 2), page(3, 3), page(2, 4), page(2, 0), page(2, 1.5), { data: [], pagination: {} }])(
+    'rejects repeated or inconsistent release pagination %#',
+    async broken => {
+      expect.assertions(6);
+      const store = useReleasesStore();
+      await store.restoreState();
+      await store.fetchReleases();
+      const before = store.releases;
+      releases.mockClear();
+      releases.mockResolvedValueOnce(page(1, 2)).mockResolvedValueOnce(broken);
+      await expect(store.fetchReleases()).rejects.toThrow(/pagination|nonempty/u);
+      expect(releases.mock.calls.map(([, q]) => q.page)).toStrictEqual([1, 2]);
+      expect(store.loading).toBeFalsy();
+      expect(store.releases).toBe(before);
+      releases.mockResolvedValueOnce(page(1, 2, [])).mockResolvedValueOnce(page(2, 2, [film]));
+      await store.fetchReleases();
+      expect(releases.mock.calls.map(([, q]) => q.page)).toStrictEqual([1, 2, 1, 2]);
+      expect(store.releases.some(row => row.id === 42)).toBeTruthy();
+    },
+  );
+
+  it('retries malformed pages at each end independently', async () => {
+    expect.assertions(5);
+    const store = useReleasesStore();
+    await store.restoreState();
+    await store.fetchReleases();
+    releases.mockClear();
+    releases.mockImplementation(async (_range, _page, options) => (options.force ? page(1, 1, []) : page(1, 2, [])));
+    await expect(store.fetchReleases('end')).rejects.toThrow('Invalid release pagination');
+    await expect(store.fetchReleases('start')).rejects.toThrow('Invalid release pagination');
+    await store.fetchReleases('end');
+    await store.fetchReleases('start');
+    expect(releases.mock.calls.map(([, p, options]) => [p.page, options.force])).toStrictEqual([
+      [1, false],
+      [2, false],
+      [1, false],
+      [2, false],
+      [1, true],
+      [1, true],
+    ]);
+    expect(dates(store.releases)).toStrictEqual(sequence('2026-12-06', 42));
+    expect(store.failed).toBeUndefined();
+  });
+
+  it('prevents a held page from loading the next region or finishing the old region', async () => {
+    expect.assertions(4);
+    const store = useReleasesStore();
+    await store.restoreState();
+    await store.fetchRegions();
+    const held = Promise.withResolvers<ReturnType<typeof page>>();
+    releases
+      .mockResolvedValueOnce(page(1, 3))
+      .mockReturnValueOnce(held.promise)
+      .mockResolvedValueOnce(page(1, 0, []));
+    const first = store.fetchReleases();
+    await vi.advanceTimersByTimeAsync(1);
+    store.region = 'JP';
+    held.resolve(page(2, 3));
+    await first;
+    await vi.advanceTimersByTimeAsync(1);
+    expect(releases.mock.calls.map(([q, p]) => [q.region, p.page])).toStrictEqual([
+      ['FR', 1],
+      ['FR', 2],
+      ['JP', 1],
+    ]);
+    expect(store.releases.some(row => row.id === 42)).toBeFalsy();
+    expect(store.releases).toHaveLength(14);
+    expect(store.loading).toBeFalsy();
+  });
+});

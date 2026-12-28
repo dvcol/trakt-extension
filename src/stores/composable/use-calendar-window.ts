@@ -1,0 +1,152 @@
+import { DateUtils } from '@dvcol/common-utils/common/date';
+import { computed, onScopeDispose, reactive, ref, shallowRef, type Ref } from 'vue';
+
+import { dayKey } from '~/models/calendar-day.model';
+import { ErrorService } from '~/services/error.service';
+import { Logger } from '~/services/logger.service';
+import { NotificationService } from '~/services/notification.service';
+import { type CalendarItem, getEmptyWeeks, getLoadingPlaceholder, spaceDate } from '~/stores/composable/use-calendar';
+import { readWithDeadline } from '~/utils/read-deadline';
+import { ErrorCount, type ErrorDictionary } from '~/utils/retry.utils';
+import { defaultDebounceLoadingDelay } from '~/utils/store.utils';
+import { clearProxy } from '~/utils/vue.utils';
+
+type CalendarDirection = 'start' | 'end' | 'reload';
+type Interval = { startDate: Date; endDate: Date; days: number };
+type Page = { start: Date; end: Date; rows: CalendarItem[] };
+type Options = {
+  source: 'calendar' | 'releases';
+  center: Ref<Date>;
+  weeks: Ref<number>;
+  read: (range: Interval, signal: AbortSignal, retry: boolean) => Promise<CalendarItem[]>;
+};
+
+const pageTimeout = 30000;
+
+function midnight(value: Date) {
+  const copy = new Date(value);
+  copy.setHours(0, 0, 0, 0);
+  return copy;
+}
+
+/** A page owns [start, end). Its rows and both boundaries enter the committed window together. */
+function useCalendarWindow({ source, center, weeks, read }: Options) {
+  const days = computed(() => weeks.value * 14);
+  const initial = computed(() => midnight(DateUtils.weeks.previous(weeks.value, center.value)));
+  const pages = shallowRef<Page[]>([]);
+  const first = computed(() => pages.value[0]?.start ?? initial.value);
+  const after = computed(() => pages.value.at(-1)?.end ?? DateUtils.next(days.value, initial.value));
+  // A date picker or another consumer can mutate a Date. Keep private cursors separate.
+  const startCalendar = computed(() => new Date(first.value));
+  const endCalendar = computed(() => new Date(after.value));
+  const pending = ref<CalendarDirection>();
+  const delayed = ref(false);
+  const loading = computed(() => pending.value !== undefined);
+  const failed = ref<CalendarDirection>();
+  const errors = reactive<ErrorDictionary>({});
+  ErrorService.registerDictionary(source, errors);
+
+  let lifetime = new AbortController();
+  onScopeDispose(() => lifetime.abort());
+
+  /** Detach pending work before changing the profile or query. */
+  const cancel = () => {
+    lifetime.abort();
+    lifetime = new AbortController();
+    pending.value = undefined;
+    delayed.value = false;
+  };
+
+  const reset = () => {
+    cancel();
+    pages.value = [];
+    failed.value = undefined;
+    clearProxy(errors);
+  };
+
+  const rows = computed(() => pages.value.flatMap(page => page.rows));
+  const items = computed(() => {
+    if (!delayed.value) return rows.value;
+    if (pending.value === 'start') return [getLoadingPlaceholder(DateUtils.previous(1, first.value)), ...rows.value];
+    if (pending.value === 'end') return [...rows.value, ...getEmptyWeeks({ startDate: after.value, days: days.value, loading: true })];
+    if (!pages.value.length) return getEmptyWeeks({ startDate: initial.value, days: days.value, loading: true });
+    return rows.value;
+  });
+
+  /** Reload the same page intervals, including any earlier prepends. */
+  function starts(mode: CalendarDirection) {
+    if (mode === 'start') return [DateUtils.previous(days.value, first.value)];
+    if (mode === 'end') return [after.value];
+    return pages.value.length ? pages.value.map(page => page.start) : [initial.value];
+  }
+
+  /** Only report success for a complete window that still belongs to this selection. */
+  async function fetchWindow(direction: CalendarDirection = 'reload') {
+    if (loading.value || lifetime.signal.aborted) return;
+    const { signal } = lifetime;
+    const mode = pages.value.length ? direction : 'reload';
+    const requests = starts(mode);
+    pending.value = mode;
+    const timer = setTimeout(() => {
+      if (!signal.aborted) delayed.value = true;
+    }, defaultDebounceLoadingDelay);
+    const next: Page[] = [];
+    const length = days.value;
+    let key: string = mode;
+    try {
+      for (let index = 0; index < requests.length; index += 1) {
+        const startDate = requests[index];
+        if (signal.aborted) return;
+        const end = midnight(DateUtils.next(length, startDate));
+        const range = { startDate, endDate: DateUtils.previous(1, end), days: length };
+        key = dayKey(startDate);
+        if (startDate.getFullYear() < 0 || end.getFullYear() > 9999) throw new RangeError('Calendar page out of range');
+        const retry = !!errors[key];
+        // eslint-disable-next-line no-await-in-loop -- keep one interval in flight during a long refresh
+        const data = await readWithDeadline(active => read(range, active, retry), signal, pageTimeout);
+        if (signal.aborted) return;
+        next.push({ start: startDate, end, rows: spaceDate(data, range) });
+      }
+      if (signal.aborted) return;
+      delayed.value = false;
+      if (mode === 'start') pages.value = [...next, ...pages.value];
+      else if (mode === 'end') pages.value = [...pages.value, ...next];
+      else pages.value = next;
+      next.forEach(page => {
+        delete errors[dayKey(page.start)];
+      });
+      if (mode === failed.value) failed.value = undefined;
+      return true;
+    } catch (error) {
+      if (signal.aborted) return;
+      failed.value = mode;
+      errors[key] = ErrorCount.fromDictionary(errors, key, error);
+      const message = `Failed to fetch ${source}`;
+      Logger.error(message);
+      NotificationService.error(message, error);
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      if (!signal.aborted) {
+        pending.value = undefined;
+        delayed.value = false;
+      }
+    }
+  }
+
+  return {
+    reset,
+    cancel,
+    fetchWindow,
+    items,
+    startCalendar,
+    endCalendar,
+    loading,
+    failed,
+    get signal() {
+      return lifetime.signal;
+    },
+  };
+}
+
+export { useCalendarWindow, type CalendarDirection };

@@ -189,6 +189,18 @@ describe('#261 activity snapshots across client versions', () => {
     expect(store.evicted.calendar).toBeFalsy();
   });
 
+  it('signals a second calendar change even before the first is acknowledged', async () => {
+    expect.assertions(4);
+    const store = await restore();
+    await refresh(updated);
+    expect(store.calendarRevision).toBe(1);
+    await refresh(updated);
+    expect(store.calendarRevision).toBe(1);
+    await refresh(previous);
+    expect(store.calendarRevision).toBe(2);
+    expect(store.evicted.calendar).toBeTruthy();
+  });
+
   it('does not block a calendar change on a delayed profile read', async () => {
     expect.assertions(3);
     const store = await restore();
