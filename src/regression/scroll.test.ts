@@ -1,8 +1,10 @@
 import { shallowMount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { defineComponent, effectScope, h, nextTick, ref, shallowRef } from 'vue';
+import { defineComponent, effectScope, h, isRef, nextTick, ref, shallowRef } from 'vue';
 
 import { expectedOutcome, MOVIE } from './fixtures';
+
+import type { PropType } from 'vue';
 
 import ListScroll from '~/components/common/list/ListScroll.vue';
 import { computeNewArray } from '~/components/common/list/use-list-scroll';
@@ -32,10 +34,13 @@ function mountCalendar(width: number) {
   const virtualList = defineComponent({
     name: 'VirtualListProbe',
     inheritAttrs: false,
-    props: { itemSize: { type: Number, required: true } },
-    setup(_props, { expose }) {
+    props: {
+      itemSize: { type: Number, required: true },
+      onScroll: { type: Function as PropType<(event: Event) => void>, required: true },
+    },
+    setup(props, { expose }) {
       expose({ scrollTo });
-      return () => h('div');
+      return () => h('div', { onScroll: props.onScroll });
     },
   });
   const days = getEmptyWeeks({ startDate: new Date(2026, 9, 11), days: 84 });
@@ -66,6 +71,29 @@ describe('calendar positioning', () => {
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it('keeps the same live list reference in scroll and update events', async () => {
+    expect.assertions(6);
+    const { wrapper } = mountCalendar(390);
+    try {
+      const surface = wrapper.get('div');
+      Object.defineProperties(surface.element, { scrollHeight: { value: 1000 }, clientHeight: { value: 200 } });
+      await surface.trigger('scroll');
+      const handle = wrapper.emitted('onScrollTop')?.[0]?.[0];
+      expect(isRef(handle)).toBeTruthy();
+      expect(isRef(handle) && handle.value).toBe(wrapper.vm.list);
+      surface.element.scrollTop = 800;
+      await surface.trigger('scroll');
+      await wrapper.setProps({ pageSize: 10 });
+      expect(wrapper.emitted('onScroll')?.[0]?.[0]).toBe(handle);
+      expect(wrapper.emitted('onScrollBottom')?.[0]?.[0]).toBe(handle);
+      expect(wrapper.emitted('onUpdated')?.[0]?.[0]).toBe(handle);
+      await wrapper.setProps({ items: [] });
+      expect(handle).toMatchObject({ value: null });
+    } finally {
+      wrapper.unmount();
+    }
   });
 
   it.each([340, 350, 351, 390])('#194 uses the rendered row height for Today and prepend at %i px', async width => {
