@@ -50,6 +50,7 @@ export class ProfileClients {
       episodes: new ProfileSnapshots(this, 'ratings-episodes'),
     };
     this.snapshots = {
+      search: new ProfileSnapshots(this, 'search'),
       watchlist: new ProfileSnapshots(this, 'watchlist'),
       favorites: new ProfileSnapshots(this, 'favorites'),
       collection: new ProfileSnapshots(this, 'collection'),

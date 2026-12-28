@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { episodeSummary, movieSummary, personSummary, seasonSummary, showSummary } from '~/models/media-summary.model';
-import { pageMetadata } from '~/models/pagination.model';
+import { optionalPagination as pagination, matchesPage } from '~/models/pagination.model';
 
 const ids = z.object({ trakt: z.int().positive() });
 const media = z.object({ ids });
@@ -43,7 +43,6 @@ const timed = totals.extend({ minutes: count, collected: count });
 const statistics = z.object({ movies: timed, episodes: timed, shows: totals, ratings: z.object({ total: count }) });
 
 // On a partially paginated response the v1 client converts a missing limit to zero.
-const pagination = pageMetadata.extend({ limit: z.preprocess(value => (value === 0 ? undefined : value), pageMetadata.shape.limit) }).optional();
 
 function matchesMedia(filter?: string | string[]) {
   const requested = typeof filter === 'string' ? [filter] : filter;
@@ -56,14 +55,8 @@ const collectionPage = z.object({ data: z.array(z.union([collectedMovie, collect
 const lists = z.object({ data: z.array(list) });
 const scores = z.object({ data: z.array(rating), pagination });
 
-/** A response without pagination is one complete page. A different cursor cannot answer this request. */
 function ratingPage(type?: string, page = 1) {
-  return scores.refine(matchesMedia(type)).refine(({ pagination: meta, data }) => {
-    if (!meta) return page === 1;
-    if (meta.page !== page || (meta.limit && data.length > meta.limit)) return false;
-    if (meta.pageCount === 0) return page === 1 && data.length === 0;
-    return page <= meta.pageCount;
-  });
+  return scores.refine(matchesMedia(type)).refine(matchesPage(page));
 }
 
 const stats = z.object({ data: statistics });

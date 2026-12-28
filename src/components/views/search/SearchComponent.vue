@@ -7,6 +7,7 @@ import ListButtons from '~/components/common/list/ListButtons.vue';
 import ListScroll from '~/components/common/list/ListScroll.vue';
 
 import {
+  addLoadMore,
   useListScroll,
   useListScrollEvents,
 } from '~/components/common/list/use-list-scroll';
@@ -27,23 +28,25 @@ const i18n = useI18n('search');
 
 const { footerOpen } = useAppStateStoreRefs();
 
-const { searchResults, loading, pagination, search } = useSearchStoreRefs();
+const { searchResults, loading, pagination, pageSize, search } = useSearchStoreRefs();
 const { fetchSearchResults } = useSearchStore();
 
 const { getImageSettings } = useExtensionSettingsStore();
 const imageSettings = getImageSettings(Route.Search);
 
-onActivated(async () => {
-  await fetchSearchResults();
-});
-
-useActiveAndDocumentVisible({
-  onVisible: fetchSearchResults,
-});
+const refresh = () => fetchSearchResults().catch(() => false);
+onActivated(refresh);
+useActiveAndDocumentVisible({ onVisible: refresh });
 
 const list = useListScroll<SearchResult>(searchResults);
 
-const { onScroll } = useListScrollEvents(fetchSearchResults, {
+const rows = addLoadMore(list, pagination, search);
+
+const nextPage = ({ page }: { page: number }) =>
+  loading.value || page < 2
+    ? Promise.resolve(false)
+    : fetchSearchResults({ page }).catch(() => false);
+const { onScroll, onLoadMore } = useListScrollEvents(nextPage, {
   data: list,
   pagination,
   loading,
@@ -58,7 +61,9 @@ const { onItemClick } = usePanelItem();
     <ListScroll
       ref="listRef"
       hide-date
-      :items="list"
+      :items="loading ? list : rows"
+      :pagination="pagination"
+      :page-size="pageSize"
       :loading="loading"
       :backdrop="imageSettings.backdrop"
       :poster-type="imageSettings.type"
@@ -68,6 +73,7 @@ const { onItemClick } = usePanelItem();
       @on-scroll="scrolled = true"
       @on-scroll-top="scrolled = false"
       @on-scroll-bottom="onScroll"
+      @onload-more="onLoadMore"
       @on-item-click="onItemClick"
     >
       <template #buttons="{ open, item, loading: itemLoading }">

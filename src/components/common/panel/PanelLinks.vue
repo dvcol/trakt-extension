@@ -70,16 +70,18 @@ const customLinksTemplate = getLinksRef({
 });
 const customLinks = computed(() => {
   if (!customLinksTemplate.value) return;
-  return customLinksTemplate.value.map(link => {
+  return customLinksTemplate.value.flatMap(link => {
+    const url = resolveLinkUrl(link.url, {
+      ...ids?.value,
+      alias: alias?.value,
+      season: season?.value,
+      episode: episode?.value,
+      title: title?.value,
+    });
+    if (!url) return [];
     const _link: CustomLink = {
       ...link,
-      url: resolveLinkUrl(link.url, {
-        ...ids?.value,
-        alias: alias?.value,
-        season: season?.value,
-        episode: episode?.value,
-        title: title?.value,
-      }),
+      url,
       iconOnly: false,
       iconImgProps: { freeze: true },
       type: undefined,
@@ -93,7 +95,7 @@ const customLinks = computed(() => {
       _link.iconProps = { ..._link.iconProps, ...iconProps };
       if (link.type) _link.iconProps.color = `var(--color-${link.type})`;
     }
-    return _link;
+    return [_link];
   });
 });
 
