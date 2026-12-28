@@ -1,4 +1,3 @@
-import { randomHex } from '@dvcol/common-utils';
 import { DateUtils } from '@dvcol/common-utils/common/date';
 import { computed, nextTick, type Ref, ref, watch } from 'vue';
 
@@ -8,6 +7,7 @@ import type { ListScrollItem, ListScrollItemTag, VirtualListRef, VirtualListScro
 import IconChevronDown from '~/components/icons/IconChevronDown.vue';
 import IconChevronUp from '~/components/icons/IconChevronUp.vue';
 import { dayKey } from '~/models/calendar-day.model';
+import { calendarRows } from '~/models/calendar-occurrence.model';
 import { ListScrollItemType } from '~/models/list-scroll.model';
 import { Logger } from '~/services/logger.service';
 import { defaultDebounceLoadingDelay } from '~/utils/store.utils';
@@ -24,9 +24,9 @@ export const CalendarPlaceholder: Partial<CalendarItem> = {
   type: ListScrollItemType.Placeholder,
 } as const;
 
-export const getPlaceholder = (date: Date) => ({ ...CalendarPlaceholder, id: `empty-${date.getTime()}-${randomHex(4)}`, date }) as CalendarItem;
+export const getPlaceholder = (date: Date) => ({ ...CalendarPlaceholder, id: `empty:${dayKey(date)}`, date }) as CalendarItem;
 export const getLoadingPlaceholder = (date: Date) =>
-  ({ ...getPlaceholder(date), id: `loading-${date.getTime()}-${randomHex(4)}`, type: ListScrollItemType.Loading }) as CalendarItem;
+  ({ ...getPlaceholder(date), id: `loading:${dayKey(date)}`, type: ListScrollItemType.Loading }) as CalendarItem;
 
 export const getEmptyWeeks = ({ startDate, loading = false, days = 14 }: { startDate: Date; loading?: boolean; days?: number }): CalendarItem[] => {
   return Array(days)
@@ -58,8 +58,26 @@ export function spaceDate(data: CalendarItem[], { startDate, endDate, days }: { 
   if (skipped) Logger.warn('Skipped calendar entries with invalid or out-of-range dates', { count: skipped });
   return Array.from(buckets.values()).flatMap(({ date, items }) => {
     if (!items.length) return [getPlaceholder(date)];
-    return items.sort((left, right) => left.date.getTime() - right.date.getTime());
+    return calendarRows(items, item => item.date).map(row => row.item);
   });
+}
+
+function anchorIndex(rows: ListScrollItem[], anchor: ListScrollItem) {
+  const exact = rows.findIndex(item => item.key === anchor.key);
+  if (exact >= 0 || !anchor.date) return exact;
+
+  const day = Date.parse(dayKey(anchor.date.current));
+  let nearest = -1;
+  let distance = Number.POSITIVE_INFINITY;
+  rows.forEach((item, index) => {
+    if (!item.date || item.loading) return;
+    const delta = Math.abs(Date.parse(dayKey(item.date.current)) - day);
+    if (delta < distance) {
+      nearest = index;
+      distance = delta;
+    }
+  });
+  return nearest;
 }
 
 export const useCenterButton = ({ center, list }: { center: Ref<Date>; list: Ref<ListScrollItem[]> }) => {
@@ -121,6 +139,7 @@ export const useCalendar = ({
 
   const onScrollTop = async () => {
     const first = list.value[0];
+    if (!first) return;
     const fetching = fetchData('start');
 
     // offset the scroll by 1 item if a placeholder is added
@@ -135,8 +154,10 @@ export const useCalendar = ({
     clearTimeout(timeout);
     const currentScrollTop = listRef.value?.list?.$el?.firstElementChild?.scrollTop ?? 0;
     await nextTick();
+    const index = anchorIndex(list.value, first);
+    if (index < 0) return;
     listRef.value?.list.scrollTo({
-      top: currentScrollTop + (list.value.findIndex(item => item.id === first.id) - placeholder) * itemSize,
+      top: Math.max(0, currentScrollTop + (index - placeholder) * itemSize),
       debounce: true,
     });
   };

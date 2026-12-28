@@ -84,7 +84,7 @@ const { onItemClick } = usePanelItem();
       show-collected
       show-tag-loader
       overscroll="none"
-      :scroll-into-view="centerItem?.id ? [centerItem?.id] : []"
+      :scroll-into-view="centerItem ? [centerItem.key] : []"
       @on-item-click="onItemClick"
       @on-scroll-into-view="e => onScrollIntoOutOfView(false, e.ref)"
       @on-scroll-out-of-view="e => onScrollIntoOutOfView(true, e.ref)"

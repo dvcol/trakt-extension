@@ -9,6 +9,7 @@ import type { ListScrollItem, ListScrollItemTag, ListScrollSourceItem, OnScroll,
 import type { StorePagination } from '~/models/pagination.model';
 
 import { usePanelItem } from '~/components/common/panel/use-panel-item';
+import { calendarRows } from '~/models/calendar-occurrence.model';
 import { CustomLinkView, isAliasScope, isCustomLinkScope } from '~/models/link.model';
 import { ListScrollItemType } from '~/models/list-scroll.model';
 
@@ -52,13 +53,14 @@ export const getDate = <D extends string, T extends ListScrollSourceItemWithDate
   dateFn?: D | ((item: T) => ListScrollSourceItemWithDate<D>[D]),
 ): ListScrollItem['date'] => {
   if (!media || !dateFn) return;
-  const _date = typeof dateFn === 'function' ? dateFn(media) : media[dateFn];
+  const read = (item?: T) => item && (typeof dateFn === 'function' ? dateFn(item) : item[dateFn]);
+  const _date = read(media);
   if (!_date) return;
   const date: ListScrollItem['date'] = { current: new Date(_date) };
   if (date.current.toString() === 'Invalid Date') return;
-  const previous = typeof dateFn === 'function' ? dateFn(array[index - 1]) : array[index - 1]?.[dateFn];
+  const previous = read(array[index - 1]);
   if (index > 0 && previous) date.previous = new Date(previous);
-  const next = typeof dateFn === 'function' ? dateFn(array[index + 1]) : array[index + 1]?.[dateFn];
+  const next = read(array[index + 1]);
   if (next) date.next = new Date(next);
   date.sameDayAsPrevious = date.previous?.toLocaleDateString() === date.current?.toLocaleDateString();
   date.sameDayAsNext = date.next?.toLocaleDateString() === date.current?.toLocaleDateString();
@@ -227,75 +229,76 @@ export const getContentLink = (item: Pick<ListScrollSourceItem, 'show' | 'type'>
   };
 };
 
+/** Search IDs are per media type. For history and lists the ID already belongs to the entry. */
+function distinctEntries<T extends ListScrollSourceItem>(items: T[]) {
+  const seen = new Set<string>();
+  const entries: { key: string; item: T }[] = [];
+  items.forEach(item => {
+    const type = item.type ?? getType(item);
+    const entry = `${type}:${item.id}`;
+    if (seen.has(entry)) return;
+    seen.add(entry);
+    // A watchlist entry ID can also be the media ID of a different collection item.
+    const media = isMediaType(type) && item[type]?.ids?.trakt;
+    entries.push({ key: media ? `${entry}:${media}` : entry, item });
+  });
+  return entries;
+}
+
 export const computeNewArray = <T extends ListScrollSourceItemWithDate<D>, D extends string | never = never>(
   array: T[],
   dateFn?: D | ((item: T) => T[D]),
 ): ListScrollItem[] => {
-  const duplicates = new Set();
-  return (
-    array
-      // Format items
-      .map((item, index) => {
-        const _item: ListScrollItem = {
-          ...item,
-          index,
-          key: `${index}-${item.id}`,
-          loading: (typeof item.id === 'number' && item.id < 0) || item.type === ListScrollItemType.Loading,
-        };
+  const valid = array.filter(item => Boolean(item?.id));
+  if (valid.length !== array.length) Logger.error('Skipped rows without IDs', { count: array.length - valid.length });
+  const rows = dateFn === 'date' ? calendarRows(valid, item => item[dateFn]) : distinctEntries(valid);
+  const items = rows.map(row => row.item);
+  return rows.map(({ item, key }, index) => {
+    const _item: ListScrollItem = {
+      ...item,
+      index,
+      key,
+      loading: (typeof item.id === 'number' && item.id < 0) || item.type === ListScrollItemType.Loading,
+    };
 
-        if (!_item.type) _item.type = getType(item);
-        if (!_item.title) _item.title = getTitle(item);
-        if (!_item.content) _item.content = getContent(item);
-        if (!_item.contentLink) _item.contentLink = getContentLink(_item);
-        if (!_item.posterRef) _item.posterRef = ref<string>();
-        if (!_item.getPosterQuery) _item.getPosterQuery = getPosterQuery(item, _item.type);
-        if (!_item.getProgressQuery) _item.getProgressQuery = getProgressQuery(item);
+    if (!_item.type) _item.type = getType(item);
+    if (!_item.title) _item.title = getTitle(item);
+    if (!_item.content) _item.content = getContent(item);
+    if (!_item.contentLink) _item.contentLink = getContentLink(_item);
+    if (!_item.posterRef) _item.posterRef = ref<string>();
+    if (!_item.getPosterQuery) _item.getPosterQuery = getPosterQuery(item, _item.type);
+    if (!_item.getProgressQuery) _item.getProgressQuery = getProgressQuery(item);
 
-        _item.date = getDate(item, array, index, dateFn);
-        _item.key = `${_item.type}-${_item.id}-${_item.date?.current?.getTime()}`;
-        _item.meta = {
-          source: item,
-          ids: {
-            movie: item.movie?.ids,
-            show: item.show?.ids,
-            season: item.season?.ids,
-            episode: item.episode?.ids,
-            person: item.person?.ids,
-          },
-          released: {
-            movie: item.movie?.released,
-            show: item.show?.first_aired,
-            season: item.season?.first_aired,
-            episode: item.episode?.first_aired,
-          },
-          genres: item.show?.genres ?? item.movie?.genres,
-        };
+    _item.date = getDate(item, items, index, dateFn);
+    _item.meta = {
+      source: item,
+      ids: {
+        movie: item.movie?.ids,
+        show: item.show?.ids,
+        season: item.season?.ids,
+        episode: item.episode?.ids,
+        person: item.person?.ids,
+      },
+      released: {
+        movie: item.movie?.released,
+        show: item.show?.first_aired,
+        season: item.season?.first_aired,
+        episode: item.episode?.first_aired,
+      },
+      genres: item.show?.genres ?? item.movie?.genres,
+    };
 
-        if (_item.type === 'episode' || _item.type === 'season') {
-          _item.meta!.number = {
-            season: item.episode?.season ?? item.season?.number,
-            episode: item.episode?.number,
-          };
-        }
+    if (_item.type === 'episode' || _item.type === 'season') {
+      _item.meta!.number = {
+        season: item.episode?.season ?? item.season?.number,
+        episode: item.episode?.number,
+      };
+    }
 
-        if (!_item.tags) _item.tags = getTags(item, _item);
+    if (!_item.tags) _item.tags = getTags(item, _item);
 
-        return _item;
-      })
-      // filter duplicated
-      .filter(item => {
-        if (!item.id) {
-          Logger.error('Invalid or missing item id', item);
-          return false;
-        }
-        if (duplicates.has(item.id)) {
-          Logger.warn('Duplicate item with id ', item.id, item);
-          return false;
-        }
-        duplicates.add(item.id);
-        return true;
-      })
-  );
+    return _item;
+  });
 };
 
 export const useListScroll = <T extends ListScrollSourceItemWithDate<D>, D extends string | never = never>(
