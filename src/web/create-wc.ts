@@ -24,7 +24,7 @@ export const createElementInstance = (component: Component, { name, ...options }
       app.use(pinia);
       app.use(RouterService.init({ ...options, signal: startup.signal }));
 
-      initServices(options.view, startup.signal).catch(error => console.error('Failed to initialize services.', error));
+      initServices(options.view, startup.signal).catch(() => console.error('Failed to initialize services.'));
       onUnmounted(async () => {
         startup.abort();
         try {

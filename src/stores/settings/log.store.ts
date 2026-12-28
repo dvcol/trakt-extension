@@ -31,7 +31,7 @@ export const useLogStore = defineStore(LogStoreConstants.Store, () => {
 
   const getChangeCallback: (name: string) => StorageChangeCallback = (name: string) => changes => {
     if (logLevel.value < LogLevel.Debug) return;
-    console.debug(`[${name}]: Storage changes`, changes);
+    console.debug(`[${name}] Changed storage entries`, Object.keys(changes).length);
   };
 
   let subs: (() => void)[] = [];

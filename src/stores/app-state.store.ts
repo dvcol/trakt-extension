@@ -9,6 +9,8 @@ import { sendMessage } from '~/utils/browser/browser-message.utils';
 import { useWaitReady } from '~/utils/store.utils';
 import { watchBreakpoint } from '~/utils/window.utils';
 
+export type StartupFailure = 'invalid' | 'unavailable' | 'timeout' | 'failed';
+
 export const useAppStateStore = defineStore('app.state', () => {
   const root = ref<HTMLElement>();
   const appRef = ref<HTMLDivElement>();
@@ -27,10 +29,19 @@ export const useAppStateStore = defineStore('app.state', () => {
 
   const { waitReady, setReady, resetReady } = useWaitReady();
 
+  const startupFailure = ref<StartupFailure>();
+
+  /** Release pending navigation without advertising a usable extension to other views. */
+  const failStartup = (failure: StartupFailure) => {
+    startupFailure.value = failure;
+    setReady();
+  };
+
   const setAppReady = async (
     ready: boolean,
     { option, popup, panel, web = !chromeRuntimeId }: { option?: boolean; popup?: boolean; panel?: boolean; web?: boolean } = {},
   ) => {
+    startupFailure.value = undefined;
     isAppReady.value = ready;
 
     if (!ready) return resetReady();
@@ -61,6 +72,8 @@ export const useAppStateStore = defineStore('app.state', () => {
     mainRef,
     footerRef,
     isAppReady,
+    startupFailure,
+    failStartup,
     setAppReady,
     waitAppReady: waitReady,
     panelOpen,

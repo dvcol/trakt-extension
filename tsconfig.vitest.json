@@ -1,6 +1,6 @@
 {
   "extends": "./tsconfig.app.json",
-  "include": ["**/*.ts", "**/*.vue"],
+  "include": ["**/*.ts", "**/*.vue", "src/i18n/**/*.json"],
   "exclude": [],
   "compilerOptions": {
     "strict": true,
