@@ -1,0 +1,18 @@
+diff --git a/internals/shared-store.js b/internals/shared-store.js
+index c5147fe28205baeff0f72f685f468d7bcaf6de7d..1462dcfeabdf5f5655b2021aa1caeacaa79f456f 100644
+--- a/internals/shared-store.js
++++ b/internals/shared-store.js
+@@ -1,11 +1,7 @@
+ 'use strict';
+ var IS_PURE = require('../internals/is-pure');
+-var globalThis = require('../internals/global-this');
+-var defineGlobalProperty = require('../internals/define-global-property');
+-
+-var SHARED = '__core-js_shared__';
+-var store = module.exports = globalThis[SHARED] || defineGlobalProperty(SHARED, {});
+-
++// Keep the embedded app's registry private to this module.
++var store = module.exports = {};
+ (store.versions || (store.versions = [])).push({
+   version: '3.52.0',
+   mode: IS_PURE ? 'pure' : 'global',
