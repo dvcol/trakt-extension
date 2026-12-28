@@ -24,7 +24,10 @@ function playedLater(play: HistoryPlay, current: HistoryPlay) {
   const fraction = (timestamp: string) => timestamp.match(/\.(\d+)/u)?.[1].replace(/0+$/u, '') ?? '';
   const next = fraction(play.watched_at);
   const previous = fraction(current.watched_at);
-  return next === previous ? play.id > current.id : next > previous;
+  if (next !== previous) return next > previous;
+  const candidate = String(play.id);
+  const existing = String(current.id);
+  return candidate.length === existing.length ? candidate > existing : candidate.length > existing.length;
 }
 
 /** Keep all plays in History while indexing only the latest per media type and Trakt ID. */

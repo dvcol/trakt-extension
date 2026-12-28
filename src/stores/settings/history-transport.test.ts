@@ -60,6 +60,99 @@ describe('history transport and cache', () => {
         'X-Pagination-Item-Count': '234',
       },
     });
+  /** Build raw JSON so JavaScript never rounds the test IDs before the client sees them. */
+  function exactPage(tokens: string[], pageNumber = 1, type: 'movie' | 'episode' = 'movie') {
+    const episodePlay = {
+      id: 1,
+      type,
+      watched_at: play(1).watched_at,
+      show: { title: 'North', ids: { trakt: 31 } },
+      episode: { title: 'Pilot', season: 0, number: 0, ids: { trakt: 42 } },
+    };
+    const row = type === 'movie' ? play(1) : episodePlay;
+    const items = tokens.map(token => JSON.stringify(row).replace('"id":1', `"id":${token}`));
+    return new Response(`[${items.join(',')}]`, { headers: page(pageNumber, 1).headers });
+  }
+
+  it.each(['movie', 'episode'] as const)('#192 keeps adjacent 64-bit %s play IDs across pages, overlap and reload', async type => {
+    expect.assertions(7);
+    const store = useHistoryStore();
+    const earlier = '9007199254740992';
+    const later = '9007199254740993';
+    const maximum = '9223372036854775807';
+    transport.mockResolvedValueOnce(exactPage([earlier, later], 1, type)).mockResolvedValueOnce(exactPage([later, maximum], 2, type));
+    await store.fetchHistory();
+    expect(store.history.map(row => row.id)).toStrictEqual([earlier, later]);
+    const latest = type === 'movie' ? store.getMovieHistory(42) : store.getEpisodeHistory(42);
+    expect(latest.value?.id).toBe(later);
+    await store.fetchHistory({ page: 2 });
+    expect(store.history.map(row => row.id)).toStrictEqual([earlier, later, maximum]);
+    expect(latest.value?.id).toBe(maximum);
+    await store.fetchHistory();
+    expect(store.history.map(row => row.id)).toStrictEqual([earlier, later]);
+    await store.fetchHistory({ page: 2 });
+    expect(store.history.map(row => row.id)).toStrictEqual([earlier, later, maximum]);
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { tokens: ['9', '10'], expected: [9, 10], latest: 10 },
+    { tokens: ['"9007199254740991"', '9007199254740992'], expected: [Number.MAX_SAFE_INTEGER, '9007199254740992'], latest: '9007199254740992' },
+    { tokens: ['"10000000000000000"', '9999999999999999'], expected: ['10000000000000000', '9999999999999999'], latest: '10000000000000000' },
+  ])('normalizes numeric and quoted IDs and compares exact ties for $tokens', async ({ tokens, expected, latest }) => {
+    expect.assertions(2);
+    const store = useHistoryStore();
+    transport.mockResolvedValueOnce(exactPage(tokens));
+    await store.fetchHistory();
+    expect(store.history.map(row => row.id)).toStrictEqual(expected);
+    expect(store.getMovieHistory(42).value?.id).toBe(latest);
+  });
+
+  it.each(['0', '-1', '1.5', '1e3', '1.0000000000000001', '9223372036854775808', '"0001"', '"1 "', '"0"', '"-1"', 'null', '"9007199254740993.0"'])(
+    'rejects noncanonical or out-of-range ID %s before persisting the page',
+    async token => {
+      expect.assertions(3);
+      const query = { pagination: { limit: 100 } };
+      transport.mockResolvedValueOnce(exactPage([token])).mockResolvedValueOnce(page(1, 7));
+      await expect(TraktService.history(query)).rejects.toThrow('Unexpected History page');
+      expect((await TraktService.history(query)).data[0].id).toBe(7);
+      expect(transport).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each(['501', '9007199254740993'])('identifies repeated record %s in either wire representation', async token => {
+    expect.assertions(1);
+    transport.mockResolvedValueOnce(exactPage([token, JSON.stringify(token)]));
+    await expect(TraktService.history({})).rejects.toThrow('Unexpected History page');
+  });
+
+  it.each(['42.0000000000000001', '4.2e1', '9007199254740993'])('rejects a rounded or unsafe media ID %s before caching', async id => {
+    expect.assertions(3);
+    const query = { pagination: { limit: 100 } };
+    const invalid = JSON.stringify([play(1)]).replace('"trakt":42', `"trakt":${id}`);
+    transport.mockResolvedValueOnce(new Response(invalid, { headers: page(1, 1).headers })).mockResolvedValueOnce(page(1, 7));
+    await expect(TraktService.history(query)).rejects.toThrow('Unexpected History page');
+    expect((await TraktService.history(query)).data[0].id).toBe(7);
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
+  it('refetches a rounded legacy snapshot before exposing a play ID', async () => {
+    expect.assertions(4);
+    const query = { pagination: { limit: 100 } };
+    const exact = '9007199254740993';
+    transport.mockResolvedValueOnce(page(1, 7)).mockResolvedValueOnce(exactPage([exact]));
+    await TraktService.history(query);
+    const saved = await storage.local.getAll<Record<string, { value: { data: unknown[] } }>>('^trakt-profile');
+    const entries = Object.entries(saved).filter(([name]) => name.includes('history:production:'));
+    expect(entries).toHaveLength(1);
+    const [name, entry] = entries[0];
+    const rounded = { ...entry, value: { ...entry.value, data: [play(Number(exact))] } };
+    await storage.local.set(name, rounded);
+    expect((await TraktService.history(query)).data[0].id).toBe(exact);
+    expect((await TraktService.history(query)).data[0].id).toBe(exact);
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     { name: 'success', finish: (gate: ReturnType<typeof deferred<Response>>) => gate.resolve(page(1, 1)) },
     { name: 'failure', finish: (gate: ReturnType<typeof deferred<Response>>) => gate.reject(new Error('stale')) },
@@ -91,16 +184,16 @@ describe('history transport and cache', () => {
   it('discards an old body that finishes parsing after the replacement request', async () => {
     expect.assertions(3);
     const store = useHistoryStore();
-    const body = deferred<unknown>();
+    const body = deferred<string>();
     const first = page(1, 1);
-    const json = vi.spyOn(first, 'json').mockReturnValueOnce(body.promise);
+    const text = vi.spyOn(first, 'text').mockReturnValueOnce(body.promise);
     transport.mockResolvedValueOnce(first).mockResolvedValueOnce(page(1, 2)).mockResolvedValueOnce(page(1, 3));
     const previous = store.fetchHistory();
     await vi.advanceTimersByTimeAsync(150);
-    expect(json).toHaveBeenCalledTimes(1);
+    expect(text).toHaveBeenCalledTimes(1);
     await store.setHistoryRange({ first: '2026-03-01', last: '2026-03-02' });
     await store.setHistoryRange();
-    body.resolve([play(1)]);
+    body.resolve(JSON.stringify([play(1)]));
     await previous;
     await vi.advanceTimersByTimeAsync(100);
     await store.fetchHistory();
