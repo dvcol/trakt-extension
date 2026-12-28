@@ -1,0 +1,34 @@
+{
+  "common__calendar__load": {
+    "message": "Couldn’t load these dates.",
+    "description": "Initial Calendar or Releases request failed"
+  },
+  "common__calendar__reload": {
+    "message": "Couldn’t update these dates. Showing previous results.",
+    "description": "Keep the confirmed dates visible after a failed refresh"
+  },
+  "common__calendar__start": {
+    "message": "Couldn’t load earlier dates.",
+    "description": "Earlier dates request failed"
+  },
+  "common__calendar__end": {
+    "message": "Couldn’t load later dates.",
+    "description": "Later dates request failed"
+  },
+  "common__calendar__retry": {
+    "message": "Try again",
+    "description": "Retry the failed interval"
+  },
+  "common__calendar__filtered": {
+    "message": "Clear the filter to retry.",
+    "description": "Calendar requests pause while filtering"
+  },
+  "common__calendar__loading": {
+    "message": "Loading dates…",
+    "description": "Fetching a date range"
+  },
+  "common__calendar__updating": {
+    "message": "Updating dates…",
+    "description": "Refreshing previously loaded dates"
+  }
+}

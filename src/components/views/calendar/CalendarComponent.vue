@@ -1,5 +1,6 @@
 <script lang="ts" setup>
 import FloatingButton from '~/components/common/buttons/FloatingButton.vue';
+import CalendarStatus from '~/components/common/list/CalendarStatus.vue';
 import ListButtons from '~/components/common/list/ListButtons.vue';
 import ListScroll from '~/components/common/list/ListScroll.vue';
 import { useListScroll } from '~/components/common/list/use-list-scroll';
@@ -17,7 +18,8 @@ const i18n = useI18n('calendar');
 
 const { footerOpen } = useAppStateStoreRefs();
 
-const { loading, center, filteredCalendar, invalidation } = useCalendarStoreRefs();
+const { loading, progress, failed, filter, center, filteredCalendar, invalidation } =
+  useCalendarStoreRefs();
 const { fetchCalendar } = useCalendarStore();
 
 const list = useListScroll(filteredCalendar, 'date');
@@ -25,11 +27,13 @@ const list = useListScroll(filteredCalendar, 'date');
 const { centerItem, centerIsToday, scrolledOut, recenterIcon, onScrollIntoOutOfView } =
   useCenterButton({ list, center });
 
-const { listRef, onClick, onScrollTop, onScrollBottom, reload } = useCalendar({
-  list,
-  centerItem,
-  fetchData: fetchCalendar,
-});
+const { listRef, onClick, onScrollTop, onScrollBottom, reload, refresh, retry } =
+  useCalendar({
+    list,
+    centerItem,
+    fetchData: fetchCalendar,
+    failed,
+  });
 
 const { getImageSettings } = useExtensionSettingsStore();
 const imageSettings = getImageSettings(Route.Calendar);
@@ -39,7 +43,7 @@ const { run } = useCalendarRoute({
   rows: filteredCalendar,
   loading,
   reload,
-  refresh: fetchCalendar,
+  refresh,
   invalidation,
   scrolledOut,
 });
@@ -49,7 +53,17 @@ const { onItemClick } = usePanelItem();
 
 <template>
   <div class="container">
+    <CalendarStatus
+      v-if="failed || progress"
+      :failed="failed"
+      :progress="progress"
+      :loading="loading"
+      :empty="!list.length || !!list[0]?.loading"
+      :filtered="!!filter"
+      @retry="run(retry)"
+    />
     <ListScroll
+      v-if="!failed || list.length"
       ref="listRef"
       :items="list"
       :loading="loading"
@@ -78,7 +92,7 @@ const { onItemClick } = usePanelItem();
       </template>
     </ListScroll>
     <FloatingButton
-      :show="!footerOpen && scrolledOut"
+      :show="!footerOpen && scrolledOut && !!centerItem"
       :width="centerIsToday ? '2.5rem' : '3.5rem'"
       :icon="recenterIcon"
       @on-click="onClick"
@@ -90,6 +104,7 @@ const { onItemClick } = usePanelItem();
 
 <style lang="scss" scoped>
 .container {
+  position: relative;
   width: 100%;
   height: 100%;
 }
