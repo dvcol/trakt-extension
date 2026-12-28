@@ -146,7 +146,7 @@
     "stylelint-declaration-block-no-ignored-properties": "3.1.0",
     "stylelint-group-selectors": "1.0.10",
     "stylelint-order": "9.0.0",
-    "stylelint-scss": "7.6.0",
+    "stylelint-scss": "7.6.1",
     "tsrs": "7.1.0",
     "turbo": "2.11.17",
     "typescript": "6.0.3",
