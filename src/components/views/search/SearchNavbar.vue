@@ -36,7 +36,7 @@ import IconMovie from '~/components/icons/IconMovie.vue';
 import IconRestore from '~/components/icons/IconRestore.vue';
 import IconScreen from '~/components/icons/IconScreen.vue';
 import IconYoutube from '~/components/icons/IconYoutube.vue';
-import { Logger } from '~/services/logger.service';
+import { minSearchLength, recentSearches } from '~/services/search-history';
 import { ResolveExternalLinks } from '~/settings/external.links';
 import {
   SupportedSearchType,
@@ -63,45 +63,33 @@ const { reverse } = defineProps({
   },
 });
 
-const { fetchSearchResults, addToHistory } = useSearchStore();
+const { fetchSearchResults, addToHistory, recordBlur } = useSearchStore();
 const { search, types, query, pageSize, loading, history } = useSearchStoreRefs();
 
 const typeOptions = ref<TraktSearchType[]>(SupportedSearchType);
 
 const { user, isAuthenticated } = useAuthSettingsStoreRefs();
-const { input: searchInput, draft: debouncedSearch } = useDebouncedSearch(search, {
+const {
+  input,
+  draft: debouncedSearch,
+  commit,
+} = useDebouncedSearch(search, {
   delay: 1000,
+  minimum: minSearchLength,
   reset: [user, isAuthenticated],
 });
 const external = computed(() => ResolveExternalLinks.trakt.query(debouncedSearch.value));
 
 const filteredHistory = computed(() => {
-  const _search = debouncedSearch.value?.toLowerCase().trim();
-  const _values = Array.from(history.value);
-
-  const result = { match: [], highlight: [], recent: _values };
-
-  if (!_search || !_values.length) return result;
-
-  const { match, highlight } = fuzzyMatch(_values, _search);
-  const recent: string[] = [];
-
-  history.value.forEach(value => {
-    const _val = value.toLowerCase().trim();
-    if (_val === _search) return;
-    if (match.includes(value)) return;
-    if (recent.length >= 5) return;
-    recent.push(value);
-  });
-
-  let i = 0;
-  let value: string;
-  while (recent.length < 5) {
-    value = _values[i];
-    if (value !== _search && !match.includes(value)) recent.push(value);
-    i += 1;
-  }
-
+  const term = debouncedSearch.value.trim().toLowerCase();
+  const values = recentSearches([...history.value]).filter(
+    value => value.toLowerCase() !== term,
+  );
+  const { match, highlight } = term
+    ? fuzzyMatch(values, term)
+    : { match: [], highlight: [] };
+  const matches = new Set(match);
+  const recent = values.filter(value => !matches.has(value)).slice(0, 5);
   return { match, highlight, recent };
 });
 
@@ -230,26 +218,65 @@ const hideTooltip = () => {
 
 onScopeDispose(hideTooltip);
 
-const inputRef = ref();
-
 const dropdown = ref(false);
 
 const placement = computed(() => (reverse ? 'top' : 'bottom'));
 
-const saveHistory = async () => {
-  try {
-    await addToHistory();
-  } catch (e) {
-    Logger.error('Failed to save search history', e);
-  }
-};
+// A blur of an already submitted edit must not move that title ahead of a newer search elsewhere.
+let submission: ReturnType<typeof addToHistory> | undefined;
+watch(
+  [debouncedSearch, user, isAuthenticated],
+  () => {
+    submission = undefined;
+  },
+  { flush: 'sync' },
+);
 
-const searchNow = () => fetchSearchResults(undefined, debouncedSearch.value);
+function saveEdit(value: string) {
+  submission = addToHistory(value);
+  return submission;
+}
 
-const onKeydownEnter = () => {
-  if (dropdown.value) return;
-  searchNow();
-};
+async function submit(value: string) {
+  dropdown.value = false;
+  const changed = commit(value);
+  if (value.trim().length < minSearchLength) return;
+  // A changed query already starts a read in the store. A repeated submission is a deliberate retry.
+  await Promise.all([
+    saveEdit(value),
+    changed ? undefined : fetchSearchResults().catch(() => false),
+  ]);
+}
+
+const searchInput = computed(() => {
+  const binding = input.value;
+  const current = () => binding.key === input.value.key;
+  return {
+    ...binding,
+    onSelect: (value: string) => {
+      if (current()) return submit(value);
+    },
+    onBlur: () => {
+      if (!current()) return;
+      dropdown.value = false;
+      return recordBlur(debouncedSearch.value, submission);
+    },
+    // Intercept before the autocomplete can select an option. WebKit may clear isComposing on the final IME key.
+    onKeydownCapture: (event: KeyboardEvent) => {
+      if (
+        event.key === 'Enter' &&
+        (event.repeat || event.isComposing || event.keyCode === 229)
+      )
+        event.stopPropagation();
+    },
+    onKeydown: (event: KeyboardEvent) => {
+      if (!current() || event.defaultPrevented || event.isComposing) return;
+      if (event.key === 'Control' && !event.repeat) dropdown.value = !dropdown.value;
+      if (event.key === 'Escape') dropdown.value = false;
+      if (event.key === 'Enter') return submit(debouncedSearch.value);
+    },
+  };
+});
 
 const route = useRoute();
 const watching = watch(
@@ -258,7 +285,7 @@ const watching = watch(
     const _search = route?.query?.search;
     if (typeof _search !== 'string') return;
     search.value = _search.trim();
-    saveHistory();
+    return saveEdit(search.value);
   },
 );
 onActivated(watching.resume);
@@ -308,7 +335,6 @@ onDeactivated(watching.pause);
       </NFlex>
       <template #trigger>
         <NAutoComplete
-          ref="inputRef"
           v-bind="searchInput"
           class="search-input"
           :loading="loading"
@@ -319,10 +345,6 @@ onDeactivated(watching.pause);
           :options="historyOptions"
           :to="parentElement"
           :get-show="() => dropdown"
-          @blur="saveHistory"
-          @select="searchNow"
-          @keydown.enter="onKeydownEnter"
-          @keydown.ctrl="dropdown = !dropdown"
         >
           <template #prefix>
             <NIcon :component="IconLoop" />

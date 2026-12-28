@@ -19,6 +19,36 @@ function checkArea(name: 'local' | 'sync') {
   if (!isStorageRecord(JSON.parse(serialized))) throw new SyntaxError('Unreadable browser storage');
 }
 
+/** Keep the value compatible with older readers. Optional metadata must never finish after a later update. */
+export async function setLocalWithMetadata(key: string, value: unknown, metadataKey: string, metadata: unknown, signal: AbortSignal) {
+  if (signal.aborted) return false;
+  if (localStorage) {
+    // Chrome can commit both entries in a single storage operation.
+    try {
+      await localStorage.set({ [key]: value, [metadataKey]: metadata });
+      return true;
+    } catch {
+      if (signal.aborted) return false;
+      await storage.local.set(key, value);
+      return false;
+    }
+  }
+
+  // The web wrapper dispatches listeners for the main key. Finish the optional update
+  // synchronously in that same storage area before releasing the caller's lock.
+  await storage.local.set(key, value);
+  if (signal.aborted) return false;
+  try {
+    const area = 'trakt-local-storage';
+    const current: unknown = JSON.parse(window.localStorage.getItem(area) ?? 'null');
+    if (!isStorageRecord(current) || !Object.hasOwn(current, key)) return false;
+    window.localStorage.setItem(area, JSON.stringify({ ...current, [metadataKey]: metadata }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function checkWebStorage() {
   if (!syncStorage) checkArea('sync');
   if (!localStorage) checkArea('local');
