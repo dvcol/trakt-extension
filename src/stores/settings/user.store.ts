@@ -2,7 +2,7 @@ import { defineStore, storeToRefs } from 'pinia';
 
 import { computed, reactive, watch } from 'vue';
 
-import type { TraktStats } from '@dvcol/trakt-http-client/models';
+import type { PersonalStats } from '~/models/personal-page.model';
 
 import type { UserSetting } from '~/models/trakt-service.model';
 
@@ -14,7 +14,7 @@ import { useAuthSettingsStore, useAuthSettingsStoreRefs } from '~/stores/setting
 import { readAccountKey } from '~/utils/browser/browser-storage.utils';
 
 type UserSettings = Record<string, UserSetting>;
-type UserStats = Record<string, TraktStats>;
+type UserStats = Record<string, PersonalStats>;
 
 type LoadingDictionary = Record<string, boolean>;
 type LoadingDictionaries = {

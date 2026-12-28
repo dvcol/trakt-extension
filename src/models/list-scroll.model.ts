@@ -3,7 +3,7 @@ import type { TraktApiIds, TraktList, TraktPerson, TraktSeason } from '@dvcol/tr
 import type { NVirtualList, VirtualListInst } from 'naive-ui';
 import type { Ref } from 'vue';
 import type { CustomLink } from '~/models/link.model';
-import type { MovieSummary, ShowSummary, EpisodeSummary } from '~/models/media-summary.model';
+import type { MovieSummary, ShowSummary, EpisodeSummary, SeasonSummary, PersonSummary } from '~/models/media-summary.model';
 import type { PosterItem } from '~/models/poster.model';
 import type { ProgressSeason, ProgressEpisode } from '~/models/progress-snapshot.model';
 import type { ProgressItem } from '~/models/progress.model';
@@ -29,9 +29,9 @@ export type ListScrollSourceItem = {
 
   movie?: MovieSummary;
   show?: ShowSummary;
-  season?: TraktSeason<'any'>;
+  season?: SeasonSummary;
   episode?: EpisodeSummary;
-  person?: TraktPerson<'any'>;
+  person?: PersonSummary;
   list?: TraktList<'short'>;
 };
 
@@ -103,7 +103,7 @@ export type ListScrollItemMeta<T = { [key: string]: unknown }> = {
   released?: {
     movie: MovieSummary['released'];
     show: ShowSummary['first_aired'];
-    season: TraktSeason<'any'>['first_aired'];
+    season: SeasonSummary['first_aired'];
     episode: EpisodeSummary['first_aired'];
   };
   genres?: string[];

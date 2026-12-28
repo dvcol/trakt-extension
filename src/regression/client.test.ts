@@ -162,7 +162,7 @@ describe('trakt HTTP responses', () => {
     await ratings.addRating(TYPE, { movies: [{ ids: MOVIE.ids, rating: 8 }] });
     const score = ratings.getRatings(TYPE, '42');
     expect(score?.rating).toBe(8);
-    expect(score?.movie?.ids.trakt).toBe(expectedOutcome({ baseline: undefined, target: 42 }));
+    expect(score?.movie.ids.trakt).toBe(42);
   });
 
   it('rejects a rating addition that Trakt reports as not found', async () => {

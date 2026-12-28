@@ -45,6 +45,14 @@ export class ProfileClients {
     this.calendar = new CalendarCache(this);
     this.history = new HistoryCache(this);
     this.snapshots = {
+      watchlist: new ProfileSnapshots(this, 'watchlist'),
+      favorites: new ProfileSnapshots(this, 'favorites'),
+      collection: new ProfileSnapshots(this, 'collection'),
+      lists: new ProfileSnapshots(this, 'lists'),
+      collaborations: new ProfileSnapshots(this, 'collaborations'),
+      listItems: new ProfileSnapshots(this, 'list-items'),
+      ratings: new ProfileSnapshots(this, 'ratings'),
+      stats: new ProfileSnapshots(this, 'stats'),
       watchedMovies: new ProfileSnapshots(this, 'movie-watched'),
       collectedMovies: new ProfileSnapshots(this, 'movie-collected'),
       watchedShows: new ProfileSnapshots(this, 'show-watched'),

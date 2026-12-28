@@ -17,6 +17,8 @@ const title = {
   genres: z.array(z.string()).optional().catch(undefined),
 };
 
+const seasonSummary = z.looseObject({ ids, number: z.int().nonnegative(), first_aired: text, title: text });
+const personSummary = z.looseObject({ ids, name: z.string().trim().min(1) });
 const movieSummary = z.looseObject({ ...title, released: text });
 const showSummary = z.looseObject({ ...title, first_aired: text });
 const episodeSummary = z.looseObject({
@@ -37,8 +39,22 @@ function episodeIndex(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
+type SeasonSummary = z.infer<typeof seasonSummary>;
+type PersonSummary = z.infer<typeof personSummary>;
 type MovieSummary = z.infer<typeof movieSummary>;
 type ShowSummary = z.infer<typeof showSummary>;
 type EpisodeSummary = z.infer<typeof episodeSummary>;
 
-export { movieSummary, showSummary, episodeSummary, episodeIndex, type MovieSummary, type ShowSummary, type EpisodeSummary };
+export {
+  seasonSummary,
+  personSummary,
+  type SeasonSummary,
+  type PersonSummary,
+  movieSummary,
+  showSummary,
+  episodeSummary,
+  episodeIndex,
+  type MovieSummary,
+  type ShowSummary,
+  type EpisodeSummary,
+};
