@@ -1,0 +1,27 @@
+{
+  "$schema": "https://turborepo.dev/schema.json",
+  "globalEnv": ["HUSKY", "TSRS_FAST"],
+  "tasks": {
+    "ci:lint": {
+      "cache": false
+    },
+    "ci:test": {
+      "cache": false
+    },
+    "ci:web": {
+      "cache": false
+    },
+    "ci:extension": {
+      "env": ["RELEASE_REF"],
+      "cache": false
+    },
+    "test:package": {
+      "dependsOn": ["ci:web"],
+      "env": ["RELEASE_REF"],
+      "cache": false
+    },
+    "lint:commitlint": {
+      "cache": false
+    }
+  }
+}
