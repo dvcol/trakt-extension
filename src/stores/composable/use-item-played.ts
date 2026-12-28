@@ -6,6 +6,7 @@ import { episodeIndex } from '~/models/media-summary.model';
 import { useHistoryStore } from '~/stores/data/history.store';
 import { useMovieStore } from '~/stores/data/movie.store';
 import { useShowStore } from '~/stores/data/show.store';
+import { parseInstant } from '~/utils/date.utils';
 
 export const useItemPlayed = (
   item?: Ref<ListScrollItem>,
@@ -98,7 +99,7 @@ export const useItemPlayed = (
     if (!played.value) return;
     if (item?.value?.type === 'movie') {
       if (!moviePlayed.value) return;
-      return new Date(moviePlayed.value).toLocaleString();
+      return parseInstant(moviePlayed.value)?.toLocaleString();
     }
     if (!episodePlayed.value?.date) return;
     return new Date(episodePlayed.value?.date).toLocaleString();
@@ -111,35 +112,28 @@ export const useItemCollected = (item?: Ref<ListScrollItem>, showCollected: Ref<
   const { getMovieCollected } = useMovieStore();
   const { getShowCollectionProgress } = useShowStore();
 
-  const collection = computed<ShowProgress | undefined>(() => {
+  /** A collection entry can be confirmed even when Trakt has no collection time. */
+  const entry = computed(() => {
     if (!showCollected.value) return;
-    if (!item?.value?.getProgressQuery) return;
-    const { id } = item.value?.getProgressQuery() ?? {};
-    if (!id) return;
-    return getShowCollectionProgress(id);
-  });
-
-  const collected = computed(() => {
-    if (!showCollected.value) return false;
-    const _item = item?.value;
-    if (_item?.type === 'movie' && _item?.meta?.ids?.movie?.trakt) {
-      return getMovieCollected(_item.meta.ids.movie.trakt)?.value?.collected_at;
+    const row = item?.value;
+    if (row?.type === 'movie') {
+      const id = row.meta?.ids?.movie?.trakt;
+      if (!id) return;
+      const movie = getMovieCollected(id).value;
+      if (movie) return { completed: true, date: parseInstant(movie.collected_at) };
+      return;
     }
-    if (_item?.type !== 'episode') return false;
-    const _collection = collection.value;
-
-    if (!_collection) return false;
-    const _season = _item.meta?.number?.season;
-    const _episode = _item.meta?.number?.episode;
-    if (!episodeIndex(_season) || !episodeIndex(_episode)) return false;
-    return _collection.seasons?.find(s => s.number === _season)?.episodes?.find(e => e.number === _episode)?.date;
+    if (row?.type !== 'episode') return;
+    const { season, episode } = row.meta?.number ?? {};
+    if (!episodeIndex(season) || !episodeIndex(episode)) return;
+    const id = row.getProgressQuery?.()?.id;
+    if (!id) return;
+    const progress = getShowCollectionProgress(id);
+    return progress?.seasons?.find(s => s.number === season)?.episodes?.find(e => e.number === episode);
   });
 
-  const date = computed(() => {
-    if (!collected.value) return;
-    if (typeof collected.value !== 'string') return;
-    return new Date(collected.value).toLocaleString();
-  });
+  const collected = computed(() => entry.value?.completed === true);
+  const date = computed(() => (collected.value ? entry.value?.date?.toLocaleString() : undefined));
 
   return { collected, date };
 };

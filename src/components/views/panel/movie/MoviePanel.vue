@@ -32,6 +32,7 @@ import { useListsStoreRefs } from '~/stores/data/lists.store';
 import { useMovieStore, useMovieStoreRefs } from '~/stores/data/movie.store';
 import { useWatchingStoreRefs } from '~/stores/data/watching.store';
 import { useExtensionSettingsStoreRefs } from '~/stores/settings/extension.store';
+import { parseInstant } from '~/utils/date.utils';
 import { useI18n } from '~/utils/i18n.utils';
 
 const props = defineProps({
@@ -70,20 +71,14 @@ const watched = computed(() => {
   return getMovieWatched(movieId.value)?.value;
 });
 
-const watchedDate = computed(() => {
-  if (!watched?.value?.last_watched_at) return;
-  return new Date(watched.value.last_watched_at);
-});
+const watchedDate = computed(() => parseInstant(watched.value?.last_watched_at));
 
 const collected = computed(() => {
   if (!movieId?.value) return;
   return getMovieCollected(movieId.value)?.value;
 });
 
-const collectedDate = computed(() => {
-  if (!collected?.value?.collected_at) return;
-  return new Date(collected.value.collected_at);
-});
+const collectedDate = computed(() => parseInstant(collected.value?.collected_at));
 
 const { myLists } = useListsStoreRefs();
 const {
