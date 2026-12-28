@@ -78,7 +78,7 @@
     "@dvcol/trakt-http-client": "^1.7.0",
     "@dvcol/web-extension-utils": "3.5.3",
     "@leeoniya/ufuzzy": "1.0.19",
-    "naive-ui": "^2.40.1",
+    "naive-ui": "2.45.3",
     "pinia": "^2.2.4",
     "vue": "3.5.48",
     "vue-lite-youtube-embed": "1.2.4",
