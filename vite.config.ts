@@ -11,6 +11,7 @@ import dtsPlugin from 'vite-plugin-dts';
 import { VitePWA } from 'vite-plugin-pwa';
 
 import pkg from './package.json' with { type: 'json' };
+import { traktBrowser } from './scripts/trakt-browser.ts';
 import { base, isDev, port, resolveParent } from './scripts/utils.ts';
 
 import type { PluginOption } from 'vite';
@@ -40,6 +41,7 @@ const i18nRegex = /.*src\/i18n\/([a-zA-Z]+)\/.*\.json/;
 
 const getPlugins = (_isDev: boolean, _isWeb: boolean): PluginOption[] => {
   const plugins: PluginOption[] = [
+    traktBrowser(),
     vue({
       features: {
         customElement: true,
