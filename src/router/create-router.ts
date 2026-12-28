@@ -1,9 +1,9 @@
 import { chromeRuntimeId } from '@dvcol/web-extension-utils/chrome/runtime';
 import { watch } from 'vue';
 
-import { createRouter as createVueRouter, createWebHashHistory } from 'vue-router';
+import { createRouter as createVueRouter, createWebHashHistory, START_LOCATION } from 'vue-router';
 
-import type { Router } from 'vue-router';
+import type { RouteLocationRaw, Router } from 'vue-router';
 import type { DefineOption } from '~/web/define-component';
 
 import { Route } from '~/models/router.model';
@@ -101,8 +101,20 @@ export const createRouter = ({ baseName = '', baseUrl = import.meta.env.BASE_URL
 
   const { restoreLastRoute, setLastRoute } = useRouterStore();
 
-  router.afterEach(async (to, _from, failure) => {
+  // Restoring a panel also opens its parent for Back. Neither step is a new choice.
+  let restoringPath: string | undefined;
+  async function restoreDestination(destination: RouteLocationRaw) {
+    restoringPath = router.resolve(destination).fullPath;
+    try {
+      return await router.push(destination);
+    } finally {
+      restoringPath = undefined;
+    }
+  }
+
+  router.afterEach(async (to, from, failure) => {
     if (signal?.aborted || startupFailure.value || failure) return;
+    if (to.fullPath === restoringPath || (from === START_LOCATION && to.redirectedFrom)) return;
     try {
       await setLastRoute(to);
     } catch {
@@ -111,19 +123,19 @@ export const createRouter = ({ baseName = '', baseUrl = import.meta.env.BASE_URL
   });
 
   const restoreNavigation = async () => {
-    const _route = await restoreLastRoute();
+    const saved = await restoreLastRoute(signal);
     if (signal?.aborted) return;
-    const isNotLogin = _route?.name && _route?.name !== Route.Login;
     await initExtensionSettingsStore(signal);
     if (signal?.aborted) return;
-    if (!isNotLogin || !restoreRoute.value) {
-      await router.push({ name: defaultTab.value });
+    if (!saved || !restoreRoute.value || !router.hasRoute(saved.name)) {
+      await restoreDestination({ name: defaultTab.value });
     } else {
-      if (_route?.meta?.base) {
-        await router.push(_route.meta.base);
+      const { base } = router.resolve(saved).meta;
+      if (typeof base === 'string') {
+        await restoreDestination({ name: base, query: saved.query });
         if (signal?.aborted || !restorePanel.value) return;
       }
-      await router.push(_route);
+      await restoreDestination(saved);
     }
   };
   restoreNavigation().catch(() => {
