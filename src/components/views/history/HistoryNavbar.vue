@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { NDatePicker, NFlex, NIcon, NInput } from 'naive-ui';
 
-import { computed, ref } from 'vue';
+import { computed, onActivated, onDeactivated, onScopeDispose, ref, watch } from 'vue';
 
 import ButtonLinkExternal from '~/components/common/buttons/ButtonLinkExternal.vue';
 import NavbarPageSizeSelect from '~/components/common/navbar/NavbarPageSizeSelect.vue';
@@ -9,10 +9,10 @@ import IconCalendar from '~/components/icons/IconCalendar.vue';
 import IconChevron from '~/components/icons/IconChevronDownSmall.vue';
 import IconLoop from '~/components/icons/IconLoop.vue';
 
+import { Logger } from '~/services/logger.service';
 import { ResolveExternalLinks } from '~/settings/external.links';
 import { useHistoryStore, useHistoryStoreRefs } from '~/stores/data/history.store';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
-import { debounce } from '~/utils/debounce.utils';
 import { useI18n } from '~/utils/i18n.utils';
 import { useDebouncedSearch } from '~/utils/store.utils';
 
@@ -52,19 +52,50 @@ const pickerValues = computed<[number, number] | null>(() => {
   return [historyStart.value.getTime(), historyEnd.value.getTime()];
 });
 
-const onDateChange = debounce((values?: [number, number]) => {
-  if (!values?.length) return setHistoryRange();
-  const [start, end] = values;
-  setHistoryRange({ start: new Date(start), end: new Date(end) });
-}, 350);
-
 const placement = computed(() => (reverse ? 'top' : 'bottom'));
 const open = ref(false);
+
+const pickerRevision = ref(0);
+let active = true;
+let timer: ReturnType<typeof setTimeout> | undefined;
+const resetPicker = () => {
+  clearTimeout(timer);
+  pickerRevision.value += 1;
+  open.value = false;
+};
+const detach = () => {
+  active = false;
+  resetPicker();
+};
+watch([user, isAuthenticated], resetPicker, { flush: 'sync' });
+onActivated(() => {
+  active = true;
+});
+onDeactivated(detach);
+onScopeDispose(detach);
+
+// A picker may emit while closing after a profile switch, before its replacement mounts.
+const onDateChange = computed(() => {
+  const revision = pickerRevision.value;
+  return (values?: [number, number]) => {
+    if (!active || !isAuthenticated.value || revision !== pickerRevision.value) return;
+    clearTimeout(timer);
+    const range = values?.length
+      ? { start: new Date(values[0]), end: new Date(values[1]) }
+      : undefined;
+    timer = setTimeout(() => {
+      setHistoryRange(range).catch(error =>
+        Logger.error('Failed to apply history dates', error),
+      );
+    }, 350);
+  };
+});
 </script>
 
 <template>
   <NFlex class="row" align="center" justify="space-evenly" :wrap="false">
     <NDatePicker
+      :key="pickerRevision"
       v-model:show="open"
       class="date-picker date-range"
       type="daterange"
