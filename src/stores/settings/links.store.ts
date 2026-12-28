@@ -14,6 +14,7 @@ import {
   CustomLinkView,
   type CustomLinkViews,
 } from '~/models/link.model';
+import { episodeIndex } from '~/models/media-summary.model';
 import { TagType } from '~/models/tag.model';
 
 import { Logger } from '~/services/logger.service';
@@ -23,13 +24,19 @@ import { debounce } from '~/utils/debounce.utils';
 import { clearProxy } from '~/utils/vue.utils';
 
 export const resolveLinkUrl = (url: string, substitutions: CustomLinkSubstitution) => {
+  if (typeof url !== 'string' || !url) return;
   let _url = url;
   Object.entries(substitutions).forEach(([key, value]) => {
-    if (!value) return;
-    const _value = typeof value === 'number' ? value.toString().padStart(2, '0') : value.toString();
-    _url = _url.replace(`{{${key}}}`, encodeURIComponent(_value));
+    const token = `{{${key}}}`;
+    if (!_url.includes(token) || (typeof value !== 'string' && typeof value !== 'number') || value === '') return;
+    const coordinate = key === 'season' || key === 'episode';
+    if (coordinate && typeof value === 'number' && !episodeIndex(value)) return;
+    const _value = coordinate && typeof value === 'number' ? value.toString().padStart(2, '0') : value.toString();
+    // A lone surrogate from an optional title or slug cannot be encoded in a URL.
+    if (/[\uD800-\uDFFF]/u.test(_value)) return;
+    _url = _url.replaceAll(token, encodeURIComponent(_value));
   });
-  return _url;
+  if (!_url.includes('{{')) return _url;
 };
 
 export type CustomLinkDictionary = Record<CustomLink['id'], CustomLink>;

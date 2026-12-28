@@ -12,6 +12,21 @@ export const pageMetadata = z.object({
   limit: pageNumber.nullish().transform(value => value ?? undefined),
 });
 
+// The v1 SDK returns a zero limit when the header is missing.
+export const optionalPagination = pageMetadata
+  .extend({ limit: z.preprocess(value => (value === 0 ? undefined : value), pageMetadata.shape.limit) })
+  .optional();
+
+/** Unpaginated data forms one page. Never advance a cursor using another page's response. */
+export function matchesPage(page: number) {
+  return ({ pagination, data }: { pagination?: z.infer<typeof pageMetadata>; data: unknown[] }) => {
+    if (!pagination) return page === 1;
+    if (pagination.page !== page || (pagination.limit && data.length > pagination.limit)) return false;
+    if (pagination.pageCount === 0) return page === 1 && data.length === 0;
+    return page <= pagination.pageCount;
+  };
+}
+
 export type StorePagination = Partial<TraktClientPagination>;
 
 export const pageLoaded = (pagination?: StorePagination) => {

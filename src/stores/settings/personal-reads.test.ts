@@ -12,9 +12,11 @@ import PanelMovieStatistics from '~/components/common/panel/PanelMovieStatistics
 import PanelShowStatistics from '~/components/common/panel/PanelShowStatistics.vue';
 import { FILM, deferred } from '~/regression/fixtures';
 import { ErrorService } from '~/services/error.service';
+import { LoadingBarService } from '~/services/loading-bar.service';
 import { NotificationService } from '~/services/notification.service';
 import { TraktService } from '~/services/trakt.service';
 import { useRatingsStore } from '~/stores/data/ratings.store';
+import { useSearchStore } from '~/stores/data/search.store';
 import { useShowStore } from '~/stores/data/show.store';
 import { useExtensionSettingsStore } from '~/stores/settings/extension.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
@@ -47,6 +49,7 @@ function version(route: string, id: number) {
   const row = (item: object) => Response.json([item], { headers: { ...headers, 'X-Pagination-Item-Count': '1' } });
   if (route === 'statistics') return Response.json(statistics(id));
   if (route === 'lists' || route === 'collaborations') return row({ ids: media.ids, name: 'Stars', user: { username: account } });
+  if (route === 'search') return row({ type: 'movie', movie: media });
   if (route === 'ratings') return row({ rating: id, rated_at: time, type: 'movie', movie: media });
   if (route === 'favorites') return row({ ...listed, type: 'show', show: media });
   if (route === 'collection') return row({ last_collected_at: time, show: media });
@@ -227,6 +230,144 @@ describe('personal page recovery', () => {
       expect(transport).toHaveBeenCalledTimes(1);
       expect(ErrorService.errors).toHaveLength(1);
     });
+  });
+
+  it.each([
+    { status: 202, body: '[]' },
+    { status: 204, body: null },
+    { status: 206, body: '[]' },
+  ])('#275 retries an incomplete HTTP $status search without caching it', async ({ status, body }) => {
+    expect.assertions(4);
+    const store = useSearchStore();
+    const partial = new Response(body, { status });
+    transport.mockResolvedValueOnce(partial).mockResolvedValueOnce(version('search', 43));
+    await expect(store.fetchSearchResults({}, 'north')).rejects.toThrow('Incomplete search response');
+    await expect(store.fetchSearchResults({}, 'north')).resolves.toBeTruthy();
+    expect(store.searchResults.map(row => row.id)).toStrictEqual([43]);
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
+  it('#275 avoids rounded media IDs and episode coordinates on a headerless page', async () => {
+    expect.assertions(3);
+    const store = useSearchStore();
+    const body = `[
+      {"type":"movie","movie":{"title":"Bad ID","ids":{"trakt":42.000000000000001}}},
+      {"type":"episode","show":{"title":"North","ids":{"trakt":7}},"episode":{"season":0,"number":1.00000000000000001,"ids":{"trakt":3}}},
+      {"type":"movie","movie":{"title":"Amber","ids":{"trakt":42}}}
+    ]`;
+    transport.mockResolvedValueOnce(new Response(body));
+    await expect(store.fetchSearchResults({}, 'north')).resolves.toBeTruthy();
+    expect(store.searchResults.map(row => row.id)).toStrictEqual([42]);
+    expect(store.searchResults[0].movie?.title).toBe('Amber');
+  });
+
+  it('#203 never renews a profile for a rejected public search', async () => {
+    expect.assertions(6);
+    const store = useSearchStore();
+    vi.setSystemTime(Date.now() + nextMorning);
+    const renew = vi.spyOn(TraktService, 'renewGrant');
+    transport.mockResolvedValueOnce(unauthorized());
+    await expect(store.fetchSearchResults({}, 'north')).rejects.toBeInstanceOf(TraktApiResponseError);
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(new Headers(transport.mock.calls[0][1]?.headers).has('authorization')).toBeFalsy();
+    expect(renew).not.toHaveBeenCalled();
+    expect(useAuthSettingsStore().isAuthenticated).toBeTruthy();
+    expect(useAuthSettingsStore().recovery).toBeUndefined();
+  });
+
+  it('#203 uses the confirmed Search cache offline until it is cleared', async () => {
+    expect.assertions(5);
+    const store = useSearchStore();
+    transport.mockResolvedValueOnce(version('search', 42)).mockResolvedValueOnce(version('search', 43));
+    await store.fetchSearchResults({}, 'north');
+    store.clearState();
+    vi.setSystemTime(Date.now() + nextMorning);
+    await store.fetchSearchResults({}, 'north');
+    expect(store.searchResults.map(row => row.id)).toStrictEqual([42]);
+    expect(transport).toHaveBeenCalledTimes(1);
+    await TraktService.evict.search();
+    await expect(store.fetchSearchResults({}, 'north')).resolves.toBeTruthy();
+    expect(store.searchResults.map(row => row.id)).toStrictEqual([43]);
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { name: 'repeated page', reported: 1, total: 3 },
+    { name: 'skipped page', reported: 3, total: 3 },
+    { name: 'missing cursor', reported: undefined, total: undefined },
+    { name: 'impossible total', reported: 2, total: 1 },
+    { name: 'fractional total', reported: 2, total: 2.5 },
+  ])('#275 rejects a $name without consuming the next search page', async ({ reported, total }) => {
+    expect.assertions(7);
+    const store = useSearchStore();
+    const result = (id: number, number?: number, count?: number) =>
+      Response.json([{ type: 'movie', movie: { title: 'North', ids: { trakt: id } } }], {
+        headers: number
+          ? { ...headers, 'X-Pagination-Page': String(number), 'X-Pagination-Page-Count': String(count), 'X-Pagination-Item-Count': '23' }
+          : {},
+      });
+    transport
+      .mockResolvedValueOnce(result(42, 1, 3))
+      .mockResolvedValueOnce(result(43, reported, total))
+      .mockResolvedValueOnce(result(44, 2, 3));
+    store.search = 'north';
+    await expect(store.fetchSearchResults()).resolves.toBeTruthy();
+    await expect(store.fetchSearchResults({ page: 2 })).rejects.toThrow('Invalid search');
+    expect(store.pagination.page).toBe(1);
+    expect(store.searchResults.map(row => row.id)).toStrictEqual([42]);
+    await expect(store.fetchSearchResults({ page: 2 })).resolves.toBeTruthy();
+    expect(store.searchResults.map(row => row.id)).toStrictEqual([42, 44]);
+    expect(transport).toHaveBeenCalledTimes(3);
+  });
+
+  it('#203 keeps a successful retry in the Search cache after a timeout and late success', async () => {
+    expect.assertions(7);
+    const store = useSearchStore();
+    const held = deferred<Response>();
+    const stop = TraktService.listen();
+    transport.mockReturnValueOnce(held.promise).mockResolvedValueOnce(version('search', 43));
+    try {
+      const first = store.fetchSearchResults({}, 'north').catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(15001);
+      await expect(first).resolves.toMatchObject({ name: 'AbortError' });
+      expect(transport.mock.calls[0][1]?.signal?.aborted).toBeTruthy();
+      expect(LoadingBarService.isLoading).toBeFalsy();
+      await store.fetchSearchResults({}, 'north');
+      expect(store.searchResults.map(row => row.id)).toStrictEqual([43]);
+      held.resolve(version('search', 42));
+      await vi.advanceTimersByTimeAsync(500);
+      await store.fetchSearchResults({}, 'north');
+      expect(store.searchResults.map(row => row.id)).toStrictEqual([43]);
+      expect(transport).toHaveBeenCalledTimes(2);
+      expect(ErrorService.errors).toHaveLength(0);
+    } finally {
+      held.resolve(version('search', 42));
+      stop();
+    }
+  });
+
+  it('#203 ignores a superseded Search failure in the global loading and error services', async () => {
+    expect.assertions(6);
+    const store = useSearchStore();
+    const held = deferred<Response>();
+    const stop = TraktService.listen();
+    transport.mockReturnValueOnce(held.promise).mockResolvedValueOnce(version('search', 43));
+    try {
+      const first = store.fetchSearchResults({}, 'north');
+      await vi.advanceTimersByTimeAsync(50);
+      await store.fetchSearchResults({}, 'south');
+      await expect(first).resolves.toBeFalsy();
+      expect(transport.mock.calls[0][1]?.signal?.aborted).toBeTruthy();
+      held.resolve(Response.json({}, { status: 503 }));
+      await vi.advanceTimersByTimeAsync(500);
+      expect(store.searchResults.map(row => row.id)).toStrictEqual([43]);
+      expect(ErrorService.errors).toHaveLength(0);
+      expect(LoadingBarService.isLoading).toBeFalsy();
+      expect(NotificationService.error).not.toHaveBeenCalled();
+    } finally {
+      held.resolve(version('search', 42));
+      stop();
+    }
   });
 
   it('keeps collection membership with missing dates and a partial pagination header', async () => {
