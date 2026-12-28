@@ -169,7 +169,7 @@ describe('trakt HTTP responses', () => {
   });
 
   it.each([true, false])('#241 reconciles a rating removal with confirmed deletion set to %s', async deleted => {
-    expect.assertions(3);
+    expect.assertions(5);
     const ratings = useRatingsStore();
     transport
       .mockResolvedValueOnce(Response.json([RATING], { headers: HEADERS }))
@@ -180,17 +180,14 @@ describe('trakt HTTP responses', () => {
     const wrapper = shallowMount(PanelMovieStatistics, { props: { movie: FILM } });
     try {
       wrapper.getComponent({ name: 'PanelStatistics' }).vm.$emit('onScoreEdit', 0);
-      await remove.mock.results[0].value;
+      const [submission] = await Promise.allSettled([remove.mock.results[0].value]);
+      expect(submission.status).toBe(deleted ? 'fulfilled' : 'rejected');
     } finally {
       wrapper.unmount();
     }
     const next = ratings.getRatings(TYPE, '42');
     expect(transport).toHaveBeenCalledTimes(2);
-    expect({ score: next?.rating, success: success.mock.calls.length }).toStrictEqual(
-      expectedOutcome({
-        baseline: { score: 0, success: 1 },
-        target: { score: deleted ? undefined : 8, success: Number(deleted) },
-      }),
-    );
+    expect(next?.rating).toBe(deleted ? undefined : 8);
+    expect([success.mock.calls.length, failure.mock.calls.length]).toStrictEqual([Number(deleted), Number(!deleted)]);
   });
 });

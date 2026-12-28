@@ -15,7 +15,7 @@ import {
 } from '@dvcol/tmdb-http-client/models';
 import { TraktClient } from '@dvcol/trakt-http-client';
 
-import { toExtendedRatings, TraktApiExtended, TraktRatingType } from '@dvcol/trakt-http-client/models';
+import { toExtendedRatings, TraktApiExtended, TraktApiResponseError } from '@dvcol/trakt-http-client/models';
 
 import { createTab } from '@dvcol/web-extension-utils/chrome/tabs';
 
@@ -40,7 +40,6 @@ import type {
   TraktListItemsGetQuery,
   TraktMovieExtended,
   TraktPersonExtended,
-  TraktRatingRequest,
   TraktRatingTypes,
   TraktSearch,
   TraktSeasonExtended,
@@ -55,12 +54,14 @@ import type {
 import type { ZodType } from 'zod';
 import type { CalendarQuery, CalendarFeed, CalendarVariant } from '~/models/calendar.model';
 import type { ImagePayload } from '~/models/poster.model';
+import type { RatingEdit } from '~/models/rating-edit.model';
 import type { SettingsAuth, UserSetting } from '~/models/trakt-service.model';
 import type { ProfileSnapshots, SnapshotSource } from '~/services/trakt/profile-snapshots';
 
 import { airingWindow, dayKey } from '~/models/calendar-day.model';
 import { matchesMedia, listPage, lists, ratingPage, stats, collectionPage } from '~/models/personal-page.model';
 import { parseMovieProgress, parseShowProgress } from '~/models/progress-snapshot.model';
+import { ratingOutcome } from '~/models/rating-edit.model';
 import { watchingSnapshot } from '~/models/watching.model';
 import { ErrorService } from '~/services/error.service';
 import { LoadingBarService } from '~/services/loading-bar.service';
@@ -103,16 +104,14 @@ type PersonalRead<Value extends object> = {
   retention?: number;
 };
 
-type RatingCounts = Partial<Record<TraktRatingTypes, number>>;
-
 // Mixed pages contain every edit. Only interrupt a typed lookup when its feed changed.
-function ratingSnapshots(profile: ProfileClients, counts?: RatingCounts) {
-  const types = Object.values(TraktRatingType).filter(type => !counts || (counts[type] ?? 0) > 0);
-  return types.length ? [profile.snapshots.ratings, ...types.map(type => profile.ratingPages[type])] : [];
+function ratingSnapshots(profile: ProfileClients, type?: TraktRatingTypes) {
+  const pages = type ? [profile.ratingPages[type]] : Object.values(profile.ratingPages);
+  return [profile.snapshots.ratings, ...pages];
 }
 
-async function invalidateRatings(profile: ProfileClients, counts: RatingCounts) {
-  const invalidations = ratingSnapshots(profile, counts).map(snapshot => snapshot.invalidateAfterEdit());
+async function invalidateRatings(profile: ProfileClients, type: TraktRatingTypes) {
+  const invalidations = ratingSnapshots(profile, type).map(snapshot => snapshot.invalidateAfterEdit());
   const outcomes = await Promise.allSettled(invalidations);
   if (outcomes.some(result => result.status === 'rejected')) Logger.warn('Failed to invalidate personal ratings');
 }
@@ -820,30 +819,36 @@ export class TraktService {
   };
 
   static ratings = {
-    add: async (query: TraktRatingRequest) => {
+    edit: async (change: RatingEdit) => {
       const { profile } = TraktService;
-      const response = await profile.trakt.sync.ratings.add(query);
-      const { added, not_found } = await response.json();
-      await invalidateRatings(profile, added);
-      if (Object.values(not_found).some(value => value?.length)) throw not_found;
-      return added;
-    },
-    remove: async (query: TraktSyncRequest) => {
-      const { profile } = TraktService;
-      const response = await profile.trakt.sync.ratings.remove(query);
-      const result = await response.json();
-      await invalidateRatings(profile, result.deleted);
-      return result;
+      const { action, type } = change;
+      const endpoint = profile.trakt.sync.ratings;
+      let raw: unknown;
+      try {
+        const response = action.operation === 'remove' ? await endpoint.remove(action.query) : await endpoint.add(action.query);
+        raw = await response.json();
+      } catch (error) {
+        // A transport failure may have happened after the provider committed the edit.
+        if (error instanceof TraktApiResponseError || isSessionRejection(error)) throw error;
+      }
+      const result = ratingOutcome(change, raw);
+      // A late ambiguous response can overlap the new view's authoritative GET.
+      // Let the store finish that page before expiring this original account's snapshots.
+      const invalidate = () => invalidateRatings(profile, type);
+      return { result, invalidate };
     },
 
-    get: async (query: TraktSyncRatingRequest, signal?: AbortSignal) => {
+    get: async (query: TraktSyncRatingRequest, signal?: AbortSignal, force?: boolean) => {
       const input = snapshotRequest(query);
       return TraktService.readPersonal({
         source: 'ratings',
         snapshots: input.type && input.type !== 'all' ? TraktService.profile.ratingPages[input.type] : undefined,
         query: input,
+        // A reconciliation may need multiple pages to validate the result. Never save a partial scan.
+        retention: force ? 0 : undefined,
         schema: ratingPage(input.type, input.pagination?.page),
         signal,
+        force,
         request: (client, options) => client.sync.ratings.get(input, options),
       });
     },

@@ -354,59 +354,63 @@ describe('personal page recovery', () => {
     expect(urls[1].href).toBe(urls[0].href);
   });
 
-  it.each(['return', 'page size'])('reads the saved movie score after a pending edit and %s', async reason => {
-    expect.assertions(7);
-    useExtensionSettingsStore().enableRatings = true;
-    const scores = useRatingsStore();
-    const session = useAuthSettingsStore();
-    const held = Promise.withResolvers<Response>();
-    const reads: number[] = [];
-    let writes = 0;
-    let current = 8;
-    transport.mockImplementation(async (input, init) => {
-      const path = new URL(String(input)).pathname;
-      if (path.endsWith('/sync/ratings') && init?.method === 'POST') {
-        writes += 1;
-        return held.promise;
+  it.each(['return', 'page size', 'unconfirmed return', 'lost response on return'])(
+    'reads the saved movie score after a pending edit and %s',
+    async reason => {
+      expect.assertions(7);
+      useExtensionSettingsStore().enableRatings = true;
+      const scores = useRatingsStore();
+      const session = useAuthSettingsStore();
+      const held = Promise.withResolvers<Response>();
+      const reads: number[] = [];
+      let writes = 0;
+      let current = 8;
+      transport.mockImplementation(async (input, init) => {
+        const path = new URL(String(input)).pathname;
+        if (path.endsWith('/sync/ratings') && init?.method === 'POST') {
+          writes += 1;
+          return held.promise;
+        }
+        if (path.includes('/sync/ratings/')) {
+          const rating = new Headers(init?.headers).get('authorization') === 'Bearer first' ? current : 4;
+          reads.push(rating);
+          return Response.json([{ type: 'movie', movie: FILM, rating, rated_at: '2026-03-01T04:05:06Z' }], {
+            headers: { ...headers, 'X-Pagination-Item-Count': '1' },
+          });
+        }
+        if (path.endsWith('/ratings')) return Response.json({ rating: 6, votes: 3 });
+        throw new Error('Unexpected request');
+      });
+      const wrapper = shallowMount(PanelMovieStatistics, { props: { movie: FILM } });
+      const displayed = () => wrapper.getComponent({ name: 'PanelStatistics' }).props('score');
+      try {
+        await vi.advanceTimersByTimeAsync(500);
+        expect(displayed()).toBe(8);
+        const edit = scores.addRating('movies', { movies: [{ ids: FILM.ids, rating: 7 }] });
+        await vi.advanceTimersByTimeAsync(10);
+        if (reason !== 'page size') {
+          await session.setCurrentUser('second');
+        } else scores.pageSize = 50;
+        await vi.advanceTimersByTimeAsync(500);
+        expect([displayed(), scores.getLoading('movies')]).toStrictEqual(reason !== 'page size' ? [4, false] : [undefined, true]);
+        if (reason !== 'page size') await session.setCurrentUser('first');
+        await vi.advanceTimersByTimeAsync(500);
+        current = 6;
+        if (reason === 'lost response on return') held.reject(new TypeError('Response lost after send'));
+        else held.resolve(Response.json({ added: { movies: reason === 'unconfirmed return' ? 0 : 1 }, not_found: { movies: [] } }));
+        await edit;
+        await vi.advanceTimersByTimeAsync(500);
+        expect(displayed()).toBe(6);
+        await expect(scores.loadRatings('movies', '42')).resolves.toMatchObject({ rating: 6 });
+        expect(reads).toStrictEqual(reason !== 'page size' ? [8, 4, 6] : [8, 6]);
+        expect(writes).toBe(1);
+        expect(NotificationService.error).not.toHaveBeenCalled();
+      } finally {
+        held.resolve(Response.json({}, { status: 503 }));
+        wrapper.unmount();
       }
-      if (path.includes('/sync/ratings/')) {
-        const rating = new Headers(init?.headers).get('authorization') === 'Bearer first' ? current : 4;
-        reads.push(rating);
-        return Response.json([{ type: 'movie', movie: FILM, rating, rated_at: '2026-03-01T04:05:06Z' }], {
-          headers: { ...headers, 'X-Pagination-Item-Count': '1' },
-        });
-      }
-      if (path.endsWith('/ratings')) return Response.json({ rating: 6, votes: 3 });
-      throw new Error('Unexpected request');
-    });
-    const wrapper = shallowMount(PanelMovieStatistics, { props: { movie: FILM } });
-    const displayed = () => wrapper.getComponent({ name: 'PanelStatistics' }).props('score');
-    try {
-      await vi.advanceTimersByTimeAsync(500);
-      expect(displayed()).toBe(8);
-      const edit = scores.addRating('movies', { movies: [{ ids: FILM.ids, rating: 7 }] });
-      await vi.advanceTimersByTimeAsync(10);
-      if (reason === 'return') {
-        await session.setCurrentUser('second');
-      } else scores.pageSize = 50;
-      await vi.advanceTimersByTimeAsync(500);
-      expect([displayed(), scores.getLoading('movies')]).toStrictEqual(reason === 'return' ? [4, false] : [undefined, true]);
-      if (reason === 'return') await session.setCurrentUser('first');
-      await vi.advanceTimersByTimeAsync(500);
-      current = 6;
-      held.resolve(Response.json({ added: { movies: 1 }, not_found: { movies: [] } }));
-      await edit;
-      await vi.advanceTimersByTimeAsync(500);
-      expect(displayed()).toBe(6);
-      await expect(scores.loadRatings('movies', '42')).resolves.toMatchObject({ rating: 6 });
-      expect(reads).toStrictEqual(reason === 'return' ? [8, 4, 6] : [8, 6]);
-      expect(writes).toBe(1);
-      expect(NotificationService.error).not.toHaveBeenCalled();
-    } finally {
-      held.resolve(Response.json({}, { status: 503 }));
-      wrapper.unmount();
-    }
-  });
+    },
+  );
 
   it('updates a mounted movie for a new viewer without refetching the public score', async () => {
     expect.assertions(5);

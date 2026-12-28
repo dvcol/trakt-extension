@@ -43,6 +43,10 @@
     "message": "Not rated",
     "description": "Rating for a value that has not been rated"
   },
+  "common__rating__rating_unconfirmed": {
+    "message": "Trakt hasn’t confirmed the change. Checking your saved rating.",
+    "description": "Shown while checking a rating after an unclear response"
+  },
   "common__rating__rating_added_success": {
     "message": "Rating successfully saved",
     "description": "Success message"
