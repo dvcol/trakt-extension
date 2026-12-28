@@ -11,5 +11,7 @@ allowBuilds:
   # Vue Demi ships with Vue 3 selected.
   vue-demi: false
 patchedDependencies:
+  # 2.1.0 keeps the PKCE verifier on the old page. Remove once the public client supports redirect storage.
+  '@dvcol/trakt-http-client@2.1.0': patches/@dvcol__trakt-http-client@2.1.0.patch
   # The pure build still writes to __core-js_shared__ in the embedding page. Keep one private registry.
   core-js-pure@3.52.0: patches/core-js-pure@3.52.0.patch

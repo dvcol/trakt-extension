@@ -1,0 +1,121 @@
+diff --git a/dist/oauth.d.ts b/dist/oauth.d.ts
+index 3c88a362213587255ad8f69f5cba0160421bfa47..f1565834e030588d09ca940801f92b79d126d167 100644
+--- a/dist/oauth.d.ts
++++ b/dist/oauth.d.ts
+@@ -11,6 +11,22 @@ interface OAuthOptions extends GrantStore {
+     clientId: string;
+     redirectUri: string;
+     fetch?: typeof globalThis.fetch;
++    /** Synchronous, tab-local storage for a single redirect. Scope records to the client and exact redirect URI. */
++    attempts?: {
++        current: () => Attempt | undefined;
++        save: (attempt: Attempt) => void;
++        /** Serialize credential changes across replacement clients sharing the same store. */
++        commit: (change: () => Promise<void>) => Promise<void>;
++        consume: () => {
++            signal: AbortSignal;
++            release: () => void;
++        };
++        clear: () => void;
++    };
++}
++interface Attempt {
++    state: string;
++    verifier: string;
+ }
+ interface Device extends z.infer<typeof DEVICE> {
+     expiresAt: number;
+diff --git a/dist/oauth.js b/dist/oauth.js
+index 19c9941833d9dedf76735d6d611e585c940e2649..a8611e5ae1ffd93a5c78e0f064411431fa263239 100644
+--- a/dist/oauth.js
++++ b/dist/oauth.js
+@@ -67,34 +67,51 @@ class OAuth {
+     }
+     authorize() {
+         this.#session.beginLogin();
+-        this.#pending = begin(this.#options);
+-        return this.#pending.url;
++        const { state, verifier, url } = begin(this.#options);
++        this.#pending = this.#options.attempts ? undefined : { state, verifier };
++        this.#options.attempts?.save({ state, verifier });
++        return url;
+     }
+     /** Consume state once. Keep the exact configured redirect URI for both grant types. */
+     async exchange(code, state, signal) {
+-        const pending = this.#pending;
+-        if (!pending || !('state' in pending) || state !== pending.state || !code)
++        const pending = this.#pending ?? this.#options.attempts?.current();
++        if (!pending || !('state' in pending) || state !== pending.state || !state || !code)
+             throw new OAuthError(PENDING, 'invalid_callback');
+         this.#pending = undefined;
+-        await this.#token({ code, code_verifier: pending.verifier, grant_type: 'authorization_code' }, this.#session.loginSignal(signal));
++        const lifetime = this.#session.loginSignal(signal);
++        const exchange = this.#options.attempts?.consume();
++        try {
++            const owner = exchange ? AbortSignal.any([lifetime, exchange.signal]) : lifetime;
++            await this.#token({ code, code_verifier: pending.verifier, grant_type: 'authorization_code' }, owner);
++            exchange?.signal.throwIfAborted();
++        }
++        finally {
++            exchange?.release();
++        }
+     }
+     async refresh(signal) {
+         await this.#session.refresh(async (token, lifetime) => {
+             await this.#token({ refresh_token: token, grant_type: 'refresh_token' }, lifetime);
+         }, signal);
+     }
++    async #commit(change) {
++        return this.#options.attempts ? this.#options.attempts.commit(change) : change();
++    }
+     async #token(grant, signal) {
+         const { clientId, redirectUri } = this.#options;
+         const result = await this.#api.token({ client_id: clientId, redirect_uri: redirectUri, ...grant }, { signal });
+-        if (grant.grant_type === 'authorization_code')
+-            return this.#session.signIn(result.data, signal);
+-        if (grant.refresh_token !== this.#options.current()?.refresh_token)
+-            throw new OAuthError(PENDING, 'session_changed');
+-        return this.#session.save(result.data, signal);
++        await this.#commit(async () => {
++            if (grant.grant_type === 'authorization_code')
++                return this.#session.signIn(result.data, signal);
++            if (grant.refresh_token !== this.#options.current()?.refresh_token)
++                throw new OAuthError(PENDING, 'session_changed');
++            return this.#session.save(result.data, signal);
++        });
+     }
+     async startDevice(signal) {
+         this.#session.beginLogin(signal);
+         this.#pending = undefined;
++        this.#options.attempts?.clear();
+         const lifetime = this.#session.loginSignal(signal);
+         const result = await this.#api.deviceCode({ client_id: this.#options.clientId }, { signal: lifetime });
+         lifetime.throwIfAborted();
+@@ -117,7 +134,7 @@ class OAuth {
+         try {
+             const body = { client_id: this.#options.clientId, code: device.device_code };
+             const response = await this.#api.deviceToken(body, { signal });
+-            await this.#session.signIn(response.data, signal);
++            await this.#commit(async () => this.#session.signIn(response.data, signal));
+         }
+         catch (error) {
+             if (!(error instanceof OAuthError))
+@@ -132,9 +149,15 @@ class OAuth {
+     async revoke(signal) {
+         signal?.throwIfAborted();
+         this.#pending = undefined;
+-        await this.#session.revoke(async (token) => {
+-            await this.#api.revoke({ client_id: this.#options.clientId, token }, { ...(signal && { signal }) });
+-        });
++        try {
++            this.#options.attempts?.clear();
++        }
++        finally {
++            // Storage failure must not prevent cancellation, remote revocation or clearing a saved grant.
++            await this.#commit(async () => this.#session.revoke(async (token) => {
++                await this.#api.revoke({ client_id: this.#options.clientId, token }, { ...(signal && { signal }) });
++            }));
++        }
+     }
+ }
+ export { OAuth };
