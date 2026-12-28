@@ -26,10 +26,11 @@ vi.mock('@dvcol/web-extension-utils/chrome/runtime', () => ({ runtime: {}, chrom
 vi.mock('@dvcol/web-extension-utils/chrome/side-panel', () => ({ openPanel: vi.fn() }));
 vi.mock('@dvcol/web-extension-utils/chrome/tabs', () => ({ createTab: vi.fn() }));
 vi.mock('@dvcol/web-extension-utils/chrome/message', () => ({ sendMessageEvent: send, onMessageEvent: vi.fn() }));
-vi.mock('~/router/routes', () => ({ routes: ['calendar', 'history', 'search'].map(name => ({ name, path: `/${name}`, component: {} })) }));
+vi.mock('~/router/routes', () => ({ routes: ['calendar', 'history', 'search', 'login'].map(name => ({ name, path: `/${name}`, component: {} })) }));
 vi.mock('~/stores/app-state.store', () => ({
   useAppStateStoreRefs: () => ({ waitAppReady: ref(Promise.resolve(true)), startupFailure: ref(undefined) }),
 }));
+const recovery = ref<'retry' | 'sign-in'>();
 vi.mock('~/stores/settings/auth.store', () => ({
   useAuthSettingsStoreRefs: () => ({
     waitAuthReady: {
@@ -38,6 +39,7 @@ vi.mock('~/stores/settings/auth.store', () => ({
       },
     },
     isAuthenticated: ref(true),
+    recovery,
   }),
 }));
 vi.mock('~/stores/settings/extension.store', () => ({
@@ -75,6 +77,25 @@ describe('navigation and Chrome selections', () => {
     openPopup.mockReset();
     initExtensionSettingsStore.mockClear();
     waitForAuth.mockReset();
+    recovery.value = undefined;
+  });
+
+  it('#193 offers recovery on a mounted route and keeps its destination', async () => {
+    expect.assertions(2);
+    const scope = effectScope();
+    const startup = new AbortController();
+    const router = scope.run(() => createRouter({ baseUrl: '/', signal: startup.signal }))!;
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      await router.push('/calendar?day=1');
+      recovery.value = 'retry';
+      await vi.advanceTimersByTimeAsync(1);
+      expect(router.currentRoute.value.name).toBe('login');
+      expect(router.currentRoute.value.query).toStrictEqual({ redirect: '/calendar?day=1' });
+    } finally {
+      startup.abort();
+      scope.stop();
+    }
   });
 
   it('#259 ignores delayed route restoration and navigation after removal', async () => {

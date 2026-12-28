@@ -7,7 +7,7 @@ import type { SettingsAuth, UserSetting } from '~/models/trakt-service.model';
 
 import { isLoginAuthResponseSuccess } from '~/models/login/login-auth-response';
 import { Logger } from '~/services/logger.service';
-import { authPrefix, changeAuth, restoreAuth, SignInRequired } from '~/services/trakt/grant-store';
+import { authPrefix, changeAuth, type Grant, restoreAuth, sameGrant, SignInRequired } from '~/services/trakt/grant-store';
 import { commitLogin, readAccounts, readSelection, selectProfile } from '~/services/trakt/profile-store';
 import { TraktService } from '~/services/trakt.service';
 import { useRouterStore, useRouterStoreRefs } from '~/stores/router.store';
@@ -71,6 +71,50 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
     else delete auths[account];
   };
 
+  let renewal: { generation: number; task: Promise<void> } | undefined;
+  let rejected: { account: string; grant: Grant } | undefined;
+
+  /** A rejected access token can still be within its local lifetime. Preserve that fact for Retry. */
+  const pauseSession = async (grant: Grant, error: unknown) => {
+    if (!isAuthenticated.value || !sameGrant(auth.value?.trakt, grant)) return;
+    rejected = { account: user.value, grant };
+    recovery.value = error instanceof SignInRequired ? 'sign-in' : 'retry';
+    await TraktService.importAuthentication({ ...auth.value, trakt: undefined });
+  };
+
+  /** A late retry can fail after another read has already started replacing the same grant. */
+  const rejectRead = (grant: Grant, error: unknown) => {
+    if (renewal?.generation === generation) return;
+    return pauseSession(grant, error);
+  };
+
+  /** Keep polling and the initiating read alive until the replacement is safely stored. */
+  const renewSession = async (grant: Grant) => {
+    if (!isAuthenticated.value || !sameGrant(auth.value?.trakt, grant)) return;
+    if (renewal?.generation === generation) return renewal.task;
+    const owner = user.value;
+    const current = sessionOwner();
+    const renew = async () => {
+      try {
+        const saved = await restoreAuth(owner, TraktService.renewGrant, grant);
+        if (!current()) return;
+        if (!saved?.trakt) throw new SignInRequired();
+        await TraktService.importAuthentication(saved);
+        if (current()) updateSnapshot(owner, saved);
+      } catch (error) {
+        if (current()) await pauseSession(grant, error);
+        throw error;
+      }
+    };
+    const task = renew();
+    renewal = { generation, task };
+    try {
+      await task;
+    } finally {
+      if (renewal?.task === task) renewal = undefined;
+    }
+  };
+
   /** Restore only the initiating profile. A newer selection or teardown owns subsequent UI updates. */
   const importAuth = async (signal?: AbortSignal) => {
     const owner = user.value;
@@ -85,11 +129,13 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
     try {
       await TraktService.importAuthentication();
       if (!current()) return;
-      const saved = owner === defaultUser ? undefined : await restoreAuth(owner, TraktService.renewGrant);
+      const denied = rejected?.account === owner ? rejected.grant : undefined;
+      const saved = owner === defaultUser ? undefined : await restoreAuth(owner, TraktService.renewGrant, denied);
       if (!current()) return;
       await TraktService.importAuthentication(saved);
       if (!current()) return;
       updateSnapshot(owner, saved);
+      rejected = undefined;
       recovery.value = undefined;
       if (saved?.trakt?.access_token && previous !== saved.trakt.access_token) await profiles.fetchUserSettings(TraktService.isStaging, current);
     } catch (error) {
@@ -175,7 +221,10 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
       updateSnapshot(account, saved);
       if (replacing && current()) {
         await TraktService.importAuthentication(saved);
-        if (current()) recovery.value = undefined;
+        if (current()) {
+          rejected = undefined;
+          recovery.value = undefined;
+        }
       }
     } catch (error) {
       if (replacing && current() && interrupted) recovery.value ??= 'retry';
@@ -309,6 +358,8 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
     setAuth,
     beginLogin,
     sessionOwner,
+    renewSession,
+    rejectRead,
     authenticated,
     isAuthenticated,
     isSimklAuthenticated,

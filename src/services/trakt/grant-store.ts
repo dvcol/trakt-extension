@@ -121,7 +121,7 @@ async function rotate(account: string, grant: Grant, renew: Renew) {
 }
 
 /** Reread inside the rotation lock so a second page uses the first page's saved result. */
-async function restoreAuth(account: string, renew: Renew) {
+async function restoreAuth(account: string, renew: Renew, rejected?: Grant) {
   const key = authKey(account);
   const waiter = new AbortController();
   const task = withStorageLock(
@@ -129,7 +129,8 @@ async function restoreAuth(account: string, renew: Renew) {
     async () => {
       const saved = await readAuth(key, waiter.signal);
       if (waiter.signal.aborted) throw new DOMException('Session wait cancelled', 'AbortError');
-      if (!saved?.trakt || !expired(saved.trakt)) return saved;
+      if (!saved?.trakt) return saved;
+      if (!expired(saved.trakt) && !(rejected && sameGrant(saved.trakt, rejected))) return saved;
       return rotate(account, saved.trakt, renew);
     },
     waiter.signal,
@@ -137,4 +138,5 @@ async function restoreAuth(account: string, renew: Renew) {
   return withSessionTimeout(task, () => waiter.abort());
 }
 
-export { authKey, authPrefix, changeAuth, expired, restoreAuth, SignInRequired, validToken, withSessionTimeout };
+export type { Grant };
+export { authKey, authPrefix, changeAuth, expired, restoreAuth, sameGrant, SignInRequired, validToken, withSessionTimeout };
