@@ -6,9 +6,10 @@ import { computed, reactive, ref, watch } from 'vue';
 import type { TraktCheckinRequest } from '@dvcol/trakt-http-client/models';
 
 import type { ListScrollItem } from '~/models/list-scroll.model';
-import type { Watching } from '~/models/watching.model';
 
 import { PollingIntervals } from '~/models/polling.model';
+import { listCheckinQuery, viewingMatch, type Watching, type Cancellation } from '~/models/watching.model';
+
 import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
 import { TraktService } from '~/services/trakt.service';
@@ -110,7 +111,8 @@ export const useWatchingStore = defineStore(WatchingStoreConstants.Store, () => 
     },
   });
 
-  const cancel = async (action: Watching['action'] = watching.value?.action ?? 'checkin') => {
+  const cancel = async (confirmation?: Cancellation) => {
+    const action = confirmation?.target.action ?? watching.value?.action ?? 'checkin';
     if (!isAuthenticated.value) {
       Logger.error('Cannot cancel, user is not authenticated');
       return;
@@ -124,15 +126,18 @@ export const useWatchingStore = defineStore(WatchingStoreConstants.Store, () => 
     Logger.debug('Cancelling');
 
     try {
-      await TraktService.checkin.cancel();
+      const response = await TraktService.checkin.cancel(confirmation);
+      if (confirmation && (!response || !confirmation.ownsSession())) return false;
       NotificationService.message.success(i18n(`cancel_${action}_success`));
+      return true;
     } catch (e) {
+      if (confirmation && !confirmation.ownsSession()) return false;
       Logger.error('Failed to cancel');
       NotificationService.error(i18n(`cancel_${action}_failed`), e);
       throw e;
     } finally {
       loading.cancel = false;
-      await fetchWatching();
+      if (!confirmation || confirmation.ownsSession()) await fetchWatching();
     }
   };
 
@@ -174,15 +179,7 @@ export const useWatchingStore = defineStore(WatchingStoreConstants.Store, () => 
     }
   };
 
-  const isWatchingListItem = (item?: ListScrollItem) => {
-    const current = watching.value;
-    if (!current || !item || item.loading || current.type !== item.type) return false;
-
-    // History and list IDs identify entries, even when they happen to equal a media ID.
-    const id = item.meta?.ids?.[current.type]?.trakt;
-    if (!id) return false;
-    return current.type === 'movie' ? current.movie.ids.trakt === id : current.episode.ids.trakt === id;
-  };
+  const isWatchingListItem = (item?: ListScrollItem) => viewingMatch(watching.value, listCheckinQuery(item)) === 'current';
 
   return {
     watching,

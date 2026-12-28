@@ -66,19 +66,19 @@ import { parseMovieProgress, parseShowProgress } from '~/models/progress-snapsho
 import { parseOnDeck } from '~/models/progress.model';
 import { publicRating, type PublicRatingRequest } from '~/models/public-rating.model';
 import { ratingOutcome } from '~/models/rating-edit.model';
-import { watchingSnapshot } from '~/models/watching.model';
+import { matchesViewing, watchingSnapshot, type Cancellation } from '~/models/watching.model';
 import { ErrorService } from '~/services/error.service';
 import { LoadingBarService } from '~/services/loading-bar.service';
 import { Logger } from '~/services/logger.service';
 import { expired, validToken, withSessionTimeout } from '~/services/trakt/grant-store';
-import { readHistoryBody } from '~/services/trakt/history-cache';
 import { removeViewing } from '~/services/trakt/history-removal';
-import { clearProfileCache, ProfileChanged, readProfile, removeLegacyCaches } from '~/services/trakt/profile-cache';
+import { checkProfile, clearProfileCache, ProfileChanged, readProfile, removeLegacyCaches } from '~/services/trakt/profile-cache';
 import { ProfileClients } from '~/services/trakt/profile-clients';
 import { SnapshotInvalidated } from '~/services/trakt/profile-snapshots';
 import { snapshotRequest } from '~/services/trakt/profile-trakt-client';
 import { isSessionRejection, readSession, renewRead } from '~/services/trakt/session-read';
 import { DeviceClient, exchangeToken } from '~/services/trakt/token';
+import { readViewingBody } from '~/services/trakt/viewing-body';
 import { tmdbClientSettings } from '~/settings/tmdb.api';
 import { tmdbUsedApi } from '~/settings/tmdb.used.api';
 import { traktUsedApi } from '~/settings/trakt-used.api';
@@ -444,7 +444,7 @@ export class TraktService {
     const owner = TraktService.profile;
     const input = snapshotRequest(query);
     // The full feed and filtered history use different routes. Never silently drop a filter.
-    const options: SnapshotOptions = { decode: readHistoryBody };
+    const options: SnapshotOptions = { decode: readViewingBody };
     if (import.meta.env.VITE_TRAKT_V2_HISTORY === 'true' && !TraktService.isStaging && input.type === undefined && input.id === undefined) {
       options.readV2 = async (lifetime, context) => {
         const { readHistory } = await import('./trakt/v2-api');
@@ -823,14 +823,17 @@ export class TraktService {
       }
       return readSession(
         async () => {
-          const request = owner.trakt.users.watching({ id, extended: extended ? TraktApiExtended.Full : undefined }, readOptions());
+          const request = owner.trakt.users.watching(
+            { id, extended: extended ? TraktApiExtended.Full : undefined },
+            readOptions({ cache: 'no-store' }),
+          );
           const cancel = () => request.cancel();
           signal?.addEventListener('abort', cancel, { once: true });
           try {
             const response = await request;
             if (response.status === 204) return;
             if (response.status !== 200) throw new Error('Unexpected Trakt watching status');
-            return watchingSnapshot.parse(await response.json());
+            return watchingSnapshot.parse(await readViewingBody(response));
           } finally {
             signal?.removeEventListener('abort', cancel);
           }
@@ -846,11 +849,43 @@ export class TraktService {
       TraktService.evict.history().catch(err => Logger.error('Failed to evict history cache', { query, err }));
       return response.json();
     },
-    cancel: async () => {
-      const response = await TraktService.traktClient.checkin.delete();
-      TraktService.evict.progress.show().catch(err => Logger.error('Failed to evict show cache', { err }));
-      TraktService.evict.progress.movie().catch(err => Logger.error('Failed to evict movie cache', { err }));
-      return response;
+    cancel: async (confirmation?: Cancellation) => {
+      const owner = TraktService.profile;
+      let sent = false;
+      try {
+        if (!confirmation) {
+          sent = true;
+          return await owner.trakt.checkin.delete();
+        }
+        const { account, target, current } = confirmation;
+        return await readWithDeadline(
+          signal =>
+            owner.trakt.cancelViewing(signal, async send => {
+              if (signal.aborted || owner.signal.aborted || account !== owner.account || !current()) return;
+              const latest = await TraktService.checkin.watching(account, undefined, signal);
+              if (!matchesViewing(target, latest)) return;
+              await checkProfile(owner, { requireSaved: true });
+              if (signal.aborted || owner.signal.aborted || !current()) return;
+              sent = true;
+              return send();
+            }),
+          owner.signal,
+          15000,
+        );
+      } finally {
+        if (sent) {
+          const { onDeck, watchedMovies, watchedShows } = owner.snapshots;
+          const results = await Promise.allSettled([
+            onDeck.invalidateAfterEdit(),
+            watchedMovies.invalidateAfterEdit(),
+            watchedShows.invalidateAfterEdit(),
+          ]);
+          // The SDK cache may stall in browser storage. The new snapshots already have bounded invalidation.
+          owner.trakt.shows.progress.watched.cached.evict().catch(() => Logger.warn('Unable to evict legacy episode progress'));
+          owner.trakt.sync.watched.cached.evict().catch(() => Logger.warn('Unable to evict legacy movie progress'));
+          if (results.some(result => result.status === 'rejected')) Logger.warn('Unable to invalidate all playback data');
+        }
+      }
     },
   };
 

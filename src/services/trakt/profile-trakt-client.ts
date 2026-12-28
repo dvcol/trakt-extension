@@ -79,6 +79,24 @@ export class ProfileTraktClient extends TraktClient {
     });
   }
 
+  /** DELETE /checkin has no viewing ID. Confirm the provider still has the same play after any quota wait. */
+  async cancelViewing(signal: AbortSignal, submit: (send: () => Promise<Response>) => Promise<Response | undefined>) {
+    if (this.sharedQuota) await (await this.limits()).reserve(false, signal);
+    return submit(async () => {
+      const { method, url, opts } = this.checkin.delete;
+      const request = super._call({ method, url, opts }, {}, { cache: 'no-store', redirect: 'error' });
+      const cancel = () => request.cancel();
+      signal.addEventListener('abort', cancel, { once: true });
+      try {
+        const response = await request;
+        if (response.status !== 204) throw new Error('Unexpected Trakt cancellation status');
+        return response;
+      } finally {
+        signal.removeEventListener('abort', cancel);
+      }
+    });
+  }
+
   protected override _call<P extends RecursiveRecord, O extends BaseTemplateOptions>(template: BaseTemplate<P, O>, params?: P, init?: BaseInit) {
     if (!this.sharedQuota) return super._call(template, params, init);
 

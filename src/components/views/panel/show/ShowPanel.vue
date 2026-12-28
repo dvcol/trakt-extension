@@ -25,6 +25,7 @@ import {
   type ShowProgress,
 } from '~/models/list-scroll.model';
 import { type AddOrRemoveIds, type ListEntity, ListType } from '~/models/list.model';
+import { viewingMatch } from '~/models/watching.model';
 import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
 import { ResolveExternalLinks } from '~/settings/external.links';
@@ -32,7 +33,6 @@ import { useAppStateStoreRefs } from '~/stores/app-state.store';
 import { useWatchedUpdates } from '~/stores/composable/use-list-update';
 import {
   type CheckinQuery,
-  isWatchingShow,
   useCancelWatching,
   useWatchingProgress,
 } from '~/stores/composable/use-watching';
@@ -410,27 +410,26 @@ const onWatchedUpdate = async (
 const { watching, loading: checkinLoading } = useWatchingStoreRefs();
 const { progress } = useWatchingProgress(watching);
 
-const isWatching = computed(() => {
-  if (!watching.value) return false;
-  if (isWatchingShow(watching.value))
-    return watching.value.episode?.ids?.trakt === episode.value?.ids?.trakt;
-  return false;
-});
+const selectedEpisode = computed<CheckinQuery<'episode'>>(() => ({
+  ids: episode.value?.ids,
+  type: 'episode',
+  showId: show.value?.ids?.trakt ?? showId.value,
+  seasonNumber: seasonNb.value,
+  episodeNumber: episodeNb.value,
+}));
+const match = computed(() => viewingMatch(watching.value, selectedEpisode.value));
 
 const { checkin, cancel } = useCancelWatching();
 const onCheckin = async (_cancel: boolean) => {
-  if (!episode.value?.ids) {
+  if (match.value === 'conflict') return;
+  const query = selectedEpisode.value;
+  if (!query.ids) {
     Logger.error('Episode has no ids', episode.value);
     return NotificationService.error(
       i18n('checkin_failed', 'watching'),
       new Error(`Missing episode id`),
     );
   }
-  const query: CheckinQuery<'episode'> = {
-    ids: episode.value.ids,
-    type: 'episode',
-    showId: showId.value,
-  };
   try {
     if (_cancel) await cancel(query);
     else {
@@ -536,7 +535,8 @@ onMounted(() => {
       :active-loading="listLoading"
       :active-lists="activeLists"
       :has-release="!!releaseDate"
-      :watching="isWatching"
+      :watching="match === 'current'"
+      :watch-conflict="match === 'conflict'"
       :watch-progress="progress"
       :watch-loading="checkinLoading"
       @on-list-update="onListUpdate"
