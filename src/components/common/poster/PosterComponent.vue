@@ -55,6 +55,10 @@ const { backdrop, poster, item, size, type, force } = toRefs(props);
 // cache poster image to prevent flickering
 const cache = reactive<Record<string, ImageStoreMedias>>({});
 
+const posterKey = computed(() =>
+  [item.value.key, backdrop.value, type?.value].filter(Boolean).join('-'),
+);
+
 const resolvedPoster = computed<string | undefined>(() => {
   if (poster?.value) return poster.value;
   if (item.value.poster) return item.value.poster;
@@ -62,8 +66,7 @@ const resolvedPoster = computed<string | undefined>(() => {
   let image: ImageStoreMedias | undefined = item.value.posterRef?.value;
   if (!image) {
     if (!item.value.key) return;
-    const key = [item.value.key, backdrop.value, type?.value].filter(Boolean).join('-');
-    image = cache[key];
+    image = cache[posterKey.value];
   }
   if (!image) return;
   if (typeof image === 'string') return image;
@@ -101,14 +104,15 @@ const placeholder = computed(() => {
   return PosterPlaceholder;
 });
 
-const { getImageUrl } = useImageStore();
+const images = useImageStore();
 
 const timeout = ref();
 const getPosters = async (
   _item: PosterItem = item.value,
   _type: PosterItem['type'] | undefined = type?.value,
 ) => {
-  if (resolvedPoster.value) return;
+  if (!images.imagesReady || resolvedPoster.value) return;
+  const key = posterKey.value;
 
   const query = _item.getPosterQuery?.();
   if (!query) return;
@@ -127,15 +131,21 @@ const getPosters = async (
     transition.value = true;
   }, 100);
   try {
-    const response = await getImageUrl({ query, size: size.value, force: force.value });
-    if (!_item?.key || !response) return;
-    const key = [item.value.key, backdrop.value, type?.value].filter(Boolean).join('-');
+    const response = await images.getImageUrl({
+      query,
+      size: size.value,
+      force: force.value,
+    });
+    if (!_item?.key || !response || key !== posterKey.value) return;
     cache[key] = response;
   } catch (error) {
     Logger.error('Failed to fetch poster', error);
   }
 };
-watch([item, type, backdrop], () => getPosters(), { immediate: true, flush: 'pre' });
+watch([item, type, backdrop, () => images.imagesReady], () => getPosters(), {
+  immediate: true,
+  flush: 'pre',
+});
 
 onBeforeUnmount(() => {
   clearTimeout(timeout.value);

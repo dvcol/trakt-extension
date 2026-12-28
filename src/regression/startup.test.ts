@@ -73,7 +73,8 @@ describe('web startup', () => {
     transport.mockImplementation(async (resource, options) => {
       const request = inspectRequest(resource, options);
       const route = `${request.method} ${new URL(request.url).pathname}`;
-      if (route === 'GET /3/configuration') return Response.json({ images: {} });
+      if (route === 'GET /3/configuration')
+        return Response.json({ images: { secure_base_url: 'https://images.example.test/', poster_sizes: ['w300'], still_sizes: ['w300'] } });
       if (route === 'GET /sync/last_activities') return Response.json({ all: '2026-03-01T04:05:06Z' });
       unexpectedRequests.add(route);
       throw new Error(`Unexpected startup request ${route}`);
@@ -220,12 +221,7 @@ describe('web startup', () => {
       await vi.advanceTimersByTimeAsync(1000);
       const result = await started;
       expect(images).toHaveBeenCalledTimes(1);
-      expect({ result, ...(await readiness()) }).toStrictEqual(
-        expectedOutcome({
-          baseline: { result: 'images offline', authReady: true, appReady: false, authenticated },
-          target: { result: 'ready', authReady: true, appReady: true, authenticated },
-        }),
-      );
+      expect({ result, ...(await readiness()) }).toStrictEqual({ result: 'ready', authReady: true, appReady: true, authenticated });
     });
 
     it('#221 exposes a usable route while image configuration is still pending', async () => {
@@ -243,7 +239,7 @@ describe('web startup', () => {
       await vi.advanceTimersByTimeAsync(1000);
       await expect(startup).resolves.toBe('ready');
       expect(images).toHaveBeenCalledTimes(1);
-      expect(whilePending).toStrictEqual({ authReady: true, appReady: expectedOutcome({ baseline: false, target: true }), authenticated });
+      expect(whilePending).toStrictEqual({ authReady: true, appReady: true, authenticated });
     });
   });
 });
