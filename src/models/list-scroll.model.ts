@@ -92,6 +92,7 @@ export const isEpisodeOrMovie = (type?: ListScrollItemTypes): type is 'episode' 
 
 export type ListScrollItemMeta<T = { [key: string]: unknown }> = {
   source: ListScrollSourceItem | ProgressItem;
+  historyRow?: boolean;
   ids: {
     movie?: Partial<MovieSummary['ids']>;
     show?: Partial<ShowSummary['ids']>;

@@ -6,5 +6,17 @@
   "common__notification__removed_from": {
     "message": "removed from",
     "description": "Notification message when an item is removed from a list"
+  },
+  "common__notification__viewing_removed": {
+    "message": "Viewing removed from History.",
+    "description": "Trakt confirmed the selected viewing was removed."
+  },
+  "common__notification__viewing_not_found": {
+    "message": "Trakt couldn’t find this viewing.",
+    "description": "The selected viewing no longer exists on Trakt."
+  },
+  "common__notification__viewing_unconfirmed": {
+    "message": "Check History and progress before trying again. The removal couldn’t be verified.",
+    "description": "The result of removing one viewing is unclear."
   }
 }
