@@ -162,10 +162,10 @@ describe('profile cache ownership', () => {
   it.each(['switch', 'return', 'logout'] as const)('checks the original History body after %s while parsing', async action => {
     expect.assertions(1);
     const auth = useAuthSettingsStore();
-    const held = Promise.withResolvers<never[]>();
+    const held = Promise.withResolvers<string>();
     const started = Promise.withResolvers<void>();
     const response = Response.json([]);
-    vi.spyOn(response, 'json').mockImplementationOnce(() => {
+    vi.spyOn(response, 'text').mockImplementationOnce(() => {
       started.resolve();
       return held.promise;
     });
@@ -181,7 +181,7 @@ describe('profile cache ownership', () => {
       logout: () => TraktService.logout(first),
     };
     await change[action]();
-    held.resolve([]);
+    held.resolve('[]');
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
   });
 
