@@ -1,4 +1,3 @@
-import { TraktClient } from '@dvcol/trakt-http-client';
 import { createPinia, disposePinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -154,10 +153,10 @@ describe('session persistence and request ownership', () => {
   });
 
   it.each([
-    { trigger: 'local expiry', lifetime: HOUR, calls: 0, name: 'TraktExpiredTokenError' },
-    { trigger: 'HTTP 401', lifetime: 24 * HOUR, calls: 1, name: 'TraktApiResponseError' },
-  ])('#193 requests recovery on the first read after 12 hours with $trigger', async ({ lifetime, calls, name }) => {
-    expect.assertions(4);
+    { trigger: 'local expiry', lifetime: HOUR, calls: 0 },
+    { trigger: 'HTTP 401', lifetime: 24 * HOUR, calls: 1 },
+  ])('#193 requests recovery on the first read after 12 hours with $trigger', async ({ lifetime, calls }) => {
+    expect.assertions(5);
     const saved = grant('first', lifetime);
     await storage.sync.set(GRANT_KEY, saved);
     const auth = useAuthSettingsStore();
@@ -165,7 +164,7 @@ describe('session persistence and request ownership', () => {
     vi.setSystemTime(Date.now() + 12 * HOUR);
     transport.mockResolvedValueOnce(Response.json({}, { status: 401 }));
     const offline = new Error('offline');
-    const refresh = vi.spyOn(TraktClient.prototype, 'refreshToken').mockRejectedValue(offline);
+    const refresh = vi.spyOn(TraktService, 'renewGrant').mockRejectedValue(offline);
     let failure;
     try {
       await TraktService.activity();
@@ -174,11 +173,10 @@ describe('session persistence and request ownership', () => {
       failure = error === offline ? 'offline' : error.name;
     }
     await expect(storage.sync.get(GRANT_KEY)).resolves.toStrictEqual(saved);
-    expect(auth.isAuthenticated).toBeTruthy();
+    expect(auth.isAuthenticated).toBeFalsy();
+    expect(auth.recovery).toBe('retry');
     expect(transport).toHaveBeenCalledTimes(calls);
-    expect({ failure, refreshes: refresh.mock.calls.length }).toStrictEqual(
-      expectedOutcome({ baseline: { failure: name, refreshes: 0 }, target: { failure: 'offline', refreshes: 1 } }),
-    );
+    expect({ failure, refreshes: refresh.mock.calls.length }).toStrictEqual({ failure: 'offline', refreshes: 1 });
   });
 
   /** Exercise the real token exchange so each test installs its own client credentials. */
