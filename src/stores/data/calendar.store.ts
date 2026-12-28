@@ -38,6 +38,12 @@ export const useCalendarStore = defineStore(CalendarStoreConstants.Store, () => 
   const weeks = ref(1);
 
   const filter = ref('');
+  const filterReset = ref(0);
+  const resetFilter = () => {
+    filter.value = '';
+    // A pending edit may not have reached the store yet, even if the filter is empty.
+    filterReset.value += 1;
+  };
   const coverage = useCalendarWindow({
     source: 'calendar',
     canRead: () => !filter.value,
@@ -64,7 +70,7 @@ export const useCalendarStore = defineStore(CalendarStoreConstants.Store, () => 
     if (date && !validCenter(date, weeks.value)) return;
     if (!date) {
       coverage.reset();
-      filter.value = '';
+      resetFilter();
     }
     coverage.select(date);
     if (!save) return;
@@ -95,7 +101,7 @@ export const useCalendarStore = defineStore(CalendarStoreConstants.Store, () => 
     isAuthenticated,
     active => {
       if (active) return;
-      filter.value = '';
+      resetFilter();
       coverage.reset();
     },
     { flush: 'sync' },
@@ -142,6 +148,7 @@ export const useCalendarStore = defineStore(CalendarStoreConstants.Store, () => 
     startCalendar,
     endCalendar,
     filter,
+    filterReset,
     filteredCalendar,
     extended: computed({
       get: () => extended.value,

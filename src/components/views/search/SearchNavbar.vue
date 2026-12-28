@@ -12,10 +12,10 @@ import {
 import {
   type Component,
   computed,
-  defineProps,
   h,
   onActivated,
   onDeactivated,
+  onScopeDispose,
   ref,
   watch,
 } from 'vue';
@@ -43,6 +43,7 @@ import {
   useSearchStore,
   useSearchStoreRefs,
 } from '~/stores/data/search.store';
+import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { debounce } from '~/utils/debounce.utils';
 import { useI18n } from '~/utils/i18n.utils';
 import { useDebouncedSearch } from '~/utils/store.utils';
@@ -67,7 +68,11 @@ const { search, types, query, pageSize, loading, history } = useSearchStoreRefs(
 
 const typeOptions = ref<TraktSearchType[]>(SupportedSearchType);
 
-const debouncedSearch = useDebouncedSearch(search, 1000);
+const { user, isAuthenticated } = useAuthSettingsStoreRefs();
+const { input: searchInput, draft: debouncedSearch } = useDebouncedSearch(search, {
+  delay: 1000,
+  reset: [user, isAuthenticated],
+});
 const external = computed(() => ResolveExternalLinks.trakt.query(debouncedSearch.value));
 
 const filteredHistory = computed(() => {
@@ -223,6 +228,8 @@ const hideTooltip = () => {
   clearTimeout(timeout.value);
 };
 
+onScopeDispose(hideTooltip);
+
 const inputRef = ref();
 
 const dropdown = ref(false);
@@ -289,6 +296,8 @@ onDeactivated(watching.pause);
       :to="parentElement"
       @mouseenter="showTooltip()"
       @mouseleave="hideTooltip()"
+      @focusin="showTooltip()"
+      @focusout="hideTooltip()"
     >
       <div class="header">{{ i18n('tooltip_header') }}</div>
       <NFlex class="list" vertical>
@@ -300,7 +309,7 @@ onDeactivated(watching.pause);
       <template #trigger>
         <NAutoComplete
           ref="inputRef"
-          v-model:value="debouncedSearch"
+          v-bind="searchInput"
           class="search-input"
           :loading="loading"
           :placeholder="i18n('search', 'navbar')"
