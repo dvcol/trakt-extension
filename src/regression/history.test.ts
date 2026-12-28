@@ -161,9 +161,7 @@ describe('history and progress', () => {
     expect(store.historyStart).toStrictEqual(range.start);
     const requests = history.mock.calls.map(([query]) => query.start_at);
     const expected = { requests: [undefined, range.start.toISOString()], rows: [] };
-    expect({ requests, rows: store.history.map(row => row.id) }).toStrictEqual(
-      expectedOutcome({ baseline: overlapping ? { requests: [undefined], rows: [501] } : expected, target: expected }),
-    );
+    expect({ requests, rows: store.history.map(row => row.id) }).toStrictEqual(expected);
   });
 
   it('#230 ignores a history page that arrives after clearing the profile', async () => {
@@ -176,7 +174,7 @@ describe('history and progress', () => {
     held.resolve({ data: [LATEST] });
     await request;
     expect(store.loading).toBeFalsy();
-    expect(store.history.map(row => row.id)).toStrictEqual(expectedOutcome({ baseline: [501], target: [] }));
+    expect(store.history.map(row => row.id)).toStrictEqual([]);
   });
 
   describe.each([
