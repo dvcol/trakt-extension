@@ -43,7 +43,7 @@ describe('history date picker', () => {
   });
 
   const dates: [number, number] = [Date.UTC(2026, 1, 1), Date.UTC(2026, 1, 15)];
-  const changed: [number, number] = [Date.UTC(2026, 2, 1), Date.UTC(2026, 2, 18)];
+  const changed: [number, number] = [new Date(2026, 2, 1).getTime(), new Date(2026, 2, 18).getTime()];
   const picker = (wrapper: VueWrapper) => {
     const { onConfirm, onClear } = wrapper.getComponent<typeof RangePicker>('.date-picker').props();
     return { onConfirm, onClear };
@@ -68,7 +68,7 @@ describe('history date picker', () => {
       previous.onClear();
       await vi.advanceTimersByTimeAsync(360);
       expect(setHistoryRange).toHaveBeenCalledTimes(1);
-      expect(setHistoryRange).toHaveBeenCalledWith({ start: new Date(changed[0]), end: new Date(changed[1]) });
+      expect(setHistoryRange).toHaveBeenCalledWith({ first: '2026-03-01', last: '2026-03-18' });
     } finally {
       wrapper.unmount();
     }
@@ -111,7 +111,7 @@ describe('history date picker', () => {
         expect(setHistoryRange).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1);
         expect(setHistoryRange).toHaveBeenCalledTimes(1);
-        expect(setHistoryRange).toHaveBeenCalledWith(action === 'clear' ? undefined : { start: new Date(changed[0]), end: new Date(changed[1]) });
+        expect(setHistoryRange).toHaveBeenCalledWith(action === 'clear' ? undefined : { first: '2026-03-01', last: '2026-03-18' });
       } finally {
         wrapper.unmount();
       }
