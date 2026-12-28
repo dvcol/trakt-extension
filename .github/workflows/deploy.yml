@@ -1,87 +1,142 @@
-# This workflow will do a clean installation of node dependencies, cache/restore them, build the source code and run tests across different versions of node
-# For more information see: https://help.github.com/actions/language-and-framework-guides/using-nodejs-with-github-actions
-
-name: 🚀 Deploy - Github Pages
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-deploy
-  cancel-in-progress: true
+name: 🚀 Deploy GitHub Pages
 
 on:
-  workflow_dispatch:
+  workflow_dispatch: {}
   workflow_call:
+    inputs:
+      commit:
+        type: string
+        required: true
+      tag:
+        type: string
+        required: true
+      artifact:
+        type: string
+        required: true
   push:
-    branches:
-      - main
+    branches: [main]
 
 permissions:
-  contents: write
-  pages: write
-  id-token: write
+  contents: read
+
+concurrency:
+  group: trakt-pages
+  cancel-in-progress: false
 
 jobs:
-  deploy:
-    name: 🚀 Deploy Github Pages
+  build:
+    name: 🚧 Build standalone Pages
+    # Release pushes have their own checked Pages artifact.
+    if: >-
+      github.ref == 'refs/heads/main' && inputs.commit == '' &&
+      (github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'chore(release): release for version - '))
     runs-on: ubuntu-latest
-
     environment:
       name: trakt-extension
-      url: https://dvcol.github.io/trakt-extension/
+      deployment: false
+    outputs:
+      artifact: ${{ steps.pages.outputs.name }}
+    steps:
+      - name: ⛙ Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 🧱 Install
+        uses: dvcol/ci-tools/actions/setup@a4b009a05ee794c64931cf7fbd276b9f9f560e62 # v2.0.0
+
+      - name: 🚧 Build web app
+        env:
+          VITE_TRAKT_PRODUCTION_ID: ${{ secrets.VITE_TRAKT_PRODUCTION_ID }}
+          VITE_TRAKT_PRODUCTION_SECRET: ${{ secrets.VITE_TRAKT_PRODUCTION_SECRET }}
+          VITE_TRAKT_STAGING_ID: ${{ secrets.VITE_TRAKT_STAGING_ID }}
+          VITE_TRAKT_STAGING_SECRET: ${{ secrets.VITE_TRAKT_STAGING_SECRET }}
+          VITE_TMDB_API_KEY: ${{ secrets.VITE_TMDB_API_KEY }}
+          VITE_TMDB_READ_TOKEN: ${{ secrets.VITE_TMDB_READ_TOKEN }}
+          VITE_TVDB_API_KEY: ${{ secrets.VITE_TVDB_API_KEY }}
+          VITE_SIMKL_CLIENT_ID: ${{ secrets.VITE_SIMKL_CLIENT_ID }}
+          VITE_SIMKL_CLIENT_SECRET: ${{ secrets.VITE_SIMKL_CLIENT_SECRET }}
+        run: |
+          : "${VITE_TRAKT_PRODUCTION_ID:?Missing production Trakt ID}"
+          : "${VITE_TRAKT_PRODUCTION_SECRET:?Missing production Trakt secret}"
+          pnpm run build:web
+
+      - name: 🧪 Check web app
+        id: pages
+        run: |
+          pnpm run test:pwa
+          printf 'name=pages-%s-%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+      - name: 📦 Upload Pages artifact
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          name: ${{ steps.pages.outputs.name }}
+          path: dist
+
+  deploy:
+    name: 🚀 Deploy Pages
+    needs: build
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      (needs.build.result == 'success' || (inputs.commit != '' && inputs.tag != '' && inputs.artifact != ''))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    environment:
+      name: trakt-extension
+      url: ${{ steps.deployment.outputs.page_url }}
+    env:
+      COMMIT: ${{ inputs.commit || github.sha }}
+      ARTIFACT: ${{ inputs.artifact || needs.build.outputs.artifact }}
 
     steps:
-      - name: ⛙ Checkout branch ${{ github.ref }}
-        uses: actions/checkout@v4
-
-      - name: 💾 Restore build artefacts
-        uses: actions/cache/restore@v4
-        id: cache
+      - name: ⛙ Checkout the artifact source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: dist
-          key: ${{ github.ref }}-${{ github.run_id }}-build
+          ref: ${{ env.COMMIT }}
+          fetch-depth: 0
+          persist-credentials: false
 
-      - name: 🚧 Build
-        if: ${{ steps.cache.outputs.cache-hit != 'true' }}
-        uses: ./.github/actions/build
-        with:
-          script: 'build:web'
+      - name: 🔎 Check Pages source
+        id: source
+        env:
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$COMMIT"
+          if [[ "$ARTIFACT" != "pages-$COMMIT-"* ]]; then
+            echo 'Pages artifact does not belong to this commit' >&2
+            exit 1
+          fi
+          if [[ -n "$TAG" ]]; then
+            bash .github/scripts/release-source.sh "$TAG" "$COMMIT"
+          fi
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [[ "$latest" == "$COMMIT" ]]; then
+            echo 'current=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'Skipping Pages because main advanced after this build.'
+          fi
 
-          trakt_production_id: ${{ secrets.VITE_TRAKT_PRODUCTION_ID }}
-          trakt_production_secret: ${{ secrets.VITE_TRAKT_PRODUCTION_SECRET }}
+      - name: 🏗️ Configure Pages
+        if: steps.source.outputs.current == 'true'
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 
-          trakt_staging_id: ${{ secrets.VITE_TRAKT_STAGING_ID }}
-          trakt_staging_secret: ${{ secrets.VITE_TRAKT_STAGING_SECRET }}
-
-          tmdb_api_key: ${{ secrets.VITE_TMDB_API_KEY }}
-          tmdb_read_token: ${{ secrets.VITE_TMDB_READ_TOKEN }}
-
-          tvdb_api_key: ${{ secrets.VITE_TVDB_API_KEY }}
-
-          simkl_client_id: ${{ secrets.VITE_SIMKL_CLIENT_ID }}
-          simkl_client_secret: ${{ secrets.VITE_SIMKL_CLIENT_SECRET }}
-
-      - name: 🏗️ Setup Pages
-        uses: actions/configure-pages@v5
-
-      - name: 📦 Upload artifact
-        uses: actions/upload-pages-artifact@v3
-        with:
-          # Upload entire repository
-          path: dist
-
-      - name: 🚀 Deploy to GitHub Pages
+      - name: 🚀 Deploy checked Pages artifact
+        if: steps.source.outputs.current == 'true'
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          artifact_name: ${{ env.ARTIFACT }}
 
-      - name: ⛙ Setup credentials
+      - name: 🏷️ Move only the deployment marker
+        if: steps.source.outputs.current == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          # =================  ⛙ Setup credentials =================
-
-          git config user.name "GitHub Release Bot"
-          git config user.email "<>"
-
-      - name: 🏷️ Tag deployment
-        run: |
-          # =================  🏷️ Tag deployment =================
-
-          git tag -fa deployed -m 'Deployed on github pages'
-          git push origin --tags --force
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -fa deployed "$COMMIT" -m 'Deployed on GitHub Pages'
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin +refs/tags/deployed:refs/tags/deployed
