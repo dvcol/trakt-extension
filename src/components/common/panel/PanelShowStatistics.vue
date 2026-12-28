@@ -22,6 +22,7 @@ import {
   normalizeSource,
   sortSources,
 } from '~/models/source.model';
+import { Logger } from '~/services/logger.service';
 import { ResolveExternalLinks } from '~/settings/external.links';
 import { useRatingsStore } from '~/stores/data/ratings.store';
 
@@ -302,7 +303,7 @@ const onScoreEdit = async (_score: TraktSyncRatingValue) => {
 onMounted(() => {
   watch(scoreIds, ({ id, type }) => {
     if (!id || !type) return;
-    loadRatings(type, id);
+    loadRatings(type, id).catch(() => Logger.debug('Personal rating unavailable'));
   });
   watch([showId, seasonNb, episodeNb], () => {
     if (!showId.value) return;
@@ -311,7 +312,7 @@ onMounted(() => {
       id: showId.value,
       season: seasonNb.value,
       episode: episodeNb.value,
-    });
+    }).catch(() => Logger.debug('Public rating unavailable'));
   });
 });
 </script>

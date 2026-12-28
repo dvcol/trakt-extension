@@ -1,12 +1,9 @@
-import type { TraktApiIds, TraktCollection, TraktFavoriteItem, TraktListItem, TraktUser, TraktWatchlist } from '@dvcol/trakt-http-client/models';
+import type { TraktApiIds } from '@dvcol/trakt-http-client/models';
 
 import type { ListScrollItemType } from '~/models/list-scroll.model';
+import type { PersonalListItem } from '~/models/personal-page.model';
 
-export type AnyList =
-  | TraktListItem
-  | TraktWatchlist
-  | TraktFavoriteItem
-  | (TraktCollection & { id: number | string; type?: typeof ListScrollItemType.Loading });
+export type AnyList = PersonalListItem | { id: string | number; type: typeof ListScrollItemType.Loading };
 
 export const ListType = {
   List: 'list',
@@ -23,7 +20,7 @@ export type ListEntity = {
   type: ListTypes;
   id: number | string | DefaultListIds;
   name: string;
-  owner?: TraktUser;
+  owner?: { username: string };
   scope?: 'movies' | 'shows';
 };
 
