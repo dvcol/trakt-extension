@@ -71,7 +71,7 @@ export const createRouter = ({ baseName = '', baseUrl = import.meta.env.BASE_URL
     });
   });
 
-  const { waitAppReady } = useAppStateStoreRefs();
+  const { waitAppReady, startupFailure } = useAppStateStoreRefs();
   const { isAuthenticated, waitAuthReady } = useAuthSettingsStoreRefs();
   router.beforeResolve(async to => {
     if (signal?.aborted) return false;
@@ -82,6 +82,8 @@ export const createRouter = ({ baseName = '', baseUrl = import.meta.env.BASE_URL
     if (!(await waitForGate(waitAuthReady.value, signal))) return false;
     if (!(await waitForGate(waitAppReady.value, signal))) return false;
 
+    if (startupFailure.value) return false;
+
     if (!isAuthenticated.value && to.name !== Route.Login) {
       // redirect the user to the login page
       return { name: Route.Login, query: { redirect: to.name?.toString() } };
@@ -90,12 +92,17 @@ export const createRouter = ({ baseName = '', baseUrl = import.meta.env.BASE_URL
 
   const { restoreLastRoute, setLastRoute } = useRouterStore();
 
-  router.afterEach(async to => {
-    if (signal?.aborted) return;
-    await setLastRoute(to);
+  router.afterEach(async (to, _from, failure) => {
+    if (signal?.aborted || startupFailure.value || failure) return;
+    try {
+      await setLastRoute(to);
+    } catch {
+      console.warn('Could not save the last route.');
+    }
   });
 
-  restoreLastRoute().then(async _route => {
+  const restoreNavigation = async () => {
+    const _route = await restoreLastRoute();
     if (signal?.aborted) return;
     const isNotLogin = _route?.name && _route?.name !== Route.Login;
     await initExtensionSettingsStore(signal);
@@ -109,6 +116,9 @@ export const createRouter = ({ baseName = '', baseUrl = import.meta.env.BASE_URL
       }
       await router.push(_route);
     }
+  };
+  restoreNavigation().catch(() => {
+    if (!signal?.aborted) console.warn('Could not restore the last route.');
   });
 
   return router;

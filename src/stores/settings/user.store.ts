@@ -11,6 +11,8 @@ import { clearProfile, profilePrefix, profileKey, readProfiles, writeProfile } f
 import { TraktService } from '~/services/trakt.service';
 import { useAuthSettingsStore, useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 
+import { readAccountKey } from '~/utils/browser/browser-storage.utils';
+
 type UserSettings = Record<string, UserSetting>;
 type UserStats = Record<string, TraktStats>;
 
@@ -104,9 +106,9 @@ export const useUserSettingsStore = defineStore(UserStoreConstants.Store, () => 
     const restored = await readProfiles(signal);
     if (signal?.aborted) return;
     Object.entries(restored).forEach(([key, settings]) => {
-      const slot = decodeURIComponent(key.slice(profilePrefix.length));
+      const slot = readAccountKey(key, profilePrefix);
       const username = settings?.user?.username;
-      if (!slot || slot === defaultUser || slot in Object.prototype || !settings) return;
+      if (!slot || slot === defaultUser || !settings) return;
       if (typeof username !== 'string' || !username || username === defaultUser || username in Object.prototype) return;
       if (username !== slot) {
         if (settings.user?.name !== slot || !auths.value?.[username]) return;

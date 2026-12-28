@@ -24,7 +24,7 @@ import { TraktService } from '~/services/trakt.service';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { BrandColors } from '~/styles/colors.style';
 import { sendMessage } from '~/utils/browser/browser-message.utils';
-import { storage } from '~/utils/browser/browser-storage.utils';
+import { isStorageRecord, storage } from '~/utils/browser/browser-storage.utils';
 import { debounce } from '~/utils/debounce.utils';
 import { newIcons, newThemeColor, oldIcons, oldThemeColor, replaceIcon, replaceMeta } from '~/utils/icons.utils';
 import { clearProxy } from '~/utils/vue.utils';
@@ -236,16 +236,16 @@ export const useExtensionSettingsStore = defineStore(ExtensionSettingsConstants.
   const restoreState = async () => {
     const restored = await storage.sync.get<ExtensionSettings>(ExtensionSettingsConstants.Store);
 
-    if (restored?.cacheRetention !== undefined) setRetention(restored.cacheRetention, false);
+    if (isStorageRecord(restored?.cacheRetention)) setRetention(restored.cacheRetention, false);
     if (restored?.enabledRoutes !== undefined) Object.assign(routeDictionary, restored.enabledRoutes);
     if (restored?.restoreRoute !== undefined) restoreRoute.value = restored.restoreRoute;
     if (restored?.restorePanel !== undefined) restorePanel.value = restored.restorePanel;
     if (restored?.loadListsPageSize !== undefined) loadListsPageSize.value = restored.loadListsPageSize;
     if (restored?.progressType !== undefined) progressType.value = restored.progressType;
     if (restored?.enableRatings !== undefined) enableRatings.value = restored.enableRatings;
-    if (restored?.loadLists !== undefined) {
+    if (isStorageRecord(restored?.loadLists)) {
       Object.entries(restored.loadLists).forEach(([key, value]) => {
-        setLoadLists(Object.values(value), key);
+        if (Array.isArray(value) || isStorageRecord(value)) setLoadLists(Object.values(value), key);
       });
     }
     if (restored?.loadingHysteresis !== undefined) loadingHysteresis.value = restored.loadingHysteresis;
@@ -259,7 +259,12 @@ export const useExtensionSettingsStore = defineStore(ExtensionSettingsConstants.
     if (restored?.actionDate !== undefined) Object.assign(actionDate, restored.actionDate);
     if (restored?.actionLists !== undefined) Object.assign(actionLists, restored.actionLists);
 
-    if (restored?.theme !== undefined) Object.assign(theme, restored.theme);
+    if (isStorageRecord(restored?.theme)) {
+      (['main', 'dark', 'darker', 'background'] as const).forEach(key => {
+        const color = restored.theme[key];
+        if (typeof color === 'string') theme[key] = color;
+      });
+    }
     if (restored?.iconAction !== undefined) iconAction.value = restored.iconAction;
 
     if (!chromeRuntimeId) routeDictionary[Route.Progress] = false;

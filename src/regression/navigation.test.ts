@@ -27,7 +27,9 @@ vi.mock('@dvcol/web-extension-utils/chrome/side-panel', () => ({ openPanel: vi.f
 vi.mock('@dvcol/web-extension-utils/chrome/tabs', () => ({ createTab: vi.fn() }));
 vi.mock('@dvcol/web-extension-utils/chrome/message', () => ({ sendMessageEvent: send, onMessageEvent: vi.fn() }));
 vi.mock('~/router/routes', () => ({ routes: ['calendar', 'history', 'search'].map(name => ({ name, path: `/${name}`, component: {} })) }));
-vi.mock('~/stores/app-state.store', () => ({ useAppStateStoreRefs: () => ({ waitAppReady: ref(Promise.resolve(true)) }) }));
+vi.mock('~/stores/app-state.store', () => ({
+  useAppStateStoreRefs: () => ({ waitAppReady: ref(Promise.resolve(true)), startupFailure: ref(undefined) }),
+}));
 vi.mock('~/stores/settings/auth.store', () => ({
   useAuthSettingsStoreRefs: () => ({
     waitAuthReady: {

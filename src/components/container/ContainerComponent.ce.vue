@@ -4,6 +4,8 @@ import {
   darkTheme,
   type GlobalThemeOverrides,
   lightTheme,
+  NButton,
+  NResult,
   NConfigProvider,
   NLoadingBarProvider,
   NMessageProvider,
@@ -15,6 +17,8 @@ import { computed, ref } from 'vue';
 import LoadingBarProvider from '~/components/container/LoadingBarProvider.vue';
 import MessageProvider from '~/components/container/MessageProvider.vue';
 import NotificationProvider from '~/components/container/NotificationProvider.vue';
+// The recovery screen must work before the locale bundle loads.
+import startupText from '~/i18n/en/common/startup.json';
 import { NavbarService } from '~/services/navbar.service';
 import { useAppStateStoreRefs } from '~/stores/app-state.store';
 import { useWatchingStoreRefs } from '~/stores/data/watching.store';
@@ -34,11 +38,13 @@ const override: GlobalThemeOverrides = {
 
 const { drawer, open, dropdown } = NavbarService;
 const { enabledRoutes, themeColors, brand } = useExtensionSettingsStoreRefs();
-const { root, floating, reverse } = useAppStateStoreRefs();
+const { root, floating, reverse, startupFailure } = useAppStateStoreRefs();
 const { isWatching } = useWatchingStoreRefs();
 
+const retryStartup = () => window.location.reload();
+
 const toRgb = (color?: string, alpha?: string) => {
-  if (!color) return;
+  if (!color || typeof color !== 'string') return;
   const { r, g, b } = hexToRgb(color);
   return `rgb(${r} ${g} ${b}${alpha ? ` / ${alpha}` : ''})`;
 };
@@ -61,7 +67,21 @@ const toRgb = (color?: string, alpha?: string) => {
     :data-brand="brand"
   >
     <NConfigProvider :theme="theme" :theme-overrides="override" abstract>
-      <AppComponent />
+      <main v-if="startupFailure" class="startup-recovery">
+        <NResult
+          role="alert"
+          status="warning"
+          :title="startupText.common__startup__title.message"
+          :description="startupText[`common__startup__${startupFailure}`].message"
+        >
+          <template #footer>
+            <NButton type="primary" @click="retryStartup">{{
+              startupText.common__startup__retry.message
+            }}</NButton>
+          </template>
+        </NResult>
+      </main>
+      <AppComponent v-else />
 
       <NLoadingBarProvider
         :to="root"
@@ -118,6 +138,14 @@ const toRgb = (color?: string, alpha?: string) => {
 @use '~/styles/base';
 @use '~/styles/mixin' as mixin;
 @use '~/styles/layout' as layout;
+
+.startup-recovery {
+  display: grid;
+  box-sizing: border-box;
+  min-height: 100%;
+  padding: 1.5rem;
+  place-items: center;
+}
 
 :host {
   display: flex;

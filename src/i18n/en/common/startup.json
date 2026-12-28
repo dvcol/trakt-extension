@@ -1,0 +1,26 @@
+{
+  "common__startup__title": {
+    "message": "Side Trakt couldn’t start",
+    "description": "Startup recovery heading"
+  },
+  "common__startup__invalid": {
+    "message": "Some saved data is unreadable. Your accounts have been left in storage.",
+    "description": "Shown when saved browser data is malformed"
+  },
+  "common__startup__unavailable": {
+    "message": "Your browser couldn’t read the saved settings. Check that site storage is available and try again.",
+    "description": "Shown when storage access fails"
+  },
+  "common__startup__timeout": {
+    "message": "Loading took too long. Check your connection and try again.",
+    "description": "Shown when startup has stalled"
+  },
+  "common__startup__failed": {
+    "message": "The app couldn’t finish loading. Try again to reopen this page.",
+    "description": "Shown for other startup errors"
+  },
+  "common__startup__retry": {
+    "message": "Try again",
+    "description": "Reload the current page and retry initialization"
+  }
+}
