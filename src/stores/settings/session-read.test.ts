@@ -1,5 +1,5 @@
 import { TraktApiResponseError } from '@dvcol/trakt-http-client/models';
-import { createPinia, disposePinia, setActivePinia } from 'pinia';
+import { createPinia, disposePinia, getActivePinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useAuthSettingsStore } from './auth.store';
@@ -229,9 +229,262 @@ describe('foreground session recovery', () => {
     expect(transport).not.toHaveBeenCalled();
   });
 
-  it('keeps error reporting for an unrelated History rejection', async () => {
+  const libraries = [
+    {
+      name: 'History',
+      load: (signal?: AbortSignal) => TraktService.history({ pagination: { page: 1, limit: 10 } }, false, signal),
+      body: [],
+      expected: { data: [], pagination: { page: 1, limit: 10, pageCount: 0, itemCount: 0 } },
+    },
+    { name: 'watched movies', load: (signal?: AbortSignal) => TraktService.progress.movie.watched(false, signal), body: [], expected: [] },
+    { name: 'collected movies', load: (signal?: AbortSignal) => TraktService.progress.movie.collection(false, signal), body: [], expected: [] },
+    {
+      name: 'watched shows',
+      load: (signal?: AbortSignal) => TraktService.progress.show.watched(31, undefined, signal),
+      body: { seasons: [] },
+      expected: { seasons: [] },
+    },
+    {
+      name: 'collected shows',
+      load: (signal?: AbortSignal) => TraktService.progress.show.collection(31, undefined, signal),
+      body: { seasons: [] },
+      expected: { seasons: [] },
+    },
+  ];
+
+  const pagination = { 'X-Pagination-Page': '1', 'X-Pagination-Page-Count': '0', 'X-Pagination-Limit': '10', 'X-Pagination-Item-Count': '0' };
+  const overnight = 12 * 60 * 60 * 1000;
+
+  describe.each(libraries)('$name', ({ load, body, expected }) => {
+    it.each(['expiry', '401'])('recreates the read once on %s and caches the result', async reason => {
+      expect.assertions(7);
+      vi.setSystemTime(Date.now() + (reason === 'expiry' ? overnight : 1000));
+      const refresh = vi.spyOn(TraktService, 'renewGrant').mockResolvedValue(grant('fresh'));
+      const requests: string[] = [];
+      const credentials: (string | null)[] = [];
+      const policies: (RequestCache | undefined)[] = [];
+      transport.mockImplementation(async (input, init) => {
+        requests.push(String(input));
+        policies.push(init?.cache);
+        const token = new Headers(init?.headers).get('authorization');
+        credentials.push(token);
+        if (token === 'Bearer first') return unauthorized();
+        return Response.json(body, { headers: pagination });
+      });
+      await expect(load()).resolves.toStrictEqual(expected);
+      await expect(load()).resolves.toStrictEqual(expected);
+      expect(credentials).toStrictEqual(reason === 'expiry' ? ['Bearer fresh'] : ['Bearer first', 'Bearer fresh']);
+      expect(new Set(requests).size).toBe(1);
+      expect(new Set(policies)).toStrictEqual(new Set(['no-store']));
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(ErrorService.errors).toHaveLength(0);
+    });
+
+    it('serves a saved result offline after local expiry', async () => {
+      expect.assertions(4);
+      transport.mockResolvedValueOnce(Response.json(body, { headers: pagination }));
+      await expect(load()).resolves.toStrictEqual(expected);
+      const refresh = vi.spyOn(TraktService, 'renewGrant').mockRejectedValue(new Error('offline'));
+      vi.setSystemTime(Date.now() + overnight);
+      await expect(load()).resolves.toStrictEqual(expected);
+      expect(refresh).not.toHaveBeenCalled();
+      expect(transport).toHaveBeenCalledTimes(1);
+    });
+
+    it('stops after the second rejection and exposes the session retry', async () => {
+      expect.assertions(5);
+      const refresh = vi.spyOn(TraktService, 'renewGrant').mockResolvedValue(grant('fresh'));
+      transport.mockImplementation(async () => unauthorized());
+      await expect(load()).rejects.toBeInstanceOf(TraktApiResponseError);
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(transport).toHaveBeenCalledTimes(2);
+      expect(useAuthSettingsStore().recovery).toBe('retry');
+      expect(ErrorService.errors).toHaveLength(0);
+    });
+
+    it('does not consult the previous app profile after an unrelated mount', async () => {
+      expect.assertions(2);
+      transport.mockResolvedValueOnce(Response.json(body, { headers: pagination }));
+      await load();
+      const other = createPinia();
+      setActivePinia(other);
+      try {
+        await expect(load()).rejects.toMatchObject({ name: 'AbortError' });
+        expect(transport).toHaveBeenCalledTimes(1);
+      } finally {
+        setActivePinia(pinia);
+        disposePinia(other);
+      }
+    });
+
+    it.each(['valid', 'expiry', '401'])('keeps the replacement view active after an earlier read with %s', async reason => {
+      expect.assertions(4);
+      vi.setSystemTime(Date.now() + (reason === 'expiry' ? overnight : 1000));
+      vi.spyOn(TraktService, 'renewGrant').mockResolvedValue(grant('renewed'));
+      const other = createPinia();
+      transport.mockImplementation(async (_input, init) => {
+        if (reason === '401' && new Headers(init?.headers).get('authorization') === 'Bearer first') return unauthorized();
+        return Response.json(body, { headers: pagination });
+      });
+      const pending = load();
+      setActivePinia(other);
+      try {
+        await expect(pending).resolves.toStrictEqual(expected);
+        expect(getActivePinia()).toBe(other);
+        await expect(load()).rejects.toMatchObject({ name: 'AbortError' });
+        expect(transport).toHaveBeenCalledTimes(reason === '401' ? 2 : 1);
+      } finally {
+        setActivePinia(pinia);
+        disposePinia(other);
+      }
+    });
+
+    it.each(['valid', 'expired'])('reuses the saved result after another view renews a %s local session', async state => {
+      expect.assertions(5);
+      transport.mockResolvedValueOnce(Response.json(body, { headers: pagination }));
+      await expect(load()).resolves.toStrictEqual(expected);
+      vi.setSystemTime(Date.now() + (state === 'expired' ? overnight : 1000));
+      const renewed = grant('other-view');
+      await storage.sync.set(key, { trakt: renewed });
+      const refresh = vi.spyOn(TraktService, 'renewGrant').mockRejectedValue(new Error('unexpected renewal'));
+      await expect(load()).resolves.toStrictEqual(expected);
+      expect(useAuthSettingsStore().auth?.trakt).toStrictEqual(renewed);
+      expect(refresh).not.toHaveBeenCalled();
+      expect(transport).toHaveBeenCalledTimes(1);
+    });
+
+    it('adopts the same account’s replacement before the first network read', async () => {
+      expect.assertions(4);
+      const renewed = grant('other-view');
+      await storage.sync.set(key, { trakt: renewed });
+      const refresh = vi.spyOn(TraktService, 'renewGrant').mockRejectedValue(new Error('unexpected renewal'));
+      const requests: (string | null)[] = [];
+      transport.mockImplementation(async (_input, init) => {
+        requests.push(new Headers(init?.headers).get('authorization'));
+        return Response.json(body, { headers: pagination });
+      });
+      await expect(load()).resolves.toStrictEqual(expected);
+      expect(useAuthSettingsStore().auth?.trakt).toStrictEqual(renewed);
+      expect(requests).toStrictEqual(['Bearer other-view']);
+      expect(refresh).not.toHaveBeenCalled();
+    });
+
+    it('renews a saved replacement that also expired overnight', async () => {
+      expect.assertions(5);
+      vi.setSystemTime(Date.now() + 3600000);
+      await storage.sync.set(key, { trakt: grant('other-view') });
+      vi.setSystemTime(Date.now() + overnight);
+      const refresh = vi.spyOn(TraktService, 'renewGrant').mockResolvedValue(grant('renewed'));
+      transport.mockResolvedValueOnce(Response.json(body, { headers: pagination }));
+      await expect(load()).resolves.toStrictEqual(expected);
+      expect(refresh).toHaveBeenCalledExactlyOnceWith('other-view');
+      expect(transport).toHaveBeenCalledTimes(1);
+      expect(new Headers(transport.mock.calls[0][1]?.headers).get('authorization')).toBe('Bearer renewed');
+      expect(useAuthSettingsStore().isAuthenticated).toBeTruthy();
+    });
+
+    it('limits recovery to one renewal when the saved replacement has expired and the read fails', async () => {
+      expect.assertions(4);
+      await storage.sync.set(key, { trakt: grant('other-view') });
+      vi.setSystemTime(Date.now() + overnight);
+      const refresh = vi.spyOn(TraktService, 'renewGrant').mockResolvedValue(grant('renewed'));
+      transport.mockImplementation(async () => unauthorized());
+      await expect(load()).rejects.toBeInstanceOf(TraktApiResponseError);
+      expect(refresh).toHaveBeenCalledExactlyOnceWith('other-view');
+      expect(transport).toHaveBeenCalledTimes(1);
+      expect(useAuthSettingsStore().recovery).toBe('retry');
+    });
+
+    it('counts a renewal that became necessary while waiting for the saved session', async () => {
+      expect.assertions(4);
+      const pending = { ...grant('other-view'), expires: Date.now() + 1000 };
+      await storage.sync.set(key, { trakt: pending });
+      const { get } = storage.sync;
+      let lookups = 0;
+      vi.spyOn(storage.sync, 'get').mockImplementation(async <Value>(name: string) => {
+        if (name === key) lookups += 1;
+        if (lookups === 2) vi.setSystemTime(pending.expires + 1000);
+        return get<Value>(name);
+      });
+      const refresh = vi.spyOn(TraktService, 'renewGrant').mockResolvedValue(grant('renewed'));
+      transport.mockImplementation(async () => unauthorized());
+      await expect(load()).rejects.toBeInstanceOf(TraktApiResponseError);
+      expect(refresh).toHaveBeenCalledExactlyOnceWith('other-view');
+      expect(transport).toHaveBeenCalledTimes(1);
+      expect(useAuthSettingsStore().recovery).toBe('retry');
+    });
+
+    it('does not start an uncached read after sign-out in another view', async () => {
+      expect.assertions(3);
+      await storage.sync.remove(key);
+      const refresh = vi.spyOn(TraktService, 'renewGrant');
+      await expect(load()).rejects.toMatchObject({ name: 'AbortError' });
+      expect(refresh).not.toHaveBeenCalled();
+      expect(transport).not.toHaveBeenCalled();
+    });
+
+    it('rejects saved results after another view signs out', async () => {
+      expect.assertions(4);
+      transport.mockResolvedValueOnce(Response.json(body, { headers: pagination }));
+      await expect(load()).resolves.toStrictEqual(expected);
+      vi.setSystemTime(Date.now() + overnight);
+      await storage.sync.remove(key);
+      const refresh = vi.spyOn(TraktService, 'renewGrant');
+      await expect(load()).rejects.toMatchObject({ name: 'AbortError' });
+      expect(refresh).not.toHaveBeenCalled();
+      expect(transport).toHaveBeenCalledTimes(1);
+    });
+
+    it('detaches during renewal while an activity read still needs it', async () => {
+      expect.assertions(4);
+      vi.setSystemTime(Date.now() + overnight);
+      const controller = new AbortController();
+      const started = Promise.withResolvers<void>();
+      const held = Promise.withResolvers<ReturnType<typeof grant>>();
+      const refresh = vi.spyOn(TraktService, 'renewGrant').mockImplementationOnce(() => {
+        started.resolve();
+        return held.promise;
+      });
+      transport.mockResolvedValueOnce(Response.json(activity));
+      const first = load(controller.signal);
+      await started.promise;
+      const second = TraktService.activity();
+      controller.abort();
+      try {
+        await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+      } finally {
+        held.resolve(grant('fresh'));
+      }
+      await expect(second).resolves.toStrictEqual(activity);
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(transport).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it.each(['expiry', '401'])('restores all library reads and the current activity together on %s', async reason => {
+    expect.assertions(5);
+    vi.setSystemTime(Date.now() + (reason === 'expiry' ? overnight : 1000));
+    const refresh = vi.spyOn(TraktService, 'renewGrant').mockResolvedValue(grant('fresh'));
+    const requests: string[] = [];
+    transport.mockImplementation(async (input, init) => {
+      if (new Headers(init?.headers).get('authorization') === 'Bearer first') return unauthorized();
+      const path = new URL(String(input)).pathname;
+      requests.push(path);
+      if (path.endsWith('/last_activities')) return Response.json(activity);
+      if (path.includes('/progress/')) return Response.json({ seasons: [] });
+      return Response.json([], { headers: pagination });
+    });
+    const combined = Promise.all([...libraries.map(({ load }) => load()), TraktService.activity()]);
+    await expect(combined).resolves.toStrictEqual([...libraries.map(({ expected }) => expected), activity]);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(new Set(requests).size).toBe(6);
+    expect(requests).toHaveLength(6);
+    expect(ErrorService.errors).toHaveLength(0);
+  });
+
+  it('keeps error reporting for a History service outage', async () => {
     expect.assertions(2);
-    transport.mockResolvedValueOnce(unauthorized());
+    transport.mockResolvedValueOnce(Response.json({}, { status: 503 }));
     await expect(TraktService.history({ pagination: { page: 1, limit: 10 } })).rejects.toBeInstanceOf(TraktApiResponseError);
     expect(ErrorService.errors).toHaveLength(1);
   });
@@ -294,10 +547,11 @@ describe('foreground session recovery', () => {
   });
 
   it('never retries a rejected mutation', async () => {
-    expect.assertions(3);
+    expect.assertions(4);
     const refresh = vi.spyOn(TraktService, 'renewGrant');
     transport.mockResolvedValueOnce(unauthorized());
     await expect(TraktService.checkin.cancel()).rejects.toBeInstanceOf(TraktApiResponseError);
+    expect(ErrorService.errors).toHaveLength(1);
     expect(transport).toHaveBeenCalledTimes(1);
     expect(refresh).not.toHaveBeenCalled();
   });
