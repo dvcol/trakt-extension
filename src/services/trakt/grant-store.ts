@@ -1,39 +1,24 @@
 import type { SettingsAuth } from '~/models/trakt-service.model';
 
 import { storage } from '~/utils/browser/browser-storage.utils';
+import { withStorageLock } from '~/utils/browser/storage-lock.utils';
 
 type Grant = NonNullable<SettingsAuth['trakt']>;
 type Renew = (token: string) => Promise<Grant>;
+type SignIn = { current: () => boolean; select: () => Promise<void> };
 type Change = (auth: SettingsAuth | undefined) => SettingsAuth | undefined;
 
 const SESSION_TIMEOUT = 15000;
 
-const locks = new Map<string, Promise<unknown>>();
 const unsaved = new Map<string, { before: Grant; after: Grant }>();
 const authPrefix = 'settings.auth.';
 const authKey = (account: string) => authPrefix + encodeURIComponent(account);
-
-/** Web Locks cover tabs and extension views. Older hosts still serialize clients in this document. */
-async function exclusive<Result>(name: string, operation: () => Promise<Result>, signal?: AbortSignal): Promise<Result> {
-  if (navigator.locks) return navigator.locks.request(name, { signal }, operation);
-  const previous = locks.get(name);
-  const current = Promise.allSettled(previous ? [previous] : []).then(() => {
-    if (signal?.aborted) throw new DOMException('Session wait cancelled', 'AbortError');
-    return operation();
-  });
-  locks.set(name, current);
-  try {
-    return await current;
-  } finally {
-    if (locks.get(name) === current) locks.delete(name);
-  }
-}
 
 const commitLock = (key: string) => `trakt-extension.commit.${key}`;
 
 /** Wait for any cancelled sign-in to finish restoring the previous grant. */
 function readAuth(key: string, signal?: AbortSignal) {
-  return exclusive(commitLock(key), () => storage.sync.get<SettingsAuth>(key), signal);
+  return withStorageLock(commitLock(key), () => storage.sync.get<SettingsAuth>(key), signal);
 }
 
 /** A login can be cancelled during the browser storage write. Only undo our own grant. */
@@ -47,18 +32,22 @@ async function undoSignIn(key: string, grant: Grant, previous?: SettingsAuth) {
 }
 
 /** Serialize only the storage commit. Signing out must not wait for a stuck token request. */
-async function changeAuth(account: string, change: Change, ownsLogin?: () => boolean) {
+async function changeAuth(account: string, change: Change, login?: SignIn) {
   const key = authKey(account);
-  return exclusive(commitLock(key), async () => {
+  return withStorageLock(commitLock(key), async () => {
     const current = await storage.sync.get<SettingsAuth>(key);
-    if (ownsLogin && !ownsLogin()) throw new DOMException('Sign-in cancelled', 'AbortError');
+    if (login && !login.current()) throw new DOMException('Sign-in cancelled', 'AbortError');
     const next = change(current);
     if (next === current) return current;
     if (next) await storage.sync.set(key, next);
     else await storage.sync.remove(key);
-    if (next?.trakt && ownsLogin && !ownsLogin()) {
-      await undoSignIn(key, next.trakt, current);
-      throw new DOMException('Sign-in cancelled', 'AbortError');
+    if (next?.trakt && login) {
+      try {
+        await login.select();
+      } catch (error) {
+        await undoSignIn(key, next.trakt, current);
+        throw error;
+      }
     }
     const pending = unsaved.get(key);
     if (pending && !sameGrant(next?.trakt, pending.before)) unsaved.delete(key);
@@ -135,7 +124,7 @@ async function rotate(account: string, grant: Grant, renew: Renew) {
 async function restoreAuth(account: string, renew: Renew) {
   const key = authKey(account);
   const waiter = new AbortController();
-  const task = exclusive(
+  const task = withStorageLock(
     `trakt-extension.rotate.${key}`,
     async () => {
       const saved = await readAuth(key, waiter.signal);
@@ -148,4 +137,4 @@ async function restoreAuth(account: string, renew: Renew) {
   return withSessionTimeout(task, () => waiter.abort());
 }
 
-export { authPrefix, changeAuth, expired, restoreAuth, SignInRequired, validToken, withSessionTimeout };
+export { authKey, authPrefix, changeAuth, expired, restoreAuth, SignInRequired, validToken, withSessionTimeout };

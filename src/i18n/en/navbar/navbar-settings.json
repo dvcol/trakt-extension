@@ -1,4 +1,16 @@
 {
+  "navbar__settings__selection_failed": {
+    "message": "Could not save your profile selection. Try again.",
+    "description": "Failed to save the selected account"
+  },
+  "navbar__settings__logout_failed": {
+    "message": "Could not finish signing out. Try again.",
+    "description": "Failed to clear the local session"
+  },
+  "navbar__settings__loading": {
+    "message": "Please wait for the profile to load.",
+    "description": "A profile is still loading"
+  },
   "navbar__settings__logout": {
     "message": "Sign out",
     "description": "Clear current session."

@@ -129,9 +129,14 @@ describe('web startup', () => {
     expect.assertions(3);
     const startup = new AbortController();
     const credentials = deferred<Record<string, never>>();
-    const read = vi.spyOn(storage.sync, 'getAll').mockReturnValueOnce(credentials.promise);
+    const reading = deferred<void>();
+    const read = vi.spyOn(storage.sync, 'getAll').mockImplementationOnce(() => {
+      reading.resolve();
+      return credentials.promise;
+    });
     const listen = vi.spyOn(TraktService, 'listen');
     const restoring = useAuthSettingsStore().initAuthStore(startup.signal);
+    await reading.promise;
     expect(read).toHaveBeenCalledWith('settings.auth.');
 
     startup.abort();

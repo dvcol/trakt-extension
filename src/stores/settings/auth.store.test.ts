@@ -390,8 +390,9 @@ describe('recovering the selected session', () => {
     const started = Promise.withResolvers<void>();
     const gate = Promise.withResolvers<void>();
     const write = storage.sync.set;
-    vi.spyOn(storage.sync, 'set').mockImplementationOnce(async (...args) => {
+    vi.spyOn(storage.sync, 'set').mockImplementation(async (...args) => {
       await write(...args);
+      if (args[0] !== key) return;
       started.resolve();
       await gate.promise;
     });
