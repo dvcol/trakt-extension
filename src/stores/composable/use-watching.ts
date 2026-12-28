@@ -1,8 +1,6 @@
-import { elapsedTime } from '@dvcol/common-utils/common/date';
-
 import { useDialog } from 'naive-ui';
 
-import { computed, onBeforeMount, ref, watch } from 'vue';
+import { computed, onActivated, onBeforeMount, onDeactivated, ref, watch } from 'vue';
 
 import type { TraktApiIds, TraktCheckinRequest } from '@dvcol/trakt-http-client/models';
 import type { Ref } from 'vue';
@@ -19,44 +17,59 @@ export const isWatchingMovie = (watching: Watching): watching is Extract<Watchin
 export const isWatchingShow = (watching: Watching): watching is Extract<Watching, { type: 'episode' }> => watching.type === 'episode';
 
 export const useWatchingProgress = (watching: Ref<Watching | undefined>) => {
-  const now = ref(new Date());
-
-  const elapsed = computed(() => {
-    if (!watching.value) return 0;
-    if (!watching.value.started_at) return 0;
-    return elapsedTime(now.value, new Date(watching.value.started_at));
-  });
-
+  const active = ref(false);
+  const now = ref(Date.now());
+  const start = computed(() => watching.value && Date.parse(watching.value.started_at));
+  const end = computed(() => watching.value && Date.parse(watching.value.expires_at));
   const duration = computed(() => {
-    if (!watching.value) return 0;
-    if (!watching.value.started_at) return 0;
-    if (!watching.value.expires_at) return 0;
-    return elapsedTime(new Date(watching.value.expires_at), new Date(watching.value.started_at));
+    if (start.value === undefined || end.value === undefined) return 0;
+    const seconds = (end.value - start.value) / 1000;
+    return seconds > 0 ? seconds : 0;
+  });
+  const elapsed = computed(() => {
+    if (!duration.value || start.value === undefined) return 0;
+    return Math.min(duration.value, Math.max(0, (now.value - start.value) / 1000));
+  });
+  const progress = computed(() => (duration.value ? (elapsed.value / duration.value) * 100 : 0));
+
+  function activate() {
+    active.value = true;
+  }
+  onBeforeMount(activate);
+  onActivated(activate);
+  onDeactivated(() => {
+    active.value = false;
   });
 
-  const progress = computed(() => {
-    if (!duration.value) return 0;
-    if (!elapsed.value) return 0;
-    return (elapsed.value / duration.value) * 100;
-  });
+  // Polls can replace the record without changing its window. Only a visible panel needs a clock.
+  watch(
+    [active, start, end],
+    ([mounted, from, until], _, onCleanup) => {
+      if (!mounted || from === undefined || until === undefined || !(until > from)) return;
+      let interval: ReturnType<typeof setInterval> | undefined;
+      const tick = () => {
+        now.value = Date.now();
+        if (now.value >= until) clearInterval(interval);
+      };
+      const sync = () => {
+        clearInterval(interval);
+        if (document.hidden) return;
+        tick();
+        if (now.value < until) interval = setInterval(tick, 1000);
+      };
 
-  const interval: Ref<ReturnType<typeof setInterval> | undefined> = ref();
+      document.addEventListener('visibilitychange', sync);
+      window.addEventListener('pageshow', sync);
+      onCleanup(() => {
+        clearInterval(interval);
+        document.removeEventListener('visibilitychange', sync);
+        window.removeEventListener('pageshow', sync);
+      });
+      sync();
+    },
+    { flush: 'sync' },
+  );
 
-  onBeforeMount(() => {
-    watch(
-      watching,
-      value => {
-        if (value) {
-          interval.value = setInterval(() => {
-            now.value = new Date();
-          }, 1000);
-        } else if (interval.value) {
-          clearInterval(interval.value);
-        }
-      },
-      { immediate: true },
-    );
-  });
   return { elapsed, duration, progress };
 };
 
