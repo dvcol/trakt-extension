@@ -453,8 +453,12 @@ onMounted(() => {
       if (_showId !== undefined) {
         fetchShow(_showId, force);
         fetchShowSeasons(_showId, force);
-        fetchShowProgress(_showId, { force });
-        fetchShowCollectionProgress(_showId, { force });
+        fetchShowProgress(_showId, { force }).catch(() =>
+          Logger.warn('Unable to refresh show progress'),
+        );
+        fetchShowCollectionProgress(_showId, { force }).catch(() =>
+          Logger.warn('Unable to refresh show collection'),
+        );
 
         if (_seasonNb !== undefined) {
           fetchShowSeasonEpisodes(_showId, _seasonNb, force);

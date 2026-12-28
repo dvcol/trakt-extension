@@ -1,24 +1,18 @@
 import { defineStore, storeToRefs } from 'pinia';
 
-import { reactive, watch } from 'vue';
+import { reactive } from 'vue';
 
 import type { BaseCacheOption } from '@dvcol/base-http-client';
-import type {
-  TraktCollectionProgress,
-  TraktCollectionProgressEpisode,
-  TraktEpisodeExtended,
-  TraktEpisodeShort,
-  TraktSeasonExtended,
-  TraktShowExtended,
-  TraktWatchedProgress,
-  TraktWatchedProgressEpisode,
-} from '@dvcol/trakt-http-client/models';
+import type { TraktEpisodeExtended, TraktEpisodeShort, TraktSeasonExtended, TraktShowExtended } from '@dvcol/trakt-http-client/models';
 
-import { type SeasonProgress, type ShowProgress, ShowProgressType } from '~/models/list-scroll.model';
+import type { ProgressShow } from '~/models/progress-snapshot.model';
+
+import { type SeasonProgress, type ShowProgress, type ShowProgressTypes, ShowProgressType } from '~/models/list-scroll.model';
 import { ErrorService } from '~/services/error.service';
 import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
 import { TraktService } from '~/services/trakt.service';
+import { useProgressSnapshots } from '~/stores/composable/use-progress-snapshots';
 import { useSimklStore, useSimklStoreRefs } from '~/stores/data/simkl.store';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { parseInstant } from '~/utils/date.utils';
@@ -31,9 +25,6 @@ type ShowDictionary = Record<string, TraktShowExtended>;
 type ShowSeasonDictionary = Record<string, ShowSeasons>;
 type ShowSeasonEpisodesDictionary = Record<string, Record<number, TraktEpisodeShort[]>>;
 type ShowEpisodeDictionary = Record<string, Record<number, Record<number, TraktEpisodeExtended>>>;
-type ShowWatchedProgressDictionary = Record<string, TraktWatchedProgress>;
-type ShowCollectionProgressDictionary = Record<string, TraktCollectionProgress>;
-
 type LoadingDictionary = Record<string, boolean>;
 type SeasonEpisodesLoadingDictionary = Record<string, Record<number, boolean>>;
 type EpisodeLoadingDictionary = Record<string, Record<number, Record<number, boolean>>>;
@@ -41,16 +32,8 @@ type EpisodeLoadingDictionary = Record<string, Record<number, Record<number, boo
 type SeasonEpisodesErrorDictionary = Record<string, Record<number, ErrorCount>>;
 type EpisodeErrorDictionary = Record<string, Record<number, Record<number, ErrorCount>>>;
 
-const parseProgressDate = (
-  progress: TraktWatchedProgress | TraktCollectionProgress | TraktWatchedProgressEpisode | TraktCollectionProgressEpisode,
-): Date | undefined => {
-  if ('last_watched_at' in progress) return parseInstant(progress.last_watched_at);
-  if ('last_collected_at' in progress) return parseInstant(progress.last_collected_at);
-  if ('collected_at' in progress && progress.completed === true) return parseInstant(progress.collected_at);
-  return undefined;
-};
-
-const watchProgressToListProgress = (progress: TraktWatchedProgress | TraktCollectionProgress, id: string | number): ShowProgress => {
+const watchProgressToListProgress = (progress: ProgressShow, id: string | number, type: ShowProgressTypes): ShowProgress => {
+  const watched = type === ShowProgressType.Watched;
   let completed: ShowProgress['completed'] = 0;
   let aired: ShowProgress['aired'] = 0;
   let lastAired: ShowProgress['lastAired'];
@@ -58,8 +41,8 @@ const watchProgressToListProgress = (progress: TraktWatchedProgress | TraktColle
   const result = {
     id,
     ...progress,
-    type: 'last_watched_at' in progress ? ShowProgressType.Watched : ShowProgressType.Collection,
-    date: parseProgressDate(progress),
+    type,
+    date: parseInstant(watched ? progress.last_watched_at : progress.last_collected_at),
     seasons: progress.seasons.map(season => {
       if (season.number > 0) {
         if (season.completed) completed += season.completed;
@@ -73,7 +56,7 @@ const watchProgressToListProgress = (progress: TraktWatchedProgress | TraktColle
       };
 
       _season.episodes = season.episodes.map(episode => {
-        const date = parseProgressDate(episode);
+        const date = episode.completed ? parseInstant(watched ? episode.last_watched_at : episode.collected_at) : undefined;
         if (date && (!_season.date || date > _season.date)) _season.date = date;
         return { ...episode, date };
       });
@@ -98,43 +81,35 @@ export const useShowStore = defineStore('data.show', () => {
   const showsSeasons = reactive<ShowSeasonDictionary>({});
   const showsSeasonEpisodes = reactive<ShowSeasonEpisodesDictionary>({});
   const showsEpisodes = reactive<ShowEpisodeDictionary>({});
-  const showsWatchedProgress = reactive<ShowWatchedProgressDictionary>({});
-  const showsCollectionProgress = reactive<ShowCollectionProgressDictionary>({});
+  const watched = useProgressSnapshots({
+    label: 'show progress',
+    read: (id, options, signal) => TraktService.progress.show.watched(id, options, signal),
+  });
+  const collected = useProgressSnapshots({
+    label: 'show collection progress',
+    read: (id, options, signal) => TraktService.progress.show.collection(id, options, signal),
+  });
 
   const showsLoading = reactive<LoadingDictionary>({});
   const showsSeasonsLoading = reactive<LoadingDictionary>({});
   const showsSeasonEpisodesLoading = reactive<SeasonEpisodesLoadingDictionary>({});
   const showsEpisodesLoading = reactive<EpisodeLoadingDictionary>({});
-  const showWatchedProgressLoading = reactive<LoadingDictionary>({});
-  const showCollectionProgressLoading = reactive<LoadingDictionary>({});
-
   const showsError = reactive<ErrorDictionary>({});
   const showsSeasonsError = reactive<ErrorDictionary>({});
   const showsSeasonEpisodesError = reactive<SeasonEpisodesErrorDictionary>({});
   const showsEpisodesError = reactive<EpisodeErrorDictionary>({});
-  const showWatchedProgressError = reactive<ErrorDictionary>({});
-  const showCollectionProgressError = reactive<ErrorDictionary>({});
-
   ErrorService.registerDictionary('show', {
     shows: showsError,
     seasons: showsSeasonsError,
     seasonEpisodes: showsSeasonEpisodesError,
     episodes: showsEpisodesError,
-    watched: showWatchedProgressError,
-    collected: showCollectionProgressError,
+    watched: watched.errors,
+    collected: collected.errors,
   });
 
-  const clearShowWatchedProgress = () => clearProxy(showsWatchedProgress);
-
   const clearProgressState = () => {
-    clearShowWatchedProgress();
-    clearProxy(showsCollectionProgress);
-
-    clearProxy(showWatchedProgressLoading);
-    clearProxy(showCollectionProgressLoading);
-
-    clearProxy(showWatchedProgressError);
-    clearProxy(showCollectionProgressError);
+    watched.clear();
+    collected.clear();
   };
 
   const clearState = () => {
@@ -158,7 +133,7 @@ export const useShowStore = defineStore('data.show', () => {
 
   const { simklEnabled } = useSimklStoreRefs();
   const { fetchShow: fetchSimklShow, fetchAnime: fetchSimklAnime } = useSimklStore();
-  const { user, isAuthenticated } = useAuthSettingsStoreRefs();
+  const { isAuthenticated } = useAuthSettingsStoreRefs();
   const fetchShow = async (id: string, force?: boolean) => {
     if (!isAuthenticated.value) {
       Logger.error('Cannot fetch show, user is not authenticated');
@@ -191,55 +166,8 @@ export const useShowStore = defineStore('data.show', () => {
     }
   };
 
-  const fetchShowProgress = async (id: string, cacheOption?: BaseCacheOption) => {
-    if (!isAuthenticated.value) {
-      Logger.error('Cannot fetch show progress, user is not authenticated');
-      return;
-    }
-    if (showWatchedProgressLoading[id]) {
-      Logger.warn('Already fetching show progress', id);
-      return;
-    }
-
-    Logger.debug('Fetching Show Progress', id);
-
-    showWatchedProgressLoading[id] = true;
-    try {
-      showsWatchedProgress[id] = await TraktService.progress.show.watched(id, cacheOption);
-      delete showWatchedProgressError[id];
-    } catch (e) {
-      Logger.error('Failed to fetch show progress', id);
-      showWatchedProgressError[id] = ErrorCount.fromDictionary(showWatchedProgressError, id, e);
-      throw e;
-    } finally {
-      showWatchedProgressLoading[id] = false;
-    }
-  };
-
-  const fetchShowCollectionProgress = async (id: string, cacheOption?: BaseCacheOption) => {
-    if (!isAuthenticated.value) {
-      Logger.error('Cannot fetch show collection progress, user is not authenticated');
-      return;
-    }
-    if (showCollectionProgressLoading[id]) {
-      Logger.warn('Already fetching show collection progress', id);
-      return;
-    }
-
-    Logger.debug('Fetching Show Collection Progress', id);
-
-    showCollectionProgressLoading[id] = true;
-    try {
-      showsCollectionProgress[id] = await TraktService.progress.show.collection(id, cacheOption);
-      delete showCollectionProgressError[id];
-    } catch (e) {
-      Logger.error('Failed to fetch show collection progress', id);
-      showCollectionProgressError[id] = ErrorCount.fromDictionary(showCollectionProgressError, id, e);
-      throw e;
-    } finally {
-      showCollectionProgressLoading[id] = false;
-    }
-  };
+  const fetchShowProgress = (id: string, options?: BaseCacheOption) => watched.load(id, options);
+  const fetchShowCollectionProgress = (id: string, options?: BaseCacheOption) => collected.load(id, options);
 
   const fetchShowSeasons = async (id: string, force?: boolean) => {
     if (!isAuthenticated.value) {
@@ -363,24 +291,23 @@ export const useShowStore = defineStore('data.show', () => {
     return showsEpisodes[id.toString()]?.[season]?.[episode];
   };
 
-  const getShowProgressLoading = (id: number | string) => showWatchedProgressLoading[id.toString()];
+  const getShowProgressLoading = (id: number | string) => watched.loading(String(id));
   const getShowWatchedProgress = (id: number | string) => {
-    const progress = showsWatchedProgress[id.toString()];
+    const progress = watched.get(String(id));
     if (!progress) return undefined;
-    return watchProgressToListProgress(progress, id);
+    return watchProgressToListProgress(progress, id, ShowProgressType.Watched);
   };
 
-  const getShowCollectionLoading = (id: number | string) => showCollectionProgressLoading[id.toString()];
+  const getShowCollectionLoading = (id: number | string) => collected.loading(String(id));
   const getShowCollectionProgress = (id: number | string) => {
-    const progress = showsCollectionProgress[id.toString()];
+    const progress = collected.get(String(id));
     if (!progress) return undefined;
-    return watchProgressToListProgress(progress, id);
+    return watchProgressToListProgress(progress, id, ShowProgressType.Collection);
   };
 
-  const initShowStore = () => {
-    watch(user, () => {
-      clearProgressState();
-    });
+  const initShowStore = (signal?: AbortSignal) => {
+    watched.init(signal);
+    collected.init(signal);
   };
 
   return {
@@ -405,7 +332,7 @@ export const useShowStore = defineStore('data.show', () => {
     getShowProgressLoading,
     getShowCollectionProgress,
     getShowCollectionLoading,
-    clearShowWatchedProgress,
+    clearShowWatchedProgress: watched.clear,
   };
 });
 
