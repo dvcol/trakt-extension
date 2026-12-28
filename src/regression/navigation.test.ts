@@ -296,11 +296,6 @@ describe('navigation and Chrome selections', () => {
     await addSelection('other movie');
     const route = await storage.local.get(RouterStorageKey.LastRoute);
     const history = await storage.local.get('data.search.history');
-    expect({ route, history }).toStrictEqual(
-      expectedOutcome({
-        baseline: { route: { name: 'search', query: { search: 'other movie' } }, history: undefined },
-        target: { route: original, history: ['other movie', 'first movie'] },
-      }),
-    );
+    expect({ route, history }).toStrictEqual({ route: original, history: ['other movie', 'first movie'] });
   });
 });

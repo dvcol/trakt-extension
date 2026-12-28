@@ -15,7 +15,14 @@ import { ErrorService } from '~/services/error.service';
 import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
 
-import { minSearchLength, recentSearches, rememberSearches, searchHistoryKey, type SearchEdit } from '~/services/search-history';
+import {
+  minSearchLength,
+  observeSearchHistory,
+  recentSearches,
+  rememberSearches,
+  searchHistoryKey,
+  type SearchEdit,
+} from '~/services/search-history';
 import { TraktService } from '~/services/trakt.service';
 import { libraryPreferences } from '~/stores/composable/library-preferences';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
@@ -90,6 +97,39 @@ export const useSearchStore = defineStore(SearchStoreConstants.Store, () => {
   const history = ref<Set<string>>(new Set());
 
   let historyOwner = new AbortController();
+  let stopObserving: (() => void) | undefined;
+  let historyRevision = 0;
+  let localWrite: { titles: readonly string[]; signal: AbortSignal } | undefined;
+
+  function sameTitles(titles: readonly string[], value: unknown) {
+    return Array.isArray(value) && value.length === titles.length && titles.every((title, index) => title === value[index]);
+  }
+
+  function historyChanged(value: unknown) {
+    // A view handles its own save, including cancellation. Other events can arrive before its notification.
+    if (localWrite && sameTitles(localWrite.titles, value)) {
+      localWrite = undefined;
+      return;
+    }
+    return refreshHistory();
+  }
+
+  // Notifications can arrive late. Read the committed array instead of replaying the event payload.
+  async function refreshHistory() {
+    if (disposed) return;
+    const pending = localWrite;
+    const { signal } = historyOwner;
+    historyRevision += 1;
+    const request = historyRevision;
+    try {
+      const saved = await readWithDeadline(() => storage.local.get<unknown>(searchHistoryKey), signal, 3000);
+      if (pending?.signal.aborted && sameTitles(pending.titles, saved)) return;
+      if (!signal.aborted && request === historyRevision) history.value = new Set(recentSearches(saved));
+    } catch {
+      if (!signal.aborted) Logger.warn('Unable to refresh search history');
+    }
+  }
+
   let blur: ReturnType<typeof setTimeout> | undefined;
   const blurred: SearchEdit[] = [];
 
@@ -114,13 +154,27 @@ export const useSearchStore = defineStore(SearchStoreConstants.Store, () => {
 
   async function saveHistory(values: SearchEdit[]) {
     const { signal } = historyOwner;
+    let started: number | undefined;
+    let writing: readonly string[] | undefined;
     try {
-      const entries = await rememberSearches(values, signal);
+      const entries = await rememberSearches(values, signal, (titles, previous) => {
+        started = historyRevision;
+        writing = titles;
+        // Chrome may omit the title notification when only the timestamps change.
+        localWrite = sameTitles(titles, previous) ? undefined : { titles, signal };
+      });
       if (entries && !signal.aborted) {
-        history.value = new Set(entries);
+        if (started === historyRevision) {
+          historyRevision += 1;
+          history.value = new Set(entries);
+        } else {
+          // A notification raced this save. The stored value decides whether it was a new edit or a removal.
+          await refreshHistory();
+        }
         return true;
       }
     } catch (error) {
+      if (localWrite?.titles === writing) localWrite = undefined;
       if (!signal.aborted) Logger.warn('Unable to save search history', error);
     }
   }
@@ -159,6 +213,7 @@ export const useSearchStore = defineStore(SearchStoreConstants.Store, () => {
 
   async function restoreState(signal?: AbortSignal) {
     const started = revision;
+    const restoring = history.value;
     const [state, savedHistory, last] = await Promise.all([
       readPreference<SearchPreferences>(SearchStoreConstants.Store, signal),
       readPreference<string[]>(searchHistoryKey, signal),
@@ -170,7 +225,7 @@ export const useSearchStore = defineStore(SearchStoreConstants.Store, () => {
     query.value = state?.query === true;
     if (state?.pageSize && Number.isSafeInteger(state.pageSize) && state.pageSize > 0 && state.pageSize <= PageSize.p1000)
       pageSize.value = state.pageSize;
-    history.value = new Set(recentSearches(savedHistory));
+    if (restoring === history.value) history.value = new Set(recentSearches(savedHistory));
 
     if (
       typeof last?.value === 'string' &&
@@ -234,6 +289,8 @@ export const useSearchStore = defineStore(SearchStoreConstants.Store, () => {
 
   function dispose() {
     disposed = true;
+    stopObserving?.();
+    stopObserving = undefined;
     cancelHistory();
     lifetime?.removeEventListener('abort', dispose);
     resetResults();
@@ -271,6 +328,11 @@ export const useSearchStore = defineStore(SearchStoreConstants.Store, () => {
     if (disposed || ready || signal?.aborted) return;
     lifetime = signal;
     lifetime?.addEventListener('abort', dispose, { once: true });
+    try {
+      stopObserving ??= observeSearchHistory(historyChanged);
+    } catch {
+      Logger.warn('Unable to watch search history');
+    }
     await restoreState(signal);
     if (!disposed) ready = true;
   };
