@@ -17,6 +17,7 @@ const decimalId = z
     return Number.isSafeInteger(numeric) ? numeric : value;
   });
 const historyId = z.union([z.int().positive(), decimalId]);
+const singleViewing = z.strictObject({ ids: z.tuple([historyId]) });
 type HistoryId = z.infer<typeof historyId>;
 
 const play = {
@@ -87,4 +88,14 @@ function parseHistoryPage(value: unknown, query: TraktHistoryGetQuery, loaded?: 
   if (parsed.success && validHistoryPage(parsed.data, query, loaded)) return parsed.data;
 }
 
-export { comparePlayTime, parseHistoryPage, validHistoryPage, type HistoryId, type HistoryPage, type HistoryPlay, type LoadedHistory };
+export {
+  historyId,
+  singleViewing,
+  comparePlayTime,
+  parseHistoryPage,
+  validHistoryPage,
+  type HistoryId,
+  type HistoryPage,
+  type HistoryPlay,
+  type LoadedHistory,
+};
