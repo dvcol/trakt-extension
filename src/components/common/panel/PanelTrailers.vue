@@ -27,18 +27,21 @@ const onTouchStart = (e: TouchEvent) => {
 };
 
 const onTouchEnd = (e: TouchEvent) => {
-  const _touchStart = touchStart.value?.targetTouches?.[0];
-  const _touchEnd = e.changedTouches?.[0];
-  if (!_touchStart) return;
+  const start = touchStart.value?.targetTouches?.[0];
+  const end = e.changedTouches?.[0];
   touchStart.value = undefined;
+  if (!start || !end) return;
   const _ref = carouselRef.value;
   if (!_ref) return;
   const { clientWidth, clientHeight } = _ref.$el || {};
-  const swipe = handleSwipeLeftRight(_touchStart, _touchEnd, {
-    vertical: clientHeight ? Math.min(clientHeight / 2, 200) : 200,
-    left: clientWidth ? Math.min(clientWidth / 2, 100) : 100,
-    right: clientWidth ? Math.min(clientWidth / 2, 100) : 100,
-  });
+  const swipe = handleSwipeLeftRight(
+    { start, end },
+    {
+      vertical: clientHeight ? Math.min(clientHeight / 2, 200) : 200,
+      left: clientWidth ? Math.min(clientWidth / 2, 100) : 100,
+      right: clientWidth ? Math.min(clientWidth / 2, 100) : 100,
+    },
+  );
   if (!swipe) return;
   if (swipe === SwipeDirection.Right) _ref.next();
   if (swipe === SwipeDirection.Left) _ref.prev();

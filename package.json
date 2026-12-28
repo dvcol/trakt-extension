@@ -71,12 +71,12 @@
     "release:changelog": "extract-changelog-release"
   },
   "dependencies": {
-    "@dvcol/base-http-client": "^1.16.1",
-    "@dvcol/common-utils": "^1.21.1",
-    "@dvcol/simkl-http-client": "^1.1.8",
-    "@dvcol/tmdb-http-client": "^1.3.10",
+    "@dvcol/base-http-client": "1.16.2",
+    "@dvcol/common-utils": "1.34.0",
+    "@dvcol/simkl-http-client": "1.1.8",
+    "@dvcol/tmdb-http-client": "1.3.10",
     "@dvcol/trakt-http-client": "^1.7.0",
-    "@dvcol/web-extension-utils": "^3.5.1",
+    "@dvcol/web-extension-utils": "3.5.3",
     "@leeoniya/ufuzzy": "^1.0.14",
     "naive-ui": "^2.40.1",
     "pinia": "^2.2.4",

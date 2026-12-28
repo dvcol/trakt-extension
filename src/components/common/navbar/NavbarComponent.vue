@@ -162,18 +162,22 @@ const handleSwipeDirection = (swipe: SwipeDirections) => {
 };
 
 const onTouchEnd = (e: TouchEvent) => {
-  const _start = touchStart.value?.targetTouches?.[0];
-  const _end = e.changedTouches?.[0];
-
-  if (!_start || !_end) return;
+  const start = touchStart.value?.targetTouches?.[0];
+  const end = e.changedTouches?.[0];
+  if (!start || !end) return;
 
   const { clientWidth } = navElement.value || {};
-  const swipe = handleSwipe(_start, _end, {
-    vertical: Header.totalHeight,
-    up: Header.navbarHeight,
-    left: clientWidth ? Math.min(clientWidth / 2, 200) : 200,
-    right: clientWidth ? Math.min(clientWidth / 2, 200) : 200,
-  });
+  const swipe = handleSwipe(
+    { start, end },
+    {
+      vertical: Header.totalHeight,
+      up: Header.navbarHeight,
+      // Keep the drawer responsive to short downward gestures.
+      down: 0,
+      left: clientWidth ? Math.min(clientWidth / 2, 200) : 200,
+      right: clientWidth ? Math.min(clientWidth / 2, 200) : 200,
+    },
+  );
 
   if (swipe) handleSwipeDirection(swipe);
 

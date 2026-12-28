@@ -67,21 +67,20 @@ export class TraktChromeCacheStore<T> extends ChromeCacheStore<T> {
     });
   }
 
-  async get(key: string) {
-    const restored = await this.store.get<CacheStoreEntity<T>>(`${this.prefix}:${key}`);
+  override async get(key: string) {
+    const restored = await super.get(key);
     if (restored?.type === 'response') {
       restored.value = parseFlatResponse(restored.value as FlatResponse) as T;
     }
     return restored;
   }
 
-  async set(key: string, value: CacheStoreEntity<T>) {
+  override async set(key: string, value: CacheStoreEntity<T>) {
     if (value.value instanceof Response) {
       value.type = 'response';
       value.value = (await flattenResponse(value.value)) as T;
     }
-    await this.store.set(`${this.prefix}:${key}`, value);
-    return this;
+    return super.set(key, value);
   }
 }
 
