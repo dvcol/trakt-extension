@@ -111,7 +111,10 @@ export const watchUserChange = ({
 };
 
 /** Invalidate uncommitted input when the underlying view or its owner changes. */
-export const useDebouncedSearch = (search: Ref<string>, { reset, delay = 350 }: { reset: WatchSource[]; delay?: number }) => {
+export const useDebouncedSearch = (
+  search: Ref<string>,
+  { reset, delay = 350, minimum = 0 }: { reset: WatchSource[]; delay?: number; minimum?: number },
+) => {
   const draft = ref(search.value);
   const revision = ref(0);
   const invalidate = () => {
@@ -134,25 +137,34 @@ export const useDebouncedSearch = (search: Ref<string>, { reset, delay = 350 }: 
     return {
       key,
       value: draft.value,
-      'onUpdate:value': (value: string) => {
-        if (key === revision.value) draft.value = value;
+      'onUpdate:value': (value: string | null) => {
+        if (key === revision.value) draft.value = value ?? '';
       },
     };
   });
 
+  const commit = (value = draft.value) => {
+    draft.value = value;
+    if (search.value === value) return false;
+    search.value = value;
+    return true;
+  };
+
   watch(
-    draft,
-    (value, _previous, cleanup) => {
+    [draft, search],
+    ([value], _previous, cleanup) => {
       if (value === search.value) return;
-      const timer = setTimeout(() => {
+      if (value.trim().length < minimum) {
         search.value = value;
-      }, delay);
+        return;
+      }
+      const timer = setTimeout(() => commit(value), delay);
       cleanup(() => clearTimeout(timer));
     },
     { flush: 'sync' },
   );
 
-  return { draft, input };
+  return { draft, input, commit };
 };
 
 export const defaultDebounceLoadingDelay = 250;
