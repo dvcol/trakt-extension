@@ -1,7 +1,8 @@
-import { createPinia, disposePinia, setActivePinia } from 'pinia';
+import { LogLevel } from '@dvcol/common-utils/common/logger';
+import { createPinia, disposePinia, getActivePinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { deferred, expectedOutcome, inspectRequest } from './fixtures';
+import { deferred, inspectRequest } from './fixtures';
 
 import type { Pinia } from 'pinia';
 
@@ -12,6 +13,7 @@ import { useWatchingStore } from '~/stores/data/watching.store';
 import { useRouterStore } from '~/stores/router.store';
 import { useAuthSettingsStore } from '~/stores/settings/auth.store';
 import { useBadgeStore } from '~/stores/settings/badge.store';
+import { useExtensionSettingsStore } from '~/stores/settings/extension.store';
 import { useLogStore } from '~/stores/settings/log.store';
 import { sendMessage } from '~/utils/browser/browser-message.utils';
 import { storage } from '~/utils/browser/browser-storage.utils';
@@ -37,21 +39,9 @@ async function readiness() {
   return { authReady, appReady, authenticated: auth.isAuthenticated };
 }
 
-/** Only classify a parse error when the storage read itself failed with that error. */
 async function boot() {
-  const reads = vi.spyOn(storage.sync, 'get');
-  try {
-    await initServices({ web: true });
-    return 'ready';
-  } catch (error) {
-    if (error instanceof SyntaxError) {
-      const failedRead = reads.mock.settledResults.some(read => read.type === 'rejected' && read.value === error);
-      if (failedRead) return 'invalid storage';
-      throw error;
-    }
-    if (error instanceof Error) return error.message;
-    throw error;
-  }
+  await initServices({ web: true });
+  return (await readiness()).appReady ? 'ready' : 'pending';
 }
 
 /** Seed web storage before the auth store reads the last profile. */
@@ -105,9 +95,14 @@ describe('web startup', () => {
     expect.assertions(4);
     const startup = new AbortController();
     const settings = deferred<undefined>();
-    const read = vi.spyOn(storage.sync, 'get').mockReturnValueOnce(settings.promise);
+    const reading = deferred<void>();
+    const read = vi.spyOn(storage.sync, 'get').mockImplementationOnce(() => {
+      reading.resolve();
+      return settings.promise;
+    });
     const subscribe = vi.spyOn(storage.sync, 'listen');
     const booting = initServices({ web: true }, startup.signal);
+    await reading.promise;
     expect(read).toHaveBeenCalledWith('settings.logs');
 
     startup.abort();
@@ -223,15 +218,225 @@ describe('web startup', () => {
   });
 
   it('#216 permits recovery from unreadable local storage', async () => {
-    expect.assertions(1);
+    expect.assertions(3);
     localStorage.setItem('trakt-sync-storage', '{');
     const result = await boot();
-    expect({ result, ...(await readiness()) }).toStrictEqual(
-      expectedOutcome({
-        baseline: { result: 'invalid storage', authReady: false, appReady: false, authenticated: false },
-        target: { result: 'ready', authReady: true, appReady: true, authenticated: false },
-      }),
+    expect({ result, ...(await readiness()) }).toStrictEqual({ result: 'ready', authReady: true, appReady: true, authenticated: false });
+    expect(useAppStateStore().startupFailure).toBe('invalid');
+    expect(localStorage.getItem('trakt-sync-storage')).toBe('{');
+  });
+
+  it('#216 retries a transient settings read without clearing the selected profile', async () => {
+    expect.assertions(7);
+    await saveSession();
+    const before = localStorage.getItem('trakt-sync-storage');
+    vi.spyOn(storage.sync, 'getAll').mockRejectedValueOnce(new Error('read unavailable'));
+    await initServices({ web: true });
+    const app = useAppStateStore();
+    expect(app.startupFailure).toBe('unavailable');
+    expect(app.isAppReady).toBeFalsy();
+    await expect(readiness()).resolves.toStrictEqual({ authReady: true, appReady: true, authenticated: false });
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(localStorage.getItem('trakt-sync-storage')).toBe(before);
+    const started = boot();
+    await vi.advanceTimersByTimeAsync(1000);
+    await started;
+    expect(app.startupFailure).toBeUndefined();
+    await expect(readiness()).resolves.toStrictEqual({ authReady: true, appReady: true, authenticated: true });
+  });
+
+  it('#216 settles the auth gate if listing accounts fails independently', async () => {
+    expect.assertions(5);
+    await saveSession();
+    const before = localStorage.getItem('trakt-sync-storage');
+    const auth = useAuthSettingsStore();
+    const waiting = auth.waitAuthReady;
+    vi.spyOn(storage.sync, 'getAll').mockRejectedValueOnce(new Error('not available'));
+    await expect(auth.initAuthStore()).rejects.toThrow('not available');
+    await expect(waiting).resolves.toBeTruthy();
+    expect(auth.recovery).toBe('retry');
+    expect(auth.isAuthenticated).toBeFalsy();
+    expect(localStorage.getItem('trakt-sync-storage')).toBe(before);
+  });
+
+  it('#216 ignores isolated malformed records while restoring a valid account', async () => {
+    expect.assertions(4);
+    await saveSession();
+    await storage.sync.set('settings.auth.%', { trakt: {} });
+    await storage.sync.set('settings.auth.another', 'broken');
+    await storage.sync.set('settings.auth.%76iewer', 'broken');
+    await storage.sync.set('settings.user.%', { user: { username: 'viewer' } });
+    const before = localStorage.getItem('trakt-sync-storage');
+    const started = boot();
+    await vi.advanceTimersByTimeAsync(1000);
+    await started;
+    expect(useAppStateStore().startupFailure).toBeUndefined();
+    expect(Object.keys(useAuthSettingsStore().auths)).toStrictEqual(['viewer']);
+    await expect(readiness()).resolves.toStrictEqual({ authReady: true, appReady: true, authenticated: true });
+    expect(localStorage.getItem('trakt-sync-storage')).toBe(before);
+  });
+
+  it('#216 leaves a bad selection intact instead of opening another account', async () => {
+    expect.assertions(3);
+    await saveSession();
+    await storage.sync.set('settings.last-user', 'another');
+    await storage.sync.set('settings.auth.another', 'broken');
+    const before = localStorage.getItem('trakt-sync-storage');
+    await boot();
+    expect(useAppStateStore().startupFailure).toBe('invalid');
+    await expect(readiness()).resolves.toStrictEqual({ authReady: true, appReady: true, authenticated: false });
+    expect(localStorage.getItem('trakt-sync-storage')).toBe(before);
+  });
+
+  it('#216 leaves a non-object local storage area untouched', async () => {
+    expect.assertions(4);
+    await saveSession();
+    const before = localStorage.getItem('trakt-sync-storage');
+    localStorage.setItem('trakt-local-storage', '[]');
+    await boot();
+    expect(useAppStateStore().startupFailure).toBe('invalid');
+    await expect(readiness()).resolves.toStrictEqual({ authReady: true, appReady: true, authenticated: false });
+    expect(localStorage.getItem('trakt-local-storage')).toBe('[]');
+    expect(localStorage.getItem('trakt-sync-storage')).toBe(before);
+  });
+
+  it('#216 bounds a stalled storage read and ignores its late completion', async () => {
+    expect.assertions(5);
+    await saveSession();
+    const held = deferred<Record<string, never>>();
+    vi.spyOn(storage.sync, 'getAll').mockReturnValueOnce(held.promise);
+    const startup = boot();
+    await vi.advanceTimersByTimeAsync(45001);
+    await expect(startup).resolves.toBe('ready');
+    const app = useAppStateStore();
+    expect(app.startupFailure).toBe('timeout');
+    await expect(readiness()).resolves.toStrictEqual({ authReady: true, appReady: true, authenticated: false });
+    held.resolve({});
+    await vi.advanceTimersByTimeAsync(500);
+    expect(useAuthSettingsStore().isAuthenticated).toBeFalsy();
+    expect(app.isAppReady).toBeFalsy();
+  });
+
+  it('#216 keeps an earlier startup failure in its own view', async () => {
+    expect.assertions(5);
+    const first = useAppStateStore();
+    const firstAuth = useAuthSettingsStore();
+    const waiting = deferred<Record<string, never>>();
+    const entered = deferred<void>();
+    vi.spyOn(storage.sync, 'getAll').mockImplementationOnce(() => {
+      entered.resolve();
+      return waiting.promise;
+    });
+    const starting = initServices({ web: true });
+    await entered.promise;
+    const replacement = createPinia();
+    setActivePinia(replacement);
+    try {
+      const current = useAppStateStore();
+      waiting.reject(new Error('unavailable'));
+      await starting;
+      expect(getActivePinia()).toBe(replacement);
+      expect(current.startupFailure).toBeUndefined();
+      expect(first.startupFailure).toBe('unavailable');
+      await expect(firstAuth.waitAuthReady).resolves.toBeTruthy();
+      await expect(first.waitAppReady).resolves.toBeTruthy();
+    } finally {
+      disposePinia(replacement);
+      setActivePinia(pinia);
+    }
+  });
+
+  it('#216 recognizes an empty storage value as unreadable', async () => {
+    expect.assertions(3);
+    localStorage.setItem('trakt-sync-storage', '');
+    await boot();
+    expect(useAppStateStore().startupFailure).toBe('invalid');
+    expect(localStorage.getItem('trakt-sync-storage')).toBe('');
+    expect(useAppStateStore().isAppReady).toBeFalsy();
+  });
+
+  it('#216 rejects a selected name containing leading or trailing whitespace', async () => {
+    expect.assertions(3);
+    await saveSession();
+    await storage.sync.set('settings.last-user', ' viewer ');
+    const before = localStorage.getItem('trakt-sync-storage');
+    await boot();
+    expect(useAppStateStore().startupFailure).toBe('invalid');
+    expect(useAuthSettingsStore().isAuthenticated).toBeFalsy();
+    expect(localStorage.getItem('trakt-sync-storage')).toBe(before);
+  });
+
+  it('#216 keeps valid settings and skips malformed theme and list fields', async () => {
+    expect.assertions(5);
+    await storage.sync.set('settings.extension', { theme: { main: 17, dark: '#abc123' }, loadLists: null });
+    const before = localStorage.getItem('trakt-sync-storage');
+    const startup = boot();
+    await vi.advanceTimersByTimeAsync(1000);
+    await startup;
+    expect(useAppStateStore().isAppReady).toBeTruthy();
+    const settings = useExtensionSettingsStore();
+    expect(settings.themeColors.main).toBeUndefined();
+    expect(settings.themeColors.dark).toBe('#abc123');
+    expect(settings.loadLists).toStrictEqual([]);
+    expect(localStorage.getItem('trakt-sync-storage')).toBe(before);
+  });
+
+  it('#216 distinguishes a late blocked storage read from other failures', async () => {
+    expect.assertions(3);
+    const read = storage.sync.get;
+    vi.spyOn(storage.sync, 'get').mockImplementation(key =>
+      key === 'settings.badge' ? Promise.reject(new DOMException('blocked', 'SecurityError')) : read(key),
     );
+    const startup = boot();
+    await vi.advanceTimersByTimeAsync(1000);
+    await startup;
+    expect(useAppStateStore().startupFailure).toBe('unavailable');
+    expect(useAppStateStore().isAppReady).toBeFalsy();
+    await expect(readiness()).resolves.toStrictEqual({ authReady: true, appReady: true, authenticated: false });
+  });
+
+  it('#216 reports storage change counts without including account data', async () => {
+    expect.assertions(2);
+    await storage.sync.set('settings.logs', { logLevel: LogLevel.Debug });
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => {});
+    await useLogStore().initLogStore();
+    await storage.sync.set('settings.user.viewer', { user: { username: 'viewer' } });
+    expect(debug).toHaveBeenCalledExactlyOnceWith('[sync] Changed storage entries', 1);
+    expect(JSON.stringify(debug.mock.calls)).not.toContain('viewer');
+  });
+
+  it('#216 keeps the original account store when the active view changes during log restoration', async () => {
+    expect.assertions(5);
+    const first = useAppStateStore();
+    const firstAuth = useAuthSettingsStore();
+    vi.spyOn(storage.sync, 'getAll').mockRejectedValueOnce(new Error('unavailable'));
+    const starting = initServices({ web: true });
+    const replacement = createPinia();
+    setActivePinia(replacement);
+    try {
+      const current = useAppStateStore();
+      const currentAuth = useAuthSettingsStore();
+      await starting;
+      expect(getActivePinia()).toBe(replacement);
+      expect(current.startupFailure).toBeUndefined();
+      expect(currentAuth.recovery).toBeUndefined();
+      expect(first.startupFailure).toBe('unavailable');
+      expect(firstAuth.recovery).toBe('retry');
+    } finally {
+      disposePinia(replacement);
+      setActivePinia(pinia);
+    }
+  });
+
+  it('#216 rejects a selected name that cannot be encoded for storage', async () => {
+    expect.assertions(3);
+    await saveSession();
+    await storage.sync.set('settings.last-user', '\ud800');
+    const before = localStorage.getItem('trakt-sync-storage');
+    await boot();
+    expect(useAppStateStore().startupFailure).toBe('invalid');
+    expect(useAuthSettingsStore().isAuthenticated).toBeFalsy();
+    expect(localStorage.getItem('trakt-sync-storage')).toBe(before);
   });
 
   describe.each([

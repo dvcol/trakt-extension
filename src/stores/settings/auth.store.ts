@@ -12,6 +12,7 @@ import { commitLogin, readAccounts, readSelection, selectProfile } from '~/servi
 import { TraktService } from '~/services/trakt.service';
 import { useRouterStore, useRouterStoreRefs } from '~/stores/router.store';
 import { defaultUser, useUserSettingsStore } from '~/stores/settings/user.store';
+import { isStorageRecord, readAccountKey } from '~/utils/browser/browser-storage.utils';
 import { useWaitReady } from '~/utils/store.utils';
 
 export type SaveLogin = (trakt: NonNullable<SettingsAuth['trakt']>, profile: UserSetting) => Promise<void>;
@@ -23,6 +24,17 @@ type SettingsAuthenticated = {
 };
 
 type SettingsAuths = Record<string, SettingsAuth>;
+
+function isAccount(account: unknown): account is string {
+  if (typeof account !== 'string' || !account.length || account.trim() !== account || account === defaultUser || account in Object.prototype)
+    return false;
+  try {
+    encodeURIComponent(account);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 const AuthStoreConstants = {
   Store: 'settings.auth',
@@ -92,6 +104,7 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
     }
   };
 
+  const unreadableAccounts = new Set<string>();
   const fallbackUser = () => Object.keys(auths).find(account => auths[account]?.trakt?.access_token) ?? defaultUser;
 
   const activate = (account: string, signal?: AbortSignal) => {
@@ -121,6 +134,9 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
     const request = selection;
     const account = await readSelection(signal);
     if (signal?.aborted || request !== selection) return;
+    if (account !== undefined && (!isAccount(account) || unreadableAccounts.has(account))) {
+      throw new SyntaxError('Unreadable selected profile');
+    }
     return activate(account ?? fallbackUser(), signal);
   };
 
@@ -181,7 +197,7 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
     const ownsLogin = () => attempt === loginAttempt && ownsSession();
     return async (trakt, profile) => {
       const account = profile.user?.username;
-      if (typeof account !== 'string' || !account.trim() || account !== account.trim() || account === defaultUser || account in Object.prototype) {
+      if (!isAccount(account)) {
         throw new Error('Missing Trakt profile');
       }
       if (!ownsLogin()) throw new DOMException('Sign-in cancelled', 'AbortError');
@@ -202,17 +218,18 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
   const syncRestoreAuths = async (signal?: AbortSignal) => {
     const _auths = await readAccounts(signal);
 
-    if (signal?.aborted || !_auths) return auths;
-
+    if (signal?.aborted) return;
+    if (!isStorageRecord(_auths)) throw new SyntaxError('Unreadable saved profiles');
+    unreadableAccounts.clear();
     Object.entries(_auths).forEach(([key, value]) => {
-      if (!value || Object.keys(value).length < 1) return;
-      const _account = decodeURIComponent(key.replace(authPrefix, ''));
-      if (!_account?.length) return;
-      if (!auths[_account]) auths[_account] = {};
-      Object.assign(auths[_account], value);
+      const account = readAccountKey(key, authPrefix);
+      if (!account || account === defaultUser) return;
+      if (!isStorageRecord(value) || (value.trakt != null && !isStorageRecord(value.trakt))) {
+        unreadableAccounts.add(account);
+        return;
+      }
+      auths[account] = value;
     });
-
-    return auths;
   };
 
   const loginNewUser = async (query: { code: string; simkl?: boolean }, signal?: AbortSignal) => {
@@ -239,7 +256,7 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
   };
 
   let unsub: (() => void) | undefined;
-  const initAuthStore = async (signal?: AbortSignal) => {
+  const restoreAccounts = async (signal?: AbortSignal) => {
     await syncRestoreAuths(signal);
     if (signal?.aborted) return;
 
@@ -257,6 +274,25 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
     unsub = TraktService.listen();
 
     setReady();
+  };
+
+  const failRestore = () => {
+    generation += 1;
+    selection += 1;
+    restoring.value = false;
+    loading.value = false;
+    recovery.value = 'retry';
+    setReady();
+  };
+
+  const initAuthStore = async (signal?: AbortSignal) => {
+    try {
+      await restoreAccounts(signal);
+    } catch (error) {
+      if (signal?.aborted) return;
+      failRestore();
+      throw error;
+    }
   };
 
   const destroyAuthStore = () => {
@@ -277,6 +313,7 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
     isAuthenticated,
     isSimklAuthenticated,
     initAuthStore,
+    failRestore,
     destroyAuthStore,
     waitAuthReady: waitReady,
     loading,
