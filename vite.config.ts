@@ -10,16 +10,15 @@ import { checker } from 'vite-plugin-checker';
 import dtsPlugin from 'vite-plugin-dts';
 import { VitePWA } from 'vite-plugin-pwa';
 
-import pkg from './package.json';
-import { base, isDev, port, resolveParent } from './scripts/utils';
+import pkg from './package.json' with { type: 'json' };
+import { base, isDev, port, resolveParent } from './scripts/utils.ts';
 
-import type { ExistingRawSourceMap, InputOption } from 'rollup';
 import type { PluginOption } from 'vite';
 
 const isWeb = !!process.env.VITE_WEB;
 const sourcemap = !!process.env.VITE_SOURCEMAP;
 
-const getInput = (hmr: boolean, _isWeb: boolean): InputOption => {
+const getInput = (hmr: boolean, _isWeb: boolean): Record<string, string> => {
   if (hmr) return { background: resolveParent('src/scripts/background/index.ts') };
 
   const inputs: Record<string, string> = {
@@ -96,7 +95,7 @@ const getPlugins = (_isDev: boolean, _isWeb: boolean): PluginOption[] => {
             .replace(/document\.head/g, `(${getReplacement('document.head')})`);
           return {
             code: _code.toString(),
-            map: _code.generateMap({ hires: true }) as ExistingRawSourceMap,
+            map: _code.generateMap({ hires: true }),
           };
         }
       },
@@ -163,8 +162,6 @@ const getPlugins = (_isDev: boolean, _isWeb: boolean): PluginOption[] => {
 export default defineConfig(() => ({
   root: resolveParent('src'),
   envDir: resolveParent('env'),
-  // Keep the third-party notices that Vite 6 emitted in each bundle.
-  esbuild: { legalComments: 'inline' },
   resolve: {
     alias: {
       '~': fileURLToPath(new URL('./src', import.meta.url)),
@@ -181,12 +178,9 @@ export default defineConfig(() => ({
   server: {
     port,
     strictPort: true,
-    ws: process.env.VITEST ? false : undefined,
+    ws: process.env.VITEST ? false : { host: 'localhost' },
     open: true,
     host: true,
-    hmr: {
-      host: 'localhost',
-    },
   },
   preview: {
     port: port + 1,
@@ -200,10 +194,12 @@ export default defineConfig(() => ({
     outDir: resolveParent('dist'),
     sourcemap: isDev || sourcemap ? 'inline' : false,
     minify: false,
-    rollupOptions: {
+    rolldownOptions: {
       preserveEntrySignatures: 'allow-extension',
       input: getInput(isDev, isWeb),
       output: {
+        // Keep the third-party notices that Vite 6 emitted in each bundle.
+        comments: { legal: true },
         minifyInternalExports: false,
         chunkFileNames: 'chunks/[name]-[hash].chunk.js',
         entryFileNames: entry => {
@@ -214,7 +210,7 @@ export default defineConfig(() => ({
         },
         assetFileNames: asset => {
           const format = '[name][extname]';
-          if (asset.name?.endsWith('css')) return `styles/${format}`;
+          if (asset.names.some(name => name.endsWith('.css'))) return `styles/${format}`;
           return `assets/[name][extname]`;
         },
       },
