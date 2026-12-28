@@ -53,6 +53,16 @@ function render() {
   return { wrapper, input, complete, enter };
 }
 
+// jsdom gives the virtual menu no height. Mount its real renderer with the first suggested option.
+function firstLabel(view: ReturnType<typeof render>) {
+  const group = view.complete().props('options')?.[0];
+  const renderLabel = view.complete().props('renderLabel');
+  if (typeof group !== 'object' || !Array.isArray(group.children) || !group.children.length || !renderLabel)
+    throw new Error('Missing autocomplete suggestion');
+  const first = group.children[0];
+  return mount(() => renderLabel(first, false));
+}
+
 describe('search toolbar', () => {
   let pinia: Pinia;
   let store: ReturnType<typeof useSearchStore>;
@@ -544,4 +554,26 @@ describe('search toolbar', () => {
       disposePinia(other);
     }
   });
+
+  it.each(['Moon <TV>', 'Moon &amp; Stars', '<Moon> & Stars', 'Moon <mark>Night</mark>'])(
+    '#287 displays and submits the literal title %s',
+    async title => {
+      expect.assertions(5);
+      onTestFinished(stubScroll());
+      store.history = new Set([title]);
+      view.input().element.focus();
+      await view.input().setValue('moon');
+      await view.input().trigger('keydown', { key: 'Control', ctrlKey: true });
+      await vi.advanceTimersByTimeAsync(50);
+      const label = firstLabel(view);
+      onTestFinished(() => label.unmount());
+      expect(label.text()).toBe(title);
+      expect(label.findAll('mark').map(mark => mark.text())).toStrictEqual(['Moon']);
+      await view.enter();
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(view.input().element.value).toBe(title);
+      expect(search).toHaveBeenCalledTimes(1);
+      expect(search.mock.calls[0][0].query).toBe(title);
+    },
+  );
 });

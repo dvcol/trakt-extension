@@ -5,6 +5,12 @@ export const isTrailer = (title: string) => title && /(trailer|teaser)/.test(tit
 let fuzzy: UFuzzy;
 const compareTitles = new Intl.Collator('en', { numeric: true, sensitivity: 'base' }).compare;
 
+// uFuzzy passes both matching and surrounding text to the renderer. Only the match markers are formatted.
+function highlightTitle(part: string, matched: boolean) {
+  const text = part.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+  return matched ? `<mark>${text}</mark>` : text;
+}
+
 export const fuzzyMatch = (
   values: string[],
   search: string,
@@ -22,8 +28,8 @@ export const fuzzyMatch = (
   // Use the sort callback signature to preserve case-insensitive, numeric ordering for tied matches.
   const sortMatches: NonNullable<UFuzzy.Options['sort']> = fuzzy.sort;
   const order = sortMatches({ ...info, cases: info.cases.map(() => 0) }, values, search, compareTitles);
-  const match: string[] = order.map(idx => values[matches[idx]]);
-  const highlight: string[] = order.map(idx => UFuzzy.highlight(values[info.idx[idx]], info.ranges[idx]));
+  const match: string[] = order.map(idx => values[info.idx[idx]]);
+  const highlight: string[] = order.map(idx => UFuzzy.highlight(values[info.idx[idx]], info.ranges[idx], highlightTitle));
 
   const exact = match.findIndex(m => m === search);
   if (exact !== -1) {
