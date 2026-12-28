@@ -27,4 +27,16 @@ describe('search history suggestions', () => {
     expect(fuzzyMatch(["King's Landing", 'The King'], 'king').match).toStrictEqual(['The King', "King's Landing"]);
     expect(fuzzyMatch(["Don't Stop", 'The Don', 'don'], 'don').match).toStrictEqual(['The Don', "Don't Stop"]);
   });
+
+  it.each([
+    { title: 'Moon <TV>', expected: '<mark>Moon</mark> &lt;TV&gt;' },
+    { title: 'Moon &amp; Stars', expected: '<mark>Moon</mark> &amp;amp; Stars' },
+    { title: '<Moon> & Stars', expected: '&lt;<mark>Moon</mark>&gt; &amp; Stars' },
+    { title: 'Moon <mark>Night</mark>', expected: '<mark>Moon</mark> &lt;mark&gt;Night&lt;/mark&gt;' },
+  ])('#287 highlights the match and preserves the literal spelling of $title', ({ title, expected }) => {
+    expect.assertions(2);
+    const { match, highlight } = fuzzyMatch([title], 'moon');
+    expect(match).toStrictEqual([title]);
+    expect(highlight).toStrictEqual([expected]);
+  });
 });
