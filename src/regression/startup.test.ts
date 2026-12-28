@@ -186,6 +186,37 @@ describe('web startup', () => {
     expect({ result, ...(await readiness()) }).toStrictEqual({ result: 'ready', authReady: true, appReady: true, authenticated: false });
   });
 
+  it.each([0, 60000])('#221 opens the shell when activity fails with polling interval %i', async polling => {
+    expect.assertions(4);
+    await saveSession();
+    await storage.local.set('data.activity', { polling });
+    const activity = vi.spyOn(TraktService, 'activity').mockRejectedValueOnce(new Error('activity offline'));
+    const started = boot();
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(started).resolves.toBe('ready');
+    await expect(readiness()).resolves.toStrictEqual({ authReady: true, appReady: true, authenticated: true });
+    expect(activity).toHaveBeenCalledTimes(1);
+    window.dispatchEvent(new Event('online'));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(activity).toHaveBeenCalledTimes(2);
+  });
+
+  it('#215 finishes startup during a held activity response with polling off', async () => {
+    expect.assertions(4);
+    await saveSession();
+    await storage.local.set('data.activity', { polling: 0 });
+    const held = deferred<never>();
+    const activity = vi.spyOn(TraktService, 'activity').mockReturnValueOnce(held.promise);
+    const started = boot();
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(readiness()).resolves.toStrictEqual({ authReady: true, appReady: true, authenticated: true });
+    await expect(started).resolves.toBe('ready');
+    expect(activity).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(16000);
+    held.reject(new Error('late'));
+    expect(useActivityStore().loading).toBeFalsy();
+  });
+
   it('#216 permits recovery from unreadable local storage', async () => {
     expect.assertions(1);
     localStorage.setItem('trakt-sync-storage', '{');

@@ -1,0 +1,256 @@
+import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { nextTick, ref } from 'vue';
+
+import { useActivityStore } from './activity.store';
+import { useWatchingStore } from './watching.store';
+
+const { activity, watching, read, write } = vi.hoisted(() => ({ activity: vi.fn(), watching: vi.fn(), read: vi.fn(), write: vi.fn() }));
+const user = ref('first');
+const isAuthenticated = ref(true);
+vi.mock('~/services/trakt.service', () => ({ TraktService: { activity, checkin: { watching } } }));
+vi.mock('~/stores/settings/auth.store', () => ({ useAuthSettingsStoreRefs: () => ({ user, isAuthenticated }) }));
+vi.mock('~/stores/settings/user.store', () => ({ useUserSettingsStore: () => ({ fetchUserSettings: vi.fn() }) }));
+vi.mock('~/utils/browser/browser-storage.utils', () => ({ storage: { local: { get: read, set: write } } }));
+vi.mock('~/services/logger.service', () => ({ Logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+vi.mock('~/services/notification.service', () => ({ NotificationService: { error: vi.fn() } }));
+vi.mock('~/utils/i18n.utils', () => ({ useI18n: () => () => 'label' }));
+
+const first = { all: '2026-12-27T12:00:00Z' };
+const second = { all: '2026-12-28T12:00:00Z' };
+
+describe('foreground activity and watching', () => {
+  let pinia: Pinia;
+  let hidden: boolean;
+  function visible(value: boolean) {
+    hidden = !value;
+    document.dispatchEvent(new Event('visibilitychange'));
+  }
+  async function start() {
+    await useActivityStore().initActivityStore();
+    await useWatchingStore().initWatchingStore();
+    await vi.advanceTimersByTimeAsync(1);
+  }
+  beforeEach(() => {
+    user.value = 'first';
+    isAuthenticated.value = true;
+    hidden = false;
+    vi.useFakeTimers();
+    vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+    pinia = createPinia();
+    setActivePinia(pinia);
+    activity.mockResolvedValue(first);
+    watching.mockResolvedValue(undefined);
+    write.mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    disposePinia(pinia);
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.resetAllMocks();
+  });
+
+  it('#205 re-arms both schedules after failure, hide and resume', async () => {
+    expect.assertions(5);
+    activity.mockRejectedValueOnce(new Error('offline'));
+    watching.mockRejectedValueOnce(new Error('offline'));
+    await start();
+    window.dispatchEvent(new Event('online'));
+    await vi.advanceTimersByTimeAsync(500);
+    expect([activity.mock.calls.length, watching.mock.calls.length]).toStrictEqual([2, 2]);
+    visible(false);
+    await vi.advanceTimersByTimeAsync(62000);
+    expect([activity.mock.calls.length, watching.mock.calls.length]).toStrictEqual([2, 2]);
+    visible(true);
+    await vi.advanceTimersByTimeAsync(61000);
+    expect([activity.mock.calls.length, watching.mock.calls.length]).toStrictEqual([4, 5]);
+    isAuthenticated.value = false;
+    await vi.advanceTimersByTimeAsync(62000);
+    expect([activity.mock.calls.length, watching.mock.calls.length]).toStrictEqual([4, 5]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('#217 ignores the first response even if the same account has been selected again', async () => {
+    expect.assertions(4);
+    const held = Promise.withResolvers<typeof first>();
+    activity.mockReturnValueOnce(held.promise).mockResolvedValueOnce(second);
+    await start();
+    user.value = 'second';
+    user.value = 'first';
+    await nextTick();
+    held.resolve(first);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(activity).toHaveBeenCalledTimes(2);
+    expect(useActivityStore().activity.first).toStrictEqual(second);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(watching).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([100, 250, 400])('#215 settles every waiting writer after %i ms', async delay => {
+    expect.assertions(3);
+    const store = useActivityStore();
+    const earlier = store.saveState();
+    await vi.advanceTimersByTimeAsync(delay);
+    const later = store.saveState();
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(Promise.all([earlier, later])).resolves.toStrictEqual([undefined, undefined]);
+    expect(write).toHaveBeenCalledTimes(delay < 250 ? 1 : 2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('#215 delivers a shared rejection to both writers then allows a later save', async () => {
+    expect.assertions(4);
+    const store = useActivityStore();
+    const error = new Error('storage is full');
+    write.mockRejectedValueOnce(error);
+    const settled = Promise.allSettled([store.saveState(), store.saveState()]);
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(settled).resolves.toStrictEqual([
+      { status: 'rejected', reason: error },
+      { status: 'rejected', reason: error },
+    ]);
+    expect(write).toHaveBeenCalledTimes(1);
+    const retry = store.saveState();
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(retry).resolves.toBeUndefined();
+    expect(write).toHaveBeenCalledTimes(2);
+  });
+
+  it('#218 cancels queued writes, releases waiters and never reinstalls timers after disposal', async () => {
+    expect.assertions(5);
+    const store = useActivityStore();
+    const held = Promise.withResolvers<typeof first>();
+    activity.mockReturnValueOnce(held.promise);
+    await start();
+    const saved = store.saveState();
+    store.destroyActivityStore();
+    useWatchingStore().destroyWatchingStore();
+    await expect(saved).rejects.toMatchObject({ name: 'AbortError' });
+    held.resolve(first);
+    user.value = 'second';
+    visible(true);
+    window.dispatchEvent(new Event('online'));
+    await vi.advanceTimersByTimeAsync(61000);
+    expect(write).not.toHaveBeenCalled();
+    expect([activity.mock.calls.length, watching.mock.calls.length]).toStrictEqual([1, 1]);
+    expect(store.activity).toStrictEqual({});
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('#218 reinitializes once after an earlier settings read is abandoned', async () => {
+    expect.assertions(4);
+    const held = Promise.withResolvers<{ polling: number }>();
+    read.mockReturnValueOnce(held.promise);
+    const store = useActivityStore();
+    const old = store.initActivityStore();
+    await start();
+    held.resolve({ polling: 0 });
+    await old;
+    visible(true);
+    await vi.advanceTimersByTimeAsync(61000);
+    expect(store.polling).toBe(60000);
+    expect(activity).toHaveBeenCalledTimes(3);
+    expect(watching).toHaveBeenCalledTimes(4);
+    expect(vi.getTimerCount()).toBe(2);
+  });
+
+  it('#205 shares rapid resumes and retries on reconnect while both reads are stalled', async () => {
+    expect.assertions(4);
+    const a = Promise.withResolvers<typeof first>();
+    const b = Promise.withResolvers<never>();
+    activity.mockReturnValueOnce(a.promise);
+    watching.mockReturnValueOnce(b.promise);
+    await start();
+    visible(true);
+    visible(true);
+    expect([activity.mock.calls.length, watching.mock.calls.length]).toStrictEqual([1, 1]);
+    window.dispatchEvent(new Event('offline'));
+    window.dispatchEvent(new Event('online'));
+    await vi.advanceTimersByTimeAsync(1);
+    expect([activity.mock.calls.length, watching.mock.calls.length]).toStrictEqual([2, 2]);
+    a.resolve(second);
+    b.reject(new Error('late'));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(useActivityStore().activity.first).toStrictEqual(first);
+    expect(vi.getTimerCount()).toBe(2);
+  });
+
+  it('#235 clears the prior check-in on logout and rejects its late reply', async () => {
+    expect.assertions(4);
+    const held = Promise.withResolvers<{ type: string }>();
+    watching.mockResolvedValueOnce({ type: 'movie' }).mockReturnValueOnce(held.promise);
+    await start();
+    const store = useWatchingStore();
+    expect(store.watching?.type).toBe('movie');
+    visible(true);
+    isAuthenticated.value = false;
+    await nextTick();
+    expect(store.watching).toBeUndefined();
+    held.resolve({ type: 'episode' });
+    await vi.advanceTimersByTimeAsync(61000);
+    expect(store.watching).toBeUndefined();
+    expect(watching).toHaveBeenCalledTimes(2);
+  });
+
+  it('#218 releases an active write on teardown and permits a fresh save without waiting for it', async () => {
+    expect.assertions(4);
+    const store = useActivityStore();
+    const held = Promise.withResolvers<void>();
+    write.mockReturnValueOnce(held.promise);
+    const firstSave = store.saveState();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(write).toHaveBeenCalledTimes(1);
+    read.mockResolvedValueOnce({ polling: 0 });
+    const result = Promise.allSettled([firstSave]);
+    await store.initActivityStore();
+    await expect(result).resolves.toMatchObject([{ status: 'rejected', reason: { name: 'AbortError' } }]);
+    const secondSave = store.saveState();
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(secondSave).resolves.toBeUndefined();
+    held.resolve();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(write).toHaveBeenCalledTimes(2);
+  });
+
+  it('#215 bounds in-flight persistence and allows the queued batch to run', async () => {
+    expect.assertions(3);
+    const store = useActivityStore();
+    const held = Promise.withResolvers<void>();
+    write.mockReturnValueOnce(held.promise);
+    const initial = Promise.allSettled([store.saveState()]);
+    await vi.advanceTimersByTimeAsync(500);
+    const next = store.saveState();
+    await vi.advanceTimersByTimeAsync(16000);
+    await expect(initial).resolves.toMatchObject([{ status: 'rejected', reason: { name: 'TimeoutError' } }]);
+    await expect(next).resolves.toBeUndefined();
+    held.resolve();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(write).toHaveBeenCalledTimes(2);
+  });
+
+  it('#205 keeps timers stopped across a hide and show while offline', async () => {
+    expect.assertions(3);
+    await start();
+    window.dispatchEvent(new Event('offline'));
+    visible(false);
+    visible(true);
+    await vi.advanceTimersByTimeAsync(62000);
+    expect([activity.mock.calls.length, watching.mock.calls.length]).toStrictEqual([1, 1]);
+    expect(vi.getTimerCount()).toBe(0);
+    window.dispatchEvent(new Event('online'));
+    await vi.advanceTimersByTimeAsync(61000);
+    expect([activity.mock.calls.length, watching.mock.calls.length]).toStrictEqual([3, 4]);
+  });
+
+  it('#205 sends no extra reads when polling is disabled', async () => {
+    expect.assertions(2);
+    await start();
+    useActivityStore().polling = 0;
+    useWatchingStore().polling = 0;
+    await vi.advanceTimersByTimeAsync(62000);
+    expect([activity.mock.calls.length, watching.mock.calls.length]).toStrictEqual([1, 1]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});

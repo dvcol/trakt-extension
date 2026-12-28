@@ -1,7 +1,7 @@
 import { compareDateObject, toDateObject } from '@dvcol/common-utils/common/date';
 import { defineStore, storeToRefs } from 'pinia';
 
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, reactive, ref } from 'vue';
 
 import type { RecursiveType } from '@dvcol/common-utils/common';
 import type { TraktSyncActivities } from '@dvcol/trakt-http-client/models';
@@ -10,13 +10,11 @@ import { PollingIntervals } from '~/models/polling.model';
 import { Route } from '~/models/router.model';
 
 import { Logger } from '~/services/logger.service';
-import { NotificationService } from '~/services/notification.service';
 import { TraktService } from '~/services/trakt.service';
-import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
+import { useSessionPoll } from '~/stores/composable/use-session-poll';
 import { useUserSettingsStore } from '~/stores/settings/user.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
-import { debounce } from '~/utils/debounce.utils';
-import { useDocumentVisible } from '~/utils/store.utils';
+import { coalescedWrite } from '~/utils/coalesced-write';
 
 type Evicted = Record<Route, boolean>;
 const defaultEvicted: Evicted = Object.fromEntries(Object.values(Route).map(route => [route, false])) as Evicted;
@@ -29,65 +27,32 @@ type ActivityStoreState = {
 
 const ActivityStoreConstants = {
   Store: 'data.activity',
-  /** 30 seconds */
   DefaultPolling: PollingIntervals.OneMinute,
 } as const;
 
 export const useActivityStore = defineStore(ActivityStoreConstants.Store, () => {
   const activity = ref<ActivityStoreState['activity']>({});
-  const loading = ref(false);
   const polling = ref(ActivityStoreConstants.DefaultPolling);
 
   const clearState = () => {
     activity.value = {};
   };
 
-  const saveState = debounce(() =>
+  const { schedule: saveState, cancel: cancelSave } = coalescedWrite(() =>
     storage.local.set<ActivityStoreState>(ActivityStoreConstants.Store, {
       activity: activity.value,
       polling: polling.value,
     }),
   );
 
-  const restoreState = async () => {
+  const restoreState = async (signal?: AbortSignal) => {
     const state = await storage.local.get<ActivityStoreState>(ActivityStoreConstants.Store);
+    if (signal?.aborted) return;
     if (state?.activity) activity.value = state.activity;
     if (state?.polling !== undefined) polling.value = state.polling;
   };
 
-  const setActivity = (user: string, data: TraktSyncActivities) => {
-    if (!user) throw new Error('User is required');
-    activity.value = { ...activity.value, [user]: data };
-    return saveState();
-  };
-
-  const { user, isAuthenticated } = useAuthSettingsStoreRefs();
-  const fetchActivity = async () => {
-    if (!isAuthenticated.value) {
-      Logger.error('Cannot fetch activity, user is not authenticated');
-      return;
-    }
-    if (loading.value) {
-      Logger.warn('Already fetching activity');
-      return;
-    }
-    Logger.debug('Fetching activity');
-    loading.value = true;
-
-    try {
-      const _activity = await TraktService.activity();
-      return setActivity(user.value, _activity);
-    } catch (error) {
-      Logger.error('Failed to fetch activity', error);
-      NotificationService.error('Failed to fetch activity', error);
-      throw error;
-    } finally {
-      loading.value = false;
-    }
-  };
-
   const { fetchUserSettings } = useUserSettingsStore();
-  const interval = ref<ReturnType<typeof setInterval>>();
 
   const evicted = reactive<Evicted>({ ...defaultEvicted });
   const getEvicted = (route: Route) => computed(() => evicted[route]);
@@ -166,7 +131,7 @@ export const useActivityStore = defineStore(ActivityStoreConstants.Store, () => 
       _evicted.settings = true;
       Logger.info('Evicted account');
     }
-    if (_changed.movies.rated_at || _changed.shows.rated_at || _changed.seasons.rated_at || _changed.episodes.rated_at) {
+    if (_changed.movies?.rated_at || _changed.shows?.rated_at || _changed.seasons?.rated_at || _changed.episodes?.rated_at) {
       promises.push(TraktService.evict.ratings());
       promises.push(TraktService.evict.stats());
       _evicted.settings = true;
@@ -176,53 +141,29 @@ export const useActivityStore = defineStore(ActivityStoreConstants.Store, () => 
     return _evicted;
   };
 
-  let unsub: (() => void) | undefined;
-  const initActivityStore = async (signal?: AbortSignal) => {
-    await restoreState();
-    if (signal?.aborted) return;
-
-    watch(activity, (next, prev) => {
-      const _prev = prev?.[user.value];
-      const _next = next?.[user.value];
-      if (!_prev || !_next) return;
-      const _changed = compareDateObject(toDateObject(_prev), toDateObject(_next));
-      Object.assign(evicted, evictChanges(_changed));
-    });
-
-    watch(
-      polling,
-      async () => {
-        if (interval.value) clearInterval(interval.value);
-        if (!polling.value) return;
-        if (document.hidden) return;
-        if (isAuthenticated.value) await fetchActivity();
-        if (signal?.aborted) return;
-        interval.value = setInterval(() => {
-          if (!isAuthenticated.value) return;
-          return fetchActivity();
-        }, polling.value);
-        Logger.debug('Activity polling interval set to', polling.value);
-      },
-      {
-        immediate: true,
-      },
-    );
-
-    watch(user, async () => {
-      if (!isAuthenticated.value) return;
-      await fetchActivity();
-    });
-
-    unsub = useDocumentVisible({ onVisible: fetchActivity });
-
-    if (polling.value || !isAuthenticated.value) return;
-    return fetchActivity();
-  };
-
-  const destroyActivityStore = () => {
-    if (interval.value) clearInterval(interval.value);
-    unsub?.();
-  };
+  const {
+    init: initActivityStore,
+    destroy: destroyActivityStore,
+    refresh: fetchActivity,
+    loading,
+  } = useSessionPoll({
+    label: 'activity',
+    interval: polling,
+    initialWhenDisabled: true,
+    restore: restoreState,
+    read: (_account, signal) => TraktService.activity(signal),
+    apply: (data, account) => {
+      const current = activity.value[account];
+      activity.value = { ...activity.value, [account]: data };
+      if (current) {
+        const changes = compareDateObject(toDateObject(current), toDateObject(data));
+        Object.assign(evicted, evictChanges(changes));
+      }
+      return saveState();
+    },
+    reset: () => Object.assign(evicted, defaultEvicted),
+    cleanup: cancelSave,
+  });
 
   return {
     activity,
@@ -232,7 +173,7 @@ export const useActivityStore = defineStore(ActivityStoreConstants.Store, () => 
       get: () => polling.value,
       set: (value: number = ActivityStoreConstants.DefaultPolling) => {
         polling.value = value;
-        saveState().catch(e => Logger.error('Failed to save watching state', e));
+        saveState().catch(e => Logger.error('Failed to save activity state', e));
       },
     }),
     loading,
