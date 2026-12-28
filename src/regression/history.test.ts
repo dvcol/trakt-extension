@@ -3,7 +3,7 @@ import { createPinia, disposePinia, setActivePinia, storeToRefs } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { nextTick, ref, shallowRef } from 'vue';
 
-import { deferred, expectedOutcome, MOVIE } from './fixtures';
+import { deferred, MOVIE } from './fixtures';
 
 import type { Pinia } from 'pinia';
 import type { Ref } from 'vue';
@@ -128,7 +128,7 @@ describe('history and progress', () => {
       await store.initWatchingStore();
       await nextTick();
       expect(store.isWatching).toBeTruthy();
-      expect(store.isWatchingListItem(item)).toBe(expectedOutcome({ baseline: rowId === 42, target: matches }));
+      expect(store.isWatchingListItem(item)).toBe(matches);
     } finally {
       store.destroyWatchingStore();
     }
