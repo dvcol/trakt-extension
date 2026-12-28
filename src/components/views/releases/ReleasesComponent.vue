@@ -3,6 +3,7 @@ import type { TraktSearchResult } from '@dvcol/trakt-http-client/models';
 import type { ListScrollItem } from '~/models/list-scroll.model';
 
 import FloatingButton from '~/components/common/buttons/FloatingButton.vue';
+import CalendarStatus from '~/components/common/list/CalendarStatus.vue';
 import ListScroll from '~/components/common/list/ListScroll.vue';
 import { useListScroll } from '~/components/common/list/use-list-scroll';
 
@@ -20,7 +21,7 @@ const i18n = useI18n('releases');
 
 const { footerOpen } = useAppStateStoreRefs();
 
-const { releases, loading, center, regionLoading } = useReleasesStoreRefs();
+const { releases, loading, progress, failed, center } = useReleasesStoreRefs();
 const { fetchReleases } = useReleasesStore();
 
 const list = useListScroll(releases, 'date');
@@ -31,18 +32,20 @@ const imageSettings = getImageSettings(Route.Releases);
 const { centerItem, centerIsToday, scrolledOut, recenterIcon, onScrollIntoOutOfView } =
   useCenterButton({ list, center });
 
-const { listRef, onClick, onScrollTop, onScrollBottom, reload } = useCalendar({
-  list,
-  centerItem,
-  fetchData: fetchReleases,
-});
+const { listRef, onClick, onScrollTop, onScrollBottom, reload, refresh, retry } =
+  useCalendar({
+    list,
+    centerItem,
+    fetchData: fetchReleases,
+    failed,
+  });
 
 const { run } = useCalendarRoute({
   center,
   rows: releases,
   loading,
   reload,
-  refresh: fetchReleases,
+  refresh,
 });
 
 const { onItemClick } = usePanelItem();
@@ -68,10 +71,19 @@ const onMovieClick = async ({
 
 <template>
   <div class="container">
+    <CalendarStatus
+      v-if="failed || progress"
+      :failed="failed"
+      :progress="progress"
+      :loading="loading"
+      :empty="!list.length || !!list[0]?.loading"
+      @retry="run(retry)"
+    />
     <ListScroll
+      v-if="!failed || list.length"
       ref="listRef"
       :items="list"
-      :loading="loading || (regionLoading && !releases.length)"
+      :loading="loading"
       :content-height="3"
       :backdrop="imageSettings.backdrop"
       :poster-type="imageSettings.type"
@@ -85,7 +97,7 @@ const onMovieClick = async ({
       @on-scroll-bottom="run(onScrollBottom)"
     />
     <FloatingButton
-      :show="!footerOpen && scrolledOut"
+      :show="!footerOpen && scrolledOut && !!centerItem"
       :width="centerIsToday ? '2.5rem' : '3.5rem'"
       :icon="recenterIcon"
       @on-click="onClick"
@@ -97,6 +109,7 @@ const onMovieClick = async ({
 
 <style lang="scss" scoped>
 .container {
+  position: relative;
   width: 100%;
   height: 100%;
 }

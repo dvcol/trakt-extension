@@ -22,6 +22,15 @@ import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
 import { readWithDeadline } from '~/utils/read-deadline';
 
+const validRegion = (value: unknown): value is TmdbConfigurationCounty =>
+  !!value &&
+  typeof value === 'object' &&
+  'iso_3166_1' in value &&
+  typeof value.iso_3166_1 === 'string' &&
+  /^[A-Z]{2}$/u.test(value.iso_3166_1) &&
+  (!('english_name' in value) || typeof value.english_name === 'string') &&
+  (!('native_name' in value) || typeof value.native_name === 'string');
+
 const ReleasesStoreConstants = {
   Store: 'data.releases',
 } as const;
@@ -74,6 +83,9 @@ export const useReleasesStore = defineStore(ReleasesStoreConstants.Store, () => 
   const center = computed(() => savedCenter.value ?? new Date());
 
   const regionLoading = ref(true);
+  // A navbar refresh is optional when a validated region is already available.
+  const regionRequest = ref<'pending' | 'failed'>();
+  let retryRegions = false;
   const lifetime = new AbortController();
   onScopeDispose(() => lifetime.abort());
   let discovering: Promise<void> | undefined;
@@ -104,7 +116,14 @@ export const useReleasesStore = defineStore(ReleasesStoreConstants.Store, () => 
       return entries;
     },
   });
-  const { items: releases, startCalendar, endCalendar, loading, failed } = coverage;
+  const { items: releases, startCalendar, endCalendar } = coverage;
+  const loading = computed(() => regionRequest.value === 'pending' || coverage.loading.value);
+  const progress = computed(() => (regionRequest.value === 'pending' ? 'reload' : coverage.progress.value));
+  const failed = computed(() => (regionRequest.value === 'failed' ? 'reload' : coverage.failed.value));
+  const reset = () => {
+    regionRequest.value = undefined;
+    coverage.reset();
+  };
 
   const saveState = async () =>
     storage.local.set<ReleaseState>(ReleasesStoreConstants.Store, {
@@ -116,7 +135,7 @@ export const useReleasesStore = defineStore(ReleasesStoreConstants.Store, () => 
 
   const clearState = (date?: Date, save = true) => {
     if (date && !validCenter(date, weeks.value)) return;
-    coverage.reset();
+    reset();
     savedCenter.value = date;
     if (!save) return;
     saveState().catch(e => Logger.error('Failed to save calendar state', e));
@@ -126,12 +145,12 @@ export const useReleasesStore = defineStore(ReleasesStoreConstants.Store, () => 
     const { signal } = coverage;
     const restored = await storage.local.get<ReleaseState>(ReleasesStoreConstants.Store);
     if (signal.aborted) return;
-    coverage.reset();
+    reset();
 
     if (restored && validWeeks(restored.weeks)) {
       weeks.value = restored.weeks;
     }
-    if (restored?.region) region.value = restored.region;
+    region.value = validRegion(restored?.region) ? restored.region : undefined;
     if (restored?.releaseType) releaseType.value = restored.releaseType;
     if (typeof restored?.center === 'number') clearState(new Date(restored.center), false);
   };
@@ -147,14 +166,17 @@ export const useReleasesStore = defineStore(ReleasesStoreConstants.Store, () => 
   const fetchRegions = () => {
     if (discovering) return discovering;
     regionLoading.value = true;
-    discovering = readWithDeadline(() => TraktService.providers.regions(), lifetime.signal, 15000)
+    discovering = readWithDeadline(() => TraktService.providers.regions({ force: retryRegions }), lifetime.signal, 15000)
       .then(data => {
         if (lifetime.signal.aborted) return;
+        if (!Array.isArray(data) || !data.length || !data.every(validRegion)) throw new Error('Invalid release regions');
+        retryRegions = false;
         regions.value = data;
         if (!region.value) region.value = getLocaleRegion();
       })
       .catch(error => {
         if (lifetime.signal.aborted) return;
+        retryRegions = true;
         Logger.error('Failed to fetch regions');
         NotificationService.error('Failed to fetch regions', error);
       })
@@ -170,20 +192,27 @@ export const useReleasesStore = defineStore(ReleasesStoreConstants.Store, () => 
   watch(
     isAuthenticated,
     active => {
-      if (!active) coverage.reset();
+      if (!active) {
+        reset();
+      }
     },
     { flush: 'sync' },
   );
   const fetchReleases = async (mode: CalendarDirection = 'reload') => {
     const { signal } = coverage;
-    if (!region.value) await fetchRegions();
-    if (signal.aborted || !region.value) return false;
+    if (!region.value) {
+      regionRequest.value = 'pending';
+      await fetchRegions();
+      if (signal.aborted) return false;
+    }
+    regionRequest.value = region.value ? undefined : 'failed';
+    if (!region.value) return false;
     return !!(await coverage.fetchWindow(mode)) && !signal.aborted;
   };
 
   /** A changed region or release type replaces the window without discarding the picked day. */
   function updateSelection() {
-    coverage.reset();
+    reset();
     saveState().catch(error => Logger.error('Failed to save release settings', error));
     fetchReleases().catch(() => Logger.warn('Unable to load releases for the new selection'));
   }
@@ -197,6 +226,7 @@ export const useReleasesStore = defineStore(ReleasesStoreConstants.Store, () => 
     saveState,
     restoreState,
     loading,
+    progress,
     failed,
     releases,
     startCalendar,

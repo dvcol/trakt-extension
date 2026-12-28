@@ -11,7 +11,8 @@ import { ErrorService } from '~/services/error.service';
 import { SignInRequired } from '~/services/trakt/grant-store';
 import { TraktService } from '~/services/trakt.service';
 import { spaceDate } from '~/stores/composable/use-calendar';
-import { fetchCalendarData } from '~/stores/data/calendar.store';
+import { fetchCalendarData, useCalendarStore } from '~/stores/data/calendar.store';
+import { useReleasesStore } from '~/stores/data/releases.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
 
 const transport = vi.hoisted(() => {
@@ -60,6 +61,58 @@ describe('foreground session recovery', () => {
     localStorage.clear();
     ErrorService.clear();
   });
+
+  it.each(['shows', 'movies'])('replaces a malformed cached %s page on a Calendar retry', async feed => {
+    expect.assertions(5);
+    const store = useCalendarStore();
+    const urls: string[] = [];
+    transport.mockImplementation(async input => {
+      const url = new URL(String(input));
+      if (url.pathname.includes(`/${feed}/`)) {
+        urls.push(url.href);
+        return Response.json(urls.length === 1 ? {} : []);
+      }
+      return Response.json([]);
+    });
+    await expect(store.fetchCalendar()).rejects.toThrow('Expected calendar arrays');
+    expect(store.failed).toBe('reload');
+    await vi.advanceTimersByTimeAsync(500);
+    await store.fetchCalendar();
+    await vi.advanceTimersByTimeAsync(500);
+    await store.fetchCalendar();
+    expect(urls).toStrictEqual([urls[0], urls[0]]);
+    expect(store.failed).toBeUndefined();
+    expect(store.calendar).toHaveLength(14);
+  });
+
+  it.each([[], [{}], [null], {}, [{ iso_3166_1: 'fr' }], [{ iso_3166_1: 'FR', native_name: 1 }]].map(results => ({ results })))(
+    'retries an unusable cached region response %# without making a worldwide query',
+    async ({ results }) => {
+      expect.assertions(6);
+      const store = useReleasesStore();
+      const requests: string[] = [];
+      const films: (string | null)[] = [];
+      transport.mockImplementation(async input => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith('/regions')) {
+          requests.push(url.href);
+          return Response.json({ results: requests.length === 1 ? results : [{ iso_3166_1: 'FR', native_name: 'France' }] });
+        }
+        if (!url.pathname.endsWith('/discover/movie')) throw new Error('Unexpected request');
+        films.push(url.searchParams.get('region'));
+        return Response.json({ results: [], page: 1, total_pages: 0, total_results: 0 });
+      });
+      await store.fetchReleases();
+      expect(store.failed).toBe('reload');
+      expect(store.regions).toStrictEqual([]);
+      expect(films).toStrictEqual([]);
+      await vi.advanceTimersByTimeAsync(500);
+      await store.fetchReleases();
+      expect(requests).toStrictEqual([requests[0], requests[0]]);
+      expect(films).toStrictEqual(['FR']);
+      expect(store.failed).toBeUndefined();
+    },
+  );
 
   it.each([
     { zone: 'America/Los_Angeles', first_aired: '2027-01-03T04:30:00Z', expected: '2027-01-02', utcStart: '2026-12-20' },

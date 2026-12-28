@@ -389,7 +389,7 @@ export class TraktService {
     });
   }
 
-  static async calendar(query: CalendarQuery, type: CalendarFeed = 'shows', variant?: CalendarVariant): Promise<unknown[]> {
+  static async calendar(query: CalendarQuery, type: CalendarFeed = 'shows', variant?: CalendarVariant, { force = false } = {}): Promise<unknown[]> {
     const input = type === 'shows' ? { ...query, ...airingWindow(query.start_date, query.days) } : { ...query };
     const owner = TraktService.profile;
     let renewed = false;
@@ -405,22 +405,22 @@ export class TraktService {
         return readProfile(owner, async () => {
           const client = owner.trakt;
           if (type === 'movies') {
-            const response = await client.calendars.my.movies.cached(input, readOptions({ cache: 'reload' }));
+            const response = await client.calendars.my.movies.cached(input, readOptions({ cache: 'reload' }), { force });
             return response.json();
           }
           if (variant === 'new') {
-            const response = await client.calendars.my.shows.new.cached(input, readOptions({ cache: 'reload' }));
+            const response = await client.calendars.my.shows.new.cached(input, readOptions({ cache: 'reload' }), { force });
             return response.json();
           }
           if (variant === 'premieres') {
-            const response = await client.calendars.my.shows.premieres.cached(input, readOptions({ cache: 'reload' }));
+            const response = await client.calendars.my.shows.premieres.cached(input, readOptions({ cache: 'reload' }), { force });
             return response.json();
           }
           if (variant === 'finales') {
-            const response = await client.calendars.my.shows.finales.cached(input, readOptions({ cache: 'reload' }));
+            const response = await client.calendars.my.shows.finales.cached(input, readOptions({ cache: 'reload' }), { force });
             return response.json();
           }
-          const response = await client.calendars.my.shows.get.cached(input, readOptions({ cache: 'reload' }));
+          const response = await client.calendars.my.shows.get.cached(input, readOptions({ cache: 'reload' }), { force });
           return response.json();
         });
       },
@@ -642,8 +642,8 @@ export class TraktService {
   };
 
   static providers = {
-    regions: async (): Promise<TmdbConfigurationCounty[]> => {
-      const response = await TraktService.tmdbClient.v3.providers.regions.cached();
+    regions: async ({ force = false } = {}): Promise<TmdbConfigurationCounty[]> => {
+      const response = await TraktService.tmdbClient.v3.providers.regions.cached(undefined, undefined, { force });
       return response.json();
     },
   };
