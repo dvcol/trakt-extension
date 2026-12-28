@@ -128,8 +128,7 @@ describe('calendar', () => {
       await store.fetchCalendar(edge);
 
       const failed = edge === 'start' ? '2026-12-06' : '2027-01-03';
-      const skipped = edge === 'start' ? '2026-11-22' : '2027-01-17';
-      const starts = ['2026-12-20', failed, expectedOutcome({ baseline: skipped, target: failed })];
+      const starts = ['2026-12-20', failed, failed];
       expect(startsFor('shows')).toStrictEqual(starts);
       expect(startsFor('movies')).toStrictEqual(starts);
     });
@@ -142,8 +141,10 @@ describe('calendar', () => {
       await store.fetchCalendar();
       await store.fetchCalendar('end');
       const days = store.calendar.map(row => row.date.getTime());
-      expect(days).toHaveLength(28);
-      expect((days[14] - days[13]) / 86400000).toBe(expectedOutcome({ baseline: 15, target: 1 }));
+      // Both previously loaded pages survive the refresh, then the next page adds 14 days.
+      const first = Date.parse(edge === 'start' ? '2026-12-06' : '2026-12-20');
+      expect(days).toHaveLength(42);
+      expect(days).toStrictEqual(Array.from({ length: 42 }, (_, index) => first + index * 86400000));
     });
 
     it.each(EDGES)('#214 retains a reversal during a pending %s request', async edge => {
@@ -209,7 +210,7 @@ describe('calendar', () => {
       held.reject(new Error('offline'));
       await expect(pending).rejects.toThrow('offline');
       expect(store.loading).toBeFalsy();
-      expect(store.calendar.some(row => row.id === 42)).toBe(expectedOutcome({ baseline: delay === 0, target: true }));
+      expect(store.calendar.some(row => row.id === 42)).toBeTruthy();
     });
 
     it('#212 clears a default window on profile change even with no date pinned', async () => {
@@ -219,7 +220,7 @@ describe('calendar', () => {
       await store.fetchCalendar();
       expect(store.calendar.some(row => row.id === 42)).toBeTruthy();
       store.clearState();
-      expect(store.calendar.some(row => row.id === 42)).toBe(expectedOutcome({ baseline: true, target: false }));
+      expect(store.calendar.some(row => row.id === 42)).toBeFalsy();
     });
 
     it('#196 follows today after midnight when the user has not pinned a date', async () => {

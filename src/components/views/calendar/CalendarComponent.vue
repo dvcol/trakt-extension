@@ -1,6 +1,4 @@
 <script lang="ts" setup>
-import { watch } from 'vue';
-
 import FloatingButton from '~/components/common/buttons/FloatingButton.vue';
 import ListButtons from '~/components/common/list/ListButtons.vue';
 import ListScroll from '~/components/common/list/ListScroll.vue';
@@ -10,19 +8,17 @@ import { isListItemType } from '~/models/list.model';
 import { Route } from '~/models/router.model';
 import { useAppStateStoreRefs } from '~/stores/app-state.store';
 import { useCalendar, useCenterButton } from '~/stores/composable/use-calendar';
-import { useActivityStore } from '~/stores/data/activity.store';
+import { useCalendarRoute } from '~/stores/composable/use-calendar-route';
 import { useCalendarStore, useCalendarStoreRefs } from '~/stores/data/calendar.store';
 import { useExtensionSettingsStore } from '~/stores/settings/extension.store';
 import { useI18n } from '~/utils/i18n.utils';
-import { useActiveAndDocumentVisible, watchUserChange } from '~/utils/store.utils';
-import { useWatchActivated } from '~/utils/vue.utils';
 
 const i18n = useI18n('calendar');
 
 const { footerOpen } = useAppStateStoreRefs();
 
-const { loading, center, filteredCalendar } = useCalendarStoreRefs();
-const { fetchCalendar, clearState } = useCalendarStore();
+const { loading, center, filteredCalendar, invalidation } = useCalendarStoreRefs();
+const { fetchCalendar } = useCalendarStore();
 
 const list = useListScroll(filteredCalendar, 'date');
 
@@ -38,34 +34,14 @@ const { listRef, onClick, onScrollTop, onScrollBottom, reload } = useCalendar({
 const { getImageSettings } = useExtensionSettingsStore();
 const imageSettings = getImageSettings(Route.Calendar);
 
-watch(center, (_is, _was) => {
-  if (new Date(_is).toLocaleDateString() === new Date(_was).toLocaleDateString()) return;
-  reload();
-});
-
-const { getEvicted } = useActivityStore();
-useWatchActivated(
-  watch(getEvicted(Route.Calendar), async _evicted => {
-    if (!_evicted) return;
-    if (scrolledOut.value) return;
-    await reload();
-  }),
-);
-
-watchUserChange({
-  mounted: reload,
-  activated: async changed => {
-    if (changed) await reload();
-  },
-  userChange: async ({ active, authenticated }) => {
-    clearState();
-    if (!active || !authenticated) return;
-    await reload();
-  },
-});
-
-useActiveAndDocumentVisible({
-  onVisible: fetchCalendar,
+useCalendarRoute({
+  center,
+  rows: filteredCalendar,
+  loading,
+  reload,
+  refresh: fetchCalendar,
+  invalidation,
+  scrolledOut,
 });
 
 const { onItemClick } = usePanelItem();

@@ -629,13 +629,14 @@ export class TraktService {
     movie: async (
       options?: { from: Date; to: Date; release: TmdbMovieReleaseTypes[]; region?: string },
       query: TmdbDiscoverMovieQuery & TmdbParamPagination = {},
+      { force = false } = {},
     ): Promise<TmdbPaginatedData<TmdbMovieShort>> => {
       query.region = options?.region ?? query.region;
       query['release_date.gte'] = options?.from ? dayKey(options.from) : (query['release_date.gte'] ?? dayKey(DateUtils.previous(7)));
       query['release_date.lte'] = options?.to ? dayKey(options.to) : (query['release_date.lte'] ?? dayKey(DateUtils.next(7)));
       query.with_release_type = options?.release ?? query.with_release_type;
       if (!query.with_release_type) throw new Error('Release type is required for movie releases');
-      const response = await TraktService.tmdbClient.v3.discover.movie.cached(query, undefined, { retention: CacheRetention.Week });
+      const response = await TraktService.tmdbClient.v3.discover.movie.cached(query, undefined, { retention: CacheRetention.Week, force });
       return response.json();
     },
   };

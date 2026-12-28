@@ -36,6 +36,8 @@ export const useActivityStore = defineStore(ACTIVITY_KEY, () => {
   const { fetchUserSettings } = useUserSettingsStore();
 
   const evicted = reactive<Evicted>({ ...defaultEvicted });
+  /** A slow Calendar reload can span more than one poll while its pending flag remains true. */
+  const calendarRevision = ref(0);
   const getEvicted = (route: Route) => computed(() => evicted[route]);
   /** Invalidate shared resources once, before a route can reload from them. */
   async function evictChanges(previous: Activity, next: Activity, signal: AbortSignal) {
@@ -87,7 +89,10 @@ export const useActivityStore = defineStore(ACTIVITY_KEY, () => {
       activity.value = { ...activity.value, [account]: data };
       if (routes) {
         if (routes.progress) evicted.progress = true;
-        if (routes.calendar) evicted.calendar = true;
+        if (routes.calendar) {
+          calendarRevision.value += 1;
+          evicted.calendar = true;
+        }
         if (routes.history) evicted.history = true;
         if (routes.watchlist) evicted.watchlist = true;
         if (routes.settings) evicted.settings = true;
@@ -101,6 +106,7 @@ export const useActivityStore = defineStore(ACTIVITY_KEY, () => {
   return {
     activity,
     evicted,
+    calendarRevision,
     getEvicted,
     polling: computed({
       get: () => polling.value,
