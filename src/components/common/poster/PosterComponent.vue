@@ -4,6 +4,7 @@ import { NImage } from 'naive-ui';
 import {
   computed,
   onBeforeUnmount,
+  onWatcherCleanup,
   type PropType,
   reactive,
   ref,
@@ -107,22 +108,21 @@ const placeholder = computed(() => {
 const images = useImageStore();
 
 const timeout = ref();
-const getPosters = async (
-  _item: PosterItem = item.value,
-  _type: PosterItem['type'] | undefined = type?.value,
-) => {
-  if (!images.imagesReady || resolvedPoster.value) return;
+function getPosters() {
+  const current = item.value;
+  if (!images.imagesReady || (resolvedPoster.value && !force.value)) return;
   const key = posterKey.value;
 
-  const query = _item.getPosterQuery?.();
-  if (!query) return;
+  const original = current.getPosterQuery?.();
+  if (!original) return;
+  const query = { ...original };
   if (
-    (_type === 'show' || !backdrop.value) &&
-    (_item.type === 'season' || _item.type === 'episode')
+    (type?.value === 'show' || !backdrop.value) &&
+    (current.type === 'season' || current.type === 'episode')
   ) {
     query.type = 'show';
-    if (_item.type === 'episode') delete query.episode;
-    if (_item.type === 'season') delete query.season;
+    if (current.type === 'episode') delete query.episode;
+    if (current.type === 'season') delete query.season;
   }
   // If the image is not loaded after 100ms, show transition
   clearTimeout(timeout.value);
@@ -130,19 +130,43 @@ const getPosters = async (
     if (!loading.value) return;
     transition.value = true;
   }, 100);
-  try {
-    const response = await images.getImageUrl({
-      query,
-      size: size.value,
-      force: force.value,
-    });
-    if (!_item?.key || !response || key !== posterKey.value) return;
-    cache[key] = response;
-  } catch (error) {
-    Logger.error('Failed to fetch poster', error);
+  let reconnected = false;
+  let pending = false;
+  const controller = new AbortController();
+  onWatcherCleanup(() => controller.abort());
+
+  function reconnect() {
+    if (pending) reconnected = true;
+    else load();
   }
-};
-watch([item, type, backdrop, () => images.imagesReady], () => getPosters(), {
+
+  async function load() {
+    pending = true;
+    reconnected = false;
+    try {
+      const response = await images.getImageUrl({
+        query,
+        size: size.value,
+        force: force.value,
+      });
+      if (controller.signal.aborted) return;
+      if (current.key && response && key === posterKey.value) {
+        cache[key] = response;
+        controller.abort();
+        return;
+      }
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      Logger.error('Failed to fetch poster', error);
+    }
+    pending = false;
+    if (reconnected) load();
+  }
+
+  window.addEventListener('online', reconnect, { signal: controller.signal });
+  load();
+}
+watch([item, type, backdrop, force, () => images.imagesReady], getPosters, {
   immediate: true,
   flush: 'pre',
 });
