@@ -5,15 +5,14 @@ import { computed, reactive, ref } from 'vue';
 
 import type { TraktCheckinRequest } from '@dvcol/trakt-http-client/models';
 
+import type { ListScrollItem } from '~/models/list-scroll.model';
 import type { Watching } from '~/models/watching.model';
 
-import { type ListScrollItem, ListScrollItemType } from '~/models/list-scroll.model';
 import { PollingIntervals } from '~/models/polling.model';
 import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
 import { TraktService } from '~/services/trakt.service';
 import { useSessionPoll } from '~/stores/composable/use-session-poll';
-import { isWatchingMovie, isWatchingShow } from '~/stores/composable/use-watching.js';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
 import { useI18n } from '~/utils/i18n.utils';
@@ -140,15 +139,13 @@ export const useWatchingStore = defineStore(WatchingStoreConstants.Store, () => 
   };
 
   const isWatchingListItem = (item?: ListScrollItem) => {
-    if (!item) return false;
-    if (!watching.value) return false;
-    if (isWatchingShow(watching.value) && item.type === ListScrollItemType.Episode) {
-      return watching.value.episode?.ids.trakt === item?.id;
-    }
-    if (isWatchingMovie(watching.value) && item.type === ListScrollItemType.Movie) {
-      return watching.value.movie?.ids.trakt === item?.id;
-    }
-    return false;
+    const current = watching.value;
+    if (!current || !item || item.loading || current.type !== item.type) return false;
+
+    // History and list IDs identify entries, even when they happen to equal a media ID.
+    const id = item.meta?.ids?.[current.type]?.trakt;
+    if (!id) return false;
+    return current.type === 'movie' ? current.movie.ids.trakt === id : current.episode.ids.trakt === id;
   };
 
   return {

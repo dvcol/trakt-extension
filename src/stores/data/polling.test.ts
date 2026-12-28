@@ -5,6 +5,8 @@ import { nextTick, ref } from 'vue';
 import { useActivityStore } from './activity.store';
 import { useWatchingStore } from './watching.store';
 
+import { computeNewArray } from '~/components/common/list/use-list-scroll';
+
 const { activity, watching, read, write } = vi.hoisted(() => ({ activity: vi.fn(), watching: vi.fn(), read: vi.fn(), write: vi.fn() }));
 const user = ref('first');
 const isAuthenticated = ref(true);
@@ -175,6 +177,49 @@ describe('foreground activity and watching', () => {
     await vi.advanceTimersByTimeAsync(500);
     expect(useActivityStore().activity.first).toStrictEqual(first);
     expect(vi.getTimerCount()).toBe(2);
+  });
+
+  it.each(['movie', 'episode'] as const)('matches a playing %s across History and lists using its typed Trakt ID', async type => {
+    expect.assertions(5);
+    vi.setSystemTime(new Date(first.all));
+    const movie = { title: 'Moonrise', ids: { trakt: 42 } };
+    const show = { title: 'North', ids: { trakt: 42 } };
+    const episode = { title: 'Pilot', season: 1, number: 1, ids: { trakt: 42 } };
+    const active = type === 'movie' ? { movie } : { show, episode };
+    const otherType = type === 'movie' ? { show, episode } : { movie };
+    const other = { ...active, [type]: { ...active[type], ids: { trakt: 99 } } };
+    watching.mockResolvedValueOnce({ type, ...active, action: 'checkin', started_at: first.all, expires_at: second.all });
+    const store = useWatchingStore();
+    const [play, repeat, collision] = computeNewArray([
+      { id: '9223372036854775807', ...active },
+      { id: 501, ...active },
+      { id: 42, ...other },
+    ]);
+    const [differentType] = computeNewArray([{ id: 42, ...otherType }]);
+
+    expect(store.isWatchingListItem(play)).toBeFalsy();
+    await start();
+    expect(store.isWatchingListItem(play)).toBeTruthy();
+    expect(store.isWatchingListItem(repeat)).toBeTruthy();
+    expect(store.isWatchingListItem(collision)).toBeFalsy();
+    expect(store.isWatchingListItem(differentType)).toBeFalsy();
+  });
+
+  it('does not infer active media from a matching record, parent show or placeholder', async () => {
+    expect.assertions(6);
+    vi.setSystemTime(new Date(first.all));
+    const show = { title: 'North', ids: { trakt: 42 } };
+    const episode = { title: 'Pilot', season: 1, number: 1, ids: { trakt: 42 } };
+    watching.mockResolvedValueOnce({ type: 'episode', show, episode, action: 'scrobble', started_at: first.all, expires_at: second.all });
+    await start();
+    const { isWatchingListItem } = useWatchingStore();
+    const [row] = computeNewArray([{ id: 42, show, episode }]);
+    expect(isWatchingListItem()).toBeFalsy();
+    expect(isWatchingListItem({ ...row, meta: undefined })).toBeFalsy();
+    expect(isWatchingListItem({ ...row, meta: { source: { id: 42 }, ids: { show: show.ids } } })).toBeFalsy();
+    expect(isWatchingListItem({ ...row, type: 'show' })).toBeFalsy();
+    expect(isWatchingListItem({ ...row, type: undefined })).toBeFalsy();
+    expect(isWatchingListItem({ ...row, loading: true })).toBeFalsy();
   });
 
   it('#235 clears the prior check-in on logout and rejects its late reply', async () => {
