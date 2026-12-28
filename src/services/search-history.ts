@@ -1,4 +1,5 @@
-import { Logger } from '~/services/logger.service';
+import { localStorage as chromeStorage } from '@dvcol/web-extension-utils/chrome/storage';
+
 import { setLocalWithMetadata, storage } from '~/utils/browser/browser-storage.utils';
 import { withStorageLock } from '~/utils/browser/storage-lock.utils';
 import { readWithDeadline } from '~/utils/read-deadline';
@@ -43,7 +44,11 @@ function mergeSearches(saved: unknown, dates: unknown, edits: readonly SearchEdi
 }
 
 /** Serialize views by key but rank titles by the edit time, even when a blur saves later. */
-export async function rememberSearches(input: readonly SearchEdit[], signal: AbortSignal) {
+export async function rememberSearches(
+  input: readonly SearchEdit[],
+  signal: AbortSignal,
+  beforeWrite?: (titles: readonly string[], previous: unknown) => void,
+) {
   const edits = input.filter(entry => entry.value.trim().length >= minSearchLength);
   if (signal.aborted || !edits.length) return;
   return withStorageLock(
@@ -56,6 +61,7 @@ export async function rememberSearches(input: readonly SearchEdit[], signal: Abo
       if (signal.aborted) return;
       const merged = mergeSearches(saved, dates, edits);
       const titles = merged.map(entry => entry.value);
+      beforeWrite?.(titles, saved);
       const ordered = await setLocalWithMetadata(
         searchHistoryKey,
         titles,
@@ -64,9 +70,42 @@ export async function rememberSearches(input: readonly SearchEdit[], signal: Abo
         signal,
       );
       if (signal.aborted) return;
-      if (!ordered) Logger.warn('Unable to save search history order');
+      if (!ordered) console.warn('Unable to save search history order');
       return titles;
     },
     signal,
   );
+}
+
+/** Chrome delivers local changes across extension views. The web wrapper only notifies the current document. */
+export function observeSearchHistory(changed: (value: unknown) => void) {
+  const notify = (previous: unknown, current: unknown) => {
+    if (JSON.stringify(previous) !== JSON.stringify(current)) changed(current);
+  };
+  const remove = storage.local.listen<unknown>(changes => {
+    const change = changes[searchHistoryKey];
+    if (change) notify(change.oldValue, change.newValue);
+  });
+  if (chromeStorage) return remove;
+
+  const onStorage = (event: StorageEvent) => {
+    if (event.storageArea !== window.localStorage) return;
+    if (event.key === null) {
+      changed(undefined);
+      return;
+    }
+    if (event.key !== 'trakt-local-storage') return;
+    try {
+      const earlier = JSON.parse(event.oldValue ?? 'null')?.[searchHistoryKey];
+      const current = JSON.parse(event.newValue ?? 'null')?.[searchHistoryKey];
+      notify(earlier, current);
+    } catch {
+      // Ignore a malformed storage event. A subsequent valid update may recover.
+    }
+  };
+  window.addEventListener('storage', onStorage);
+  return () => {
+    remove();
+    window.removeEventListener('storage', onStorage);
+  };
 }

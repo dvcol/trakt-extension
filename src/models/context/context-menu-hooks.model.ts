@@ -10,6 +10,7 @@ import type { RouteLocationNormalized } from 'vue-router';
 import { ContextMenuConstants, ContextMenuId, type ContextMenuIds, ContextMenus } from '~/models/context/context-menu.model';
 import { MessageType } from '~/models/message/message-type.model';
 import { Route, RouterStorageKey } from '~/models/router.model';
+import { rememberSearches } from '~/services/search-history';
 import { sendMessage } from '~/utils/browser/browser-message.utils';
 import { storage } from '~/utils/browser/browser-storage.utils';
 
@@ -41,7 +42,15 @@ export const ContextMenusHooks: Record<ContextMenuIds, (data: ContextMenuOnClick
     await setLastRoute(data);
     await openPopupApp();
   },
-  [ContextMenuId.AddToSearchHistory]: data => setLastRoute(data),
+  [ContextMenuId.AddToSearchHistory]: async data => {
+    const value = data.selectionText?.trim();
+    if (!value) return;
+    try {
+      await rememberSearches([{ value, at: Date.now() }], new AbortController().signal);
+    } catch {
+      console.error('Failed to add selected text to search history');
+    }
+  },
 } as const;
 
 export const installContextMenus = async (enabled?: Record<ContextMenuIds, boolean>) => {
