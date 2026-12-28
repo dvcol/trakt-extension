@@ -32,8 +32,13 @@ const episodeSummary = z.looseObject({
   runtime: z.int().optional().catch(undefined),
 });
 
+/** Season and episode numbers can be zero, including specials and pilots. */
+function episodeIndex(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
 type MovieSummary = z.infer<typeof movieSummary>;
 type ShowSummary = z.infer<typeof showSummary>;
 type EpisodeSummary = z.infer<typeof episodeSummary>;
 
-export { movieSummary, showSummary, episodeSummary, type MovieSummary, type ShowSummary, type EpisodeSummary };
+export { movieSummary, showSummary, episodeSummary, episodeIndex, type MovieSummary, type ShowSummary, type EpisodeSummary };

@@ -14,6 +14,7 @@ import type { RatingItem } from '~/models/rating.model';
 
 import PanelStatistics from '~/components/common/panel/PanelStatistics.vue';
 import PanelTrailers from '~/components/common/panel/PanelTrailers.vue';
+import { episodeIndex } from '~/models/media-summary.model';
 import {
   DataSource,
   getUrlFromSource,
@@ -77,7 +78,7 @@ const episodeNb = computed(() => episode?.value?.number);
 
 const ratingLoading = computed(() => {
   if (mode.value === 'episode') {
-    if (!showId?.value || seasonNb.value === undefined || episodeNb.value === undefined)
+    if (!showId?.value || !episodeIndex(seasonNb.value) || !episodeIndex(episodeNb.value))
       return false;
     return getEpisodesLoading(showId.value, seasonNb.value, episodeNb.value);
   }
@@ -133,7 +134,7 @@ const score = computed(() => {
 const ratingUrl = computed(() => {
   if (!show?.value?.ids?.slug) return;
   if (mode.value === 'episode') {
-    if (!episodeNb.value || !seasonNb.value) return;
+    if (!episodeIndex(episodeNb.value) || !episodeIndex(seasonNb.value)) return;
     return ResolveExternalLinks.trakt.item({
       type: 'episode',
       slug: show.value.ids.slug,
@@ -143,7 +144,7 @@ const ratingUrl = computed(() => {
     });
   }
   if (mode.value === 'season') {
-    if (!seasonNb.value) return;
+    if (!episodeIndex(seasonNb.value)) return;
     return ResolveExternalLinks.trakt.item({
       type: 'season',
       slug: show.value.ids.slug,

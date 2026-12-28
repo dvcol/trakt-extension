@@ -5,8 +5,9 @@ import { computed, ref, watch } from 'vue';
 import type { CalendarItem } from '~/stores/composable/use-calendar';
 import type { ProgressListItem } from '~/stores/data/progress.store';
 
-import { dayKey, episodeIndex } from '~/models/calendar-day.model';
+import { dayKey } from '~/models/calendar-day.model';
 import { ListScrollItemType } from '~/models/list-scroll.model';
+import { episodeIndex } from '~/models/media-summary.model';
 import { MessageType } from '~/models/message/message-type.model';
 
 import { Logger } from '~/services/logger.service';
