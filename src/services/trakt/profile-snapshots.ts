@@ -31,6 +31,7 @@ type SnapshotGroup =
   | 'lists'
   | 'collaborations'
   | 'list-items'
+  | 'public-ratings'
   | 'ratings'
   | 'ratings-movies'
   | 'ratings-shows'
@@ -57,16 +58,18 @@ export class SnapshotInvalidated extends Error {}
 /** Validate the original body before publication. A v1 cached request can save its clone after cancellation. */
 export class ProfileSnapshots {
   private readonly owner: ProfileClients;
+  private readonly requiresGrant: boolean;
   private readonly store;
   private readonly lock: string;
   private readonly prefix: string;
   private readonly revisionKey: string;
   private readonly reads = new Set<AbortController>();
   private revision = 0;
-  private invalidated = false;
+  private invalidation?: Promise<void>;
 
   constructor(owner: ProfileClients, source: SnapshotGroup) {
     this.owner = owner;
+    this.requiresGrant = source !== 'public-ratings';
     this.lock = `trakt-extension.${source}.${owner.account}`;
     this.prefix = `${source}:${owner.trakt.isStaging ? 'staging' : 'production'}:`;
     this.revisionKey = `meta:${this.prefix}revision`;
@@ -81,8 +84,7 @@ export class ProfileSnapshots {
       await clearAll?.();
       return;
     }
-    this.invalidated = true;
-    await readWithDeadline(
+    this.invalidation = readWithDeadline(
       signal =>
         withStorageLock(
           this.lock,
@@ -102,7 +104,8 @@ export class ProfileSnapshots {
       this.owner.signal,
       timeout,
     );
-    if (this.revision === current) this.invalidated = false;
+    await this.invalidation;
+    if (this.revision === current) this.invalidation = undefined;
   }
 
   async invalidateAfterEdit() {
@@ -126,7 +129,8 @@ export class ProfileSnapshots {
     try {
       return await readWithDeadline(signal => withStorageLock(this.lock, () => operation(signal), signal), this.owner.signal, timeout);
     } catch (error) {
-      if (error instanceof ProfileChanged || error instanceof SnapshotInvalidated || this.owner.signal.aborted) throw error;
+      // Only public endpoints can continue without a cache after a saved grant changes.
+      if ((this.requiresGrant && error instanceof ProfileChanged) || error instanceof SnapshotInvalidated || this.owner.signal.aborted) throw error;
       return undefined;
     }
   }
@@ -167,10 +171,15 @@ export class ProfileSnapshots {
     const key = this.prefix + id;
     const ttl = Math.min(retention ?? Number.POSITIVE_INFINITY, this.owner.caches.trakt.retention ?? CacheRetention.Week);
     const requested = requestTime();
-    const result = await readProfile(this.owner, async () => {
+    const resolve = async () => {
       check();
       const cached = async () => {
-        if (this.invalidated) return;
+        // A public retry must see the new revision. Failed clears still disable the stale cache.
+        if (this.invalidation && !this.requiresGrant) {
+          await Promise.allSettled([this.invalidation]);
+          check();
+        }
+        if (this.invalidation) return;
         return this.storage(async () => {
           const stamp = await this.stamp();
           const entry = await this.store.get(key);
@@ -184,7 +193,7 @@ export class ProfileSnapshots {
       const lookup = async () => {
         const entry = await cached();
         check();
-        if (!entry?.snapshot) await checkProfile(this.owner);
+        if (this.requiresGrant && !entry?.snapshot) await checkProfile(this.owner);
         return entry;
       };
       const saved = await lookup().catch(async cause => {
@@ -234,7 +243,8 @@ export class ProfileSnapshots {
         if (replacement) return { ...replacement, stamp: saved.stamp };
       }
       return { snapshot, stamp: saved?.stamp, version: requested };
-    });
+    };
+    const result = this.requiresGrant ? await readProfile(this.owner, resolve) : await resolve();
     check();
     // Another view can clear or replace this snapshot during the final account check.
     if (result.stamp) {

@@ -6,10 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAuthSettingsStore } from './auth.store';
 
 import type { Pinia } from 'pinia';
+import type { RatingItem } from '~/models/rating.model';
 
 import PanelMovieStatistics from '~/components/common/panel/PanelMovieStatistics.vue';
 import PanelShowStatistics from '~/components/common/panel/PanelShowStatistics.vue';
-import { FILM } from '~/regression/fixtures';
+import { FILM, deferred } from '~/regression/fixtures';
 import { ErrorService } from '~/services/error.service';
 import { NotificationService } from '~/services/notification.service';
 import { TraktService } from '~/services/trakt.service';
@@ -26,7 +27,7 @@ const transport = vi.hoisted(() => {
 vi.mock('~/services/logger.service', () => ({ Logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('~/services/notification.service', () => ({ NotificationService: { error: vi.fn(), message: { success: vi.fn() } } }));
 vi.mock('~/utils/i18n.utils', () => ({ useI18n: () => (key: string) => key }));
-vi.mock('~/components/common/panel/PanelStatistics.vue', () => ({ default: { name: 'PanelStatistics', props: ['score'] } }));
+vi.mock('~/components/common/panel/PanelStatistics.vue', () => ({ default: { name: 'PanelStatistics', props: ['score', 'ratings'] } }));
 vi.mock('~/components/common/panel/PanelTrailers.vue', () => ({ default: { name: 'PanelTrailers' } }));
 
 const account = 'first';
@@ -411,6 +412,62 @@ describe('personal page recovery', () => {
       }
     },
   );
+
+  describe.each(['profile switch', 'activity update'])('on %s', reason => {
+    it.each(['movie', 'show', 'season', 'episode'] as const)('restarts an interrupted public %s score for the active viewer', async kind => {
+      expect.assertions(5);
+      useExtensionSettingsStore().enableRatings = true;
+      const held = deferred<Response>();
+      let reads = 0;
+      transport.mockImplementation(async input => {
+        const path = new URL(String(input)).pathname;
+        if (path.includes('/sync/ratings/')) return page();
+        if (path.endsWith('/shows/31')) return Response.json({ title: 'North', ids: { trakt: 31, slug: 'north' } });
+        if (path.endsWith('/shows/31/seasons')) return Response.json([{ number: 0, ids: { trakt: 33 } }]);
+        if (path.endsWith('/episodes/1')) return Response.json({ season: 0, number: 1, ids: { trakt: 42 } });
+        if (path.endsWith('/ratings')) {
+          reads += 1;
+          return reads === 1 ? held.promise : Response.json({ rating: 6, votes: 32 });
+        }
+        throw new Error('Unexpected request');
+      });
+      const mountPanel = async () => {
+        if (kind === 'movie') return shallowMount(PanelMovieStatistics, { props: { movie: FILM } });
+        const store = useShowStore();
+        await store.fetchShow('31');
+        await store.fetchShowSeasons('31');
+        await store.fetchShowEpisode('31', 0, 1);
+        return shallowMount(PanelShowStatistics, {
+          props: {
+            mode: kind,
+            show: store.getShow(31),
+            season: store.getShowSeasons(31)?.[0],
+            episode: store.getShowEpisode({ id: 31, season: 0, episode: 1 }),
+          },
+        });
+      };
+      const panel = await mountPanel();
+      const displayed = () => {
+        const ratings: RatingItem[] = panel.getComponent({ name: 'PanelStatistics' }).props('ratings');
+        return ratings.find(item => item.icon === 'trakt')?.rating;
+      };
+      try {
+        await vi.advanceTimersByTimeAsync(500);
+        expect(displayed()?.loading).toBeTruthy();
+        await (reason === 'profile switch' ? useAuthSettingsStore().setCurrentUser('second') : TraktService.evict.ratings());
+        await vi.advanceTimersByTimeAsync(500);
+        expect(displayed()?.rating).toBe(6);
+        held.resolve(Response.json({ rating: 7, votes: 41 }));
+        await vi.advanceTimersByTimeAsync(500);
+        expect(NotificationService.error).not.toHaveBeenCalled();
+        expect(displayed()).toMatchObject({ rating: 6, loading: false });
+        expect(reads).toBe(2);
+      } finally {
+        held.resolve(Response.json({}, { status: 503 }));
+        panel.unmount();
+      }
+    });
+  });
 
   it('updates a mounted movie for a new viewer without refetching the public score', async () => {
     expect.assertions(5);

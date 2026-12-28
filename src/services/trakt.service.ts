@@ -15,7 +15,7 @@ import {
 } from '@dvcol/tmdb-http-client/models';
 import { TraktClient } from '@dvcol/trakt-http-client';
 
-import { toExtendedRatings, TraktApiExtended, TraktApiResponseError } from '@dvcol/trakt-http-client/models';
+import { TraktApiExtended, TraktApiResponseError } from '@dvcol/trakt-http-client/models';
 
 import { createTab } from '@dvcol/web-extension-utils/chrome/tabs';
 
@@ -61,6 +61,7 @@ import type { ProfileSnapshots, SnapshotSource } from '~/services/trakt/profile-
 import { airingWindow, dayKey } from '~/models/calendar-day.model';
 import { matchesMedia, listPage, lists, ratingPage, stats, collectionPage } from '~/models/personal-page.model';
 import { parseMovieProgress, parseShowProgress } from '~/models/progress-snapshot.model';
+import { publicRating, type PublicRatingRequest } from '~/models/public-rating.model';
 import { ratingOutcome } from '~/models/rating-edit.model';
 import { watchingSnapshot } from '~/models/watching.model';
 import { ErrorService } from '~/services/error.service';
@@ -69,6 +70,7 @@ import { Logger } from '~/services/logger.service';
 import { expired, validToken, withSessionTimeout } from '~/services/trakt/grant-store';
 import { clearProfileCache, ProfileChanged, readProfile, removeLegacyCaches } from '~/services/trakt/profile-cache';
 import { ProfileClients } from '~/services/trakt/profile-clients';
+import { SnapshotInvalidated } from '~/services/trakt/profile-snapshots';
 import { snapshotRequest } from '~/services/trakt/profile-trakt-client';
 import { isSessionRejection, readSession, renewRead } from '~/services/trakt/session-read';
 import { DeviceClient, exchangeToken } from '~/services/trakt/token';
@@ -116,6 +118,19 @@ async function invalidateRatings(profile: ProfileClients, type: TraktRatingTypes
   if (outcomes.some(result => result.status === 'rejected')) Logger.warn('Failed to invalidate personal ratings');
 }
 
+/** Keep cancellation active until the response body has finished loading. */
+async function loadSnapshot(createRequest: SnapshotRequest, signal: AbortSignal) {
+  const request = createRequest(readOptions({ cache: 'no-store' }));
+  const cancel = () => request.cancel();
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    const response = await request;
+    return { data: await response.json(), pagination: response.pagination };
+  } finally {
+    signal.removeEventListener('abort', cancel);
+  }
+}
+
 /** Bind the initiating session before cache lookup. Only a cache miss needs a live grant. */
 function snapshotRead(owner: ProfileClients, createRequest: SnapshotRequest): SnapshotSource {
   const session = useAuthSettingsStore();
@@ -127,22 +142,7 @@ function snapshotRead(owner: ProfileClients, createRequest: SnapshotRequest): Sn
       if (!initial || !session.isAuthenticated || owner.signal.aborted) throw new ProfileChanged();
       renewed = await renewRead(session, initial, signal, owner.signal);
     },
-    load: signal =>
-      readSession(
-        async () => {
-          const request = createRequest(readOptions({ cache: 'no-store' }));
-          const cancel = () => request.cancel();
-          signal.addEventListener('abort', cancel, { once: true });
-          try {
-            const response = await request;
-            return { data: await response.json(), pagination: response.pagination };
-          } finally {
-            signal.removeEventListener('abort', cancel);
-          }
-        },
-        signal,
-        { lifetime: owner.signal, session, renewed },
-      ),
+    load: signal => readSession(() => loadSnapshot(createRequest, signal), signal, { lifetime: owner.signal, session, renewed }),
   };
 }
 
@@ -853,31 +853,42 @@ export class TraktService {
       });
     },
 
-    show: async (id: string | number, force?: boolean) => {
-      const response = await TraktService.traktClient.shows.ratings.cached({ id, extended: TraktApiExtended.All }, undefined, { force });
-      const data = await response.json();
-      if (shouldEvict(response?.cache)) response.cache?.evict?.();
-      return toExtendedRatings(data);
-    },
-    season: async (id: string | number, season: number, force?: boolean) => {
-      const response = await TraktService.traktClient.seasons.ratings.cached({ id, season, extended: TraktApiExtended.All }, undefined, { force });
-      const data = await response.json();
-      if (shouldEvict(response?.cache)) response.cache?.evict?.();
-      return toExtendedRatings(data);
-    },
-    episode: async (id: string | number, season: number, episode: number, force?: boolean) => {
-      const response = await TraktService.traktClient.episodes.ratings.cached({ id, season, episode, extended: TraktApiExtended.All }, undefined, {
-        force,
-      });
-      const data = await response.json();
-      if (shouldEvict(response?.cache)) response.cache?.evict?.();
-      return toExtendedRatings(data);
-    },
-    movie: async (id: string | number, force?: boolean) => {
-      const response = await TraktService.traktClient.movies.ratings.cached({ id, extended: TraktApiExtended.All }, undefined, { force });
-      const data = await response.json();
-      if (shouldEvict(response?.cache)) response.cache?.evict?.();
-      return toExtendedRatings(data);
+    summary: async (query: PublicRatingRequest, force: boolean | undefined, signal: AbortSignal) => {
+      const { profile } = TraktService;
+      const client = profile.trakt;
+      const params = { id: query.id, extended: TraktApiExtended.All };
+      const request: SnapshotRequest = options => {
+        switch (query.type) {
+          case 'movies':
+            return client.movies.ratings(params, options);
+          case 'shows':
+            return client.shows.ratings(params, options);
+          case 'seasons':
+            return client.seasons.ratings({ ...params, season: query.season }, options);
+          case 'episodes':
+            return client.episodes.ratings({ ...params, season: query.season, episode: query.episode }, options);
+          default:
+            throw new Error('Unsupported public rating type');
+        }
+      };
+      // These endpoints never send a user grant. A rejected public GET must not renew the session.
+      const read = () =>
+        profile.snapshots.publicRatings.read({
+          load: active => loadSnapshot(request, active),
+          key: JSON.stringify(query),
+          force,
+          signal,
+          retention: CacheRetention.Day,
+          parse: value => publicRating.safeParse(value).data,
+          error: 'Invalid public rating response',
+        });
+      try {
+        return (await read()).data;
+      } catch (error) {
+        // Activity may invalidate the first read of a mounted panel. Retry once within its deadline.
+        if (!(error instanceof SnapshotInvalidated) || signal.aborted || profile.signal.aborted) throw error;
+        return (await read()).data;
+      }
     },
   };
 
@@ -1045,6 +1056,7 @@ export class TraktService {
     ratings: () =>
       Promise.all([
         TraktService.evict.scores(),
+        TraktService.profile.snapshots.publicRatings.clear(),
         TraktService.traktClient.shows.ratings.cached.evict(),
         TraktService.traktClient.seasons.ratings.cached.evict(),
         TraktService.traktClient.episodes.ratings.cached.evict(),
