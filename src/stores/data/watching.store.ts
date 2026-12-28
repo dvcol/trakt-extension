@@ -3,7 +3,9 @@ import { defineStore, storeToRefs } from 'pinia';
 
 import { computed, reactive, ref } from 'vue';
 
-import type { TraktCheckinRequest, TraktWatching } from '@dvcol/trakt-http-client/models';
+import type { TraktCheckinRequest } from '@dvcol/trakt-http-client/models';
+
+import type { Watching } from '~/models/watching.model';
 
 import { type ListScrollItem, ListScrollItemType } from '~/models/list-scroll.model';
 import { PollingIntervals } from '~/models/polling.model';
@@ -33,7 +35,7 @@ type override = {
 
 export const useWatchingStore = defineStore(WatchingStoreConstants.Store, () => {
   const loading = reactive<override>({});
-  const watching = ref<TraktWatching>();
+  const watching = ref<Watching>();
 
   const polling = ref(WatchingStoreConstants.DefaultPolling);
   const override = ref(true);
@@ -73,7 +75,7 @@ export const useWatchingStore = defineStore(WatchingStoreConstants.Store, () => 
     },
   });
 
-  const cancel = async (action: TraktWatching['action'] = watching.value?.action ?? 'checkin') => {
+  const cancel = async (action: Watching['action'] = watching.value?.action ?? 'checkin') => {
     if (!isAuthenticated.value) {
       Logger.error('Cannot cancel, user is not authenticated');
       return;
