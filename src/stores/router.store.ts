@@ -18,13 +18,15 @@ function readRoute(key: string, signal: AbortSignal) {
 }
 
 const parseQuery = (location: Location) => {
-  const params = new URLSearchParams(location.href.split('?').at(1)?.replace(/#.*$/, ''));
-  if (params.has('code')) {
-    const url = new URL(location.href);
+  // Only the document query belongs to the provider. A hash can contain its own query.
+  const url = new URL(location.href);
+  const params = Object.fromEntries(url.searchParams);
+  if (url.searchParams.has('code')) {
     url.searchParams.delete('code');
-    window.history.replaceState({}, document.title, url);
+    url.searchParams.delete('state');
+    window.history.replaceState(window.history.state, document.title, url);
   }
-  return Object.fromEntries(params.entries());
+  return params;
 };
 
 export const useRouterStore = defineStore('router', () => {
@@ -37,10 +39,9 @@ export const useRouterStore = defineStore('router', () => {
   };
 
   // A completed navigation is durable even if the originating view closes while its save is queued.
-  const setLastRoute = async (location: RouteLocationNormalized | RouteLocationResolved) => {
+  const setLastRoute = async (location: RouteLocationNormalized | RouteLocationResolved, key: string = RouterStorageKey.LastRoute) => {
     const next = savedRoute(location);
     if (!next) return;
-    const key = RouterStorageKey.LastRoute;
     await withStorageLock(key, async () => {
       // Comparing avoids redundant writes. A failed comparison must not discard an explicit destination.
       const current = await readRoute(key, new AbortController().signal).catch(() => {
@@ -52,8 +53,7 @@ export const useRouterStore = defineStore('router', () => {
     });
   };
 
-  const restoreLastRoute = async (signal = new AbortController().signal) => {
-    const key = RouterStorageKey.LastRoute;
+  const restoreLastRoute = async (signal = new AbortController().signal, key: string = RouterStorageKey.LastRoute) => {
     try {
       return await readWithDeadline(
         request =>

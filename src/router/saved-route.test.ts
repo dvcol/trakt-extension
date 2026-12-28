@@ -4,6 +4,7 @@ import { createApp, effectScope, ref } from 'vue';
 import { createMemoryHistory, createRouter as createMemoryRouter } from 'vue-router';
 
 import { createRouter } from './create-router';
+import { routeKey } from './launch';
 import { routes } from './routes';
 
 import { RouterStorageKey } from '~/models/router.model';
@@ -38,6 +39,7 @@ vi.mock('~/components/views/panel/movie/MoviePanel.vue', () => ({ default: {} })
 
 const router = createMemoryRouter({ history: createMemoryHistory(), routes });
 const key = RouterStorageKey.LastRoute;
+const viewerKey = routeKey('viewer', { baseUrl: '/' });
 const movie = { name: 'history-movie', params: { movieId: '99' } };
 const readFailures = [
   { reason: 'rejected', read: () => Promise.reject(new Error('unavailable')) },
@@ -193,7 +195,7 @@ describe('saved destinations', () => {
   ])('restores a legacy destination with panel restoration set to $panels', async ({ panels, expected }) => {
     expect.assertions(3);
     restorePanel.value = panels;
-    await storage.local.set(key, {
+    await storage.local.set(viewerKey, {
       name: 'search-episode',
       fullPath: '/settings',
       path: '/settings',
@@ -236,7 +238,7 @@ describe('saved destinations', () => {
       });
       await browser.push('/history/movie/42');
       await vi.advanceTimersByTimeAsync(1);
-      expect(save).toHaveBeenCalledExactlyOnceWith(key, { name: 'history-movie', params: { movieId: '42' } });
+      expect(save).toHaveBeenCalledExactlyOnceWith(viewerKey, { name: 'history-movie', params: { movieId: '42' } });
       await browser.push('/history/movie/99');
       expect(browser.currentRoute.value.fullPath).toBe('/history/movie/99');
       stop();
@@ -244,7 +246,7 @@ describe('saved destinations', () => {
       pinia = createPinia();
       setActivePinia(pinia);
       held.resolve();
-      await expect(useRouterStore().restoreLastRoute()).resolves.toStrictEqual(movie);
+      await expect(useRouterStore().restoreLastRoute(undefined, viewerKey)).resolves.toStrictEqual(movie);
     } finally {
       held.resolve();
       stop();
@@ -263,7 +265,7 @@ describe('saved destinations', () => {
 
   it.each(readFailures)('does not save the fallback over a $reason startup read', async ({ read }) => {
     expect.assertions(3);
-    await storage.local.set(key, movie);
+    await storage.local.set(viewerKey, movie);
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     vi.spyOn(storage.local, 'get').mockImplementationOnce(read);
     const save = vi.spyOn(storage.local, 'set');
@@ -272,7 +274,7 @@ describe('saved destinations', () => {
       await vi.advanceTimersByTimeAsync(3100);
       await browser.isReady();
       expect(browser.currentRoute.value.fullPath).toBe('/calendar');
-      await expect(storage.local.get(key)).resolves.toStrictEqual(movie);
+      await expect(storage.local.get(viewerKey)).resolves.toStrictEqual(movie);
       expect(save).not.toHaveBeenCalled();
     } finally {
       stop();

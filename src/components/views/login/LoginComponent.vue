@@ -30,6 +30,8 @@ import { useRoute, useRouter } from 'vue-router';
 import GridBackground from '~/components/common/background/GridBackground.vue';
 import IconClipboard from '~/components/icons/IconClipboard.vue';
 import LoginCard from '~/components/views/login/LoginCard.vue';
+import { Route } from '~/models/router.model';
+import { loginDestination, rememberLogin } from '~/router/launch';
 import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
 import { TraktService } from '~/services/trakt.service';
@@ -49,18 +51,19 @@ const router = useRouter();
 const { isAuthenticated, recovery, loading } = useAuthSettingsStoreRefs();
 const { importAuth } = useAuthSettingsStore();
 
-const onRedirect = (authenticated = isAuthenticated.value) => {
-  if (!authenticated) return;
-  return router.push((route.query.redirect as string) ?? '/');
-};
-
 const show = ref(false);
 
+const onRedirect = () => {
+  if (!isAuthenticated.value || route.name !== Route.Login) return;
+  const destination = loginDestination(router, route.query.redirect);
+  router
+    .replace(destination ?? { name: 'root' })
+    .catch(() => Logger.warn('Unable to resume navigation after sign-in'));
+};
+
+watch(isAuthenticated, onRedirect);
 onActivated(() => {
   onRedirect();
-  watch(isAuthenticated, authenticated => {
-    onRedirect(authenticated);
-  });
   show.value = !isAuthenticated.value;
 });
 
@@ -69,11 +72,13 @@ const useSession = ref(false);
 
 const onSignIn = async () => {
   try {
+    rememberLogin(router, route.query.redirect);
     await TraktService.approve({
       signup: signUp.value,
       prompt: !useSession.value,
     });
   } catch (error) {
+    rememberLogin(router);
     Logger.error('Error:', error);
   }
 };
