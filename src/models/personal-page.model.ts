@@ -55,10 +55,21 @@ const listPage = z.object({ data: z.array(listRow), pagination });
 const collectionPage = z.object({ data: z.array(z.union([collectedMovie, collectedShow])), pagination });
 const lists = z.object({ data: z.array(list) });
 const scores = z.object({ data: z.array(rating), pagination });
+
+/** A response without pagination is one complete page. A different cursor cannot answer this request. */
+function ratingPage(type?: string, page = 1) {
+  return scores.refine(matchesMedia(type)).refine(({ pagination: meta, data }) => {
+    if (!meta) return page === 1;
+    if (meta.page !== page || (meta.limit && data.length > meta.limit)) return false;
+    if (meta.pageCount === 0) return page === 1 && data.length === 0;
+    return page <= meta.pageCount;
+  });
+}
+
 const stats = z.object({ data: statistics });
 
 type PersonalListItem = z.infer<typeof listRow> | z.infer<typeof collectedMovie> | z.infer<typeof collectedShow>;
 type PersonalRating = z.infer<typeof rating>;
 type PersonalStats = z.infer<typeof statistics>;
 
-export { matchesMedia, listPage, collectionPage, lists, scores, stats, type PersonalListItem, type PersonalRating, type PersonalStats };
+export { matchesMedia, listPage, collectionPage, lists, ratingPage, stats, type PersonalListItem, type PersonalRating, type PersonalStats };

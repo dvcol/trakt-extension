@@ -98,24 +98,22 @@ describe('trakt HTTP responses', () => {
     expect(first?.rating).toBe(8);
     await useAuthSettingsStore().setCurrentUser('second');
     const second = await ratings.loadRatings(TYPE, '42');
-    expect({ profiles: transport.mock.calls.map(requestProfile), score: second?.rating }).toStrictEqual(
-      expectedOutcome({
-        baseline: { profiles: ['first'], score: 8 },
-        target: { profiles: ['first', 'second'], score: undefined },
-      }),
-    );
+    expect({ profiles: transport.mock.calls.map(requestProfile), score: second?.rating }).toStrictEqual({
+      profiles: ['first', 'second'],
+      score: undefined,
+    });
   });
 
   it.each([
-    { kind: 'missing', headers: {}, pages: [1], target: [1] },
-    { kind: 'complete', headers: HEADERS, pages: [1], target: [1] },
+    { kind: 'missing', headers: {}, pages: [1], error: undefined },
+    { kind: 'complete', headers: HEADERS, pages: [1], error: undefined },
     {
       kind: 'repeated',
       headers: { ...HEADERS, 'X-Pagination-Page-Count': '2', 'X-Pagination-Item-Count': '2' },
-      pages: [1, 2, 2, 2],
-      target: [1, 2],
+      pages: [1, 2],
+      error: 'Invalid ratings response',
     },
-  ])('#240 stops paginating on $kind page metadata', async ({ headers, pages, target }) => {
+  ])('#240 stops paginating on $kind page metadata', async ({ headers, pages, error }) => {
     expect.assertions(2);
     transport.mockImplementation(async () => Response.json([RATING], { headers }));
     const read = TraktService.ratings.get;
@@ -128,12 +126,9 @@ describe('trakt HTTP responses', () => {
     });
     const result = await useRatingsStore()
       .loadRatings(TYPE, '99')
-      .catch((error: unknown) => {
-        if (error !== cutoff) throw error;
-        return undefined;
-      });
-    expect(result).toBeUndefined();
-    expect(requested).toStrictEqual(expectedOutcome({ baseline: pages, target }));
+      .catch((reason: unknown) => (reason instanceof Error ? reason.message : reason));
+    expect(result).toBe(error);
+    expect(requested).toStrictEqual(pages);
   });
 
   it.each(['concurrent', 'sequential'])('#240 finishes both %s lookups when the titles are on separate pages', async timing => {
@@ -150,9 +145,7 @@ describe('trakt HTTP responses', () => {
     const second = await (pending ?? ratings.loadRatings(TYPE, '99'));
     expect(previous?.rating).toBe(8);
     const complete = { requests: 2, score: 9 };
-    expect({ requests: transport.mock.calls.length, score: second?.rating }).toStrictEqual(
-      expectedOutcome({ baseline: timing === 'concurrent' ? { requests: 1, score: undefined } : complete, target: complete }),
-    );
+    expect({ requests: transport.mock.calls.length, score: second?.rating }).toStrictEqual(complete);
   });
 
   it('#241 preserves the movie identity when creating a rating locally', async () => {

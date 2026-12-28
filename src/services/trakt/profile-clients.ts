@@ -30,6 +30,7 @@ export class ProfileClients {
   readonly calendar: CalendarCache;
   readonly history: HistoryCache;
   readonly snapshots;
+  readonly ratingPages;
   private companion = new AbortController();
   simkl: SimklClient;
   readonly progress: ReturnType<typeof getCachedProgressEndpoint>;
@@ -44,6 +45,12 @@ export class ProfileClients {
     this.simkl = new SimklClient({ ...simklClientSettings, cacheStore: this.caches.simkl }, {}, simklUsedApi);
     this.calendar = new CalendarCache(this);
     this.history = new HistoryCache(this);
+    this.ratingPages = {
+      movies: new ProfileSnapshots(this, 'ratings-movies'),
+      shows: new ProfileSnapshots(this, 'ratings-shows'),
+      seasons: new ProfileSnapshots(this, 'ratings-seasons'),
+      episodes: new ProfileSnapshots(this, 'ratings-episodes'),
+    };
     this.snapshots = {
       watchlist: new ProfileSnapshots(this, 'watchlist'),
       favorites: new ProfileSnapshots(this, 'favorites'),
