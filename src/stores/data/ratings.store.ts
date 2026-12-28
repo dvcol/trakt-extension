@@ -1,28 +1,24 @@
-import { debounce } from '@dvcol/common-utils/common/debounce';
-import { type TraktExtendedRatings, TraktRatingType, type TraktRatingTypes } from '@dvcol/trakt-http-client/models';
+import { type TraktRatingTypes } from '@dvcol/trakt-http-client/models';
 import { defineStore, storeToRefs } from 'pinia';
-import { computed, reactive, ref } from 'vue';
+import { computed, onScopeDispose, reactive, ref, shallowReactive, watch } from 'vue';
 
-import { episodeIndex } from '~/models/media-summary.model';
 import { PageSize } from '~/models/page-size.model';
+import { ratingRequest, type RatingQuery, type PublicRatings } from '~/models/public-rating.model';
 
 import { ErrorService } from '~/services/error.service';
 import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
+import { SnapshotInvalidated } from '~/services/trakt/profile-snapshots';
 import { TraktService } from '~/services/trakt.service';
 import { usePersonalRatings } from '~/stores/composable/use-personal-ratings';
+import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
+import { readWithDeadline } from '~/utils/read-deadline';
 import { ErrorCount, type ErrorDictionary } from '~/utils/retry.utils';
 
 import { clearProxy } from '~/utils/vue.utils';
 
-type RatingsLoadingDictionary = Partial<Record<string, boolean>>;
-type RatingsExtendedDictionary<T extends TraktRatingTypes = TraktRatingTypes> = Partial<Record<T, Record<string, TraktExtendedRatings>>>;
-type RatingsExtendedQuery = { id: string | number; season?: number; episode?: number };
-
-function ratingKey(type: TraktRatingTypes, { id, season, episode }: RatingsExtendedQuery) {
-  return JSON.stringify({ type, id, season, episode });
-}
+type PendingRating = { forced: boolean; done: Promise<void> };
 
 type RatingsState = {
   pageSize: number;
@@ -33,12 +29,14 @@ const RatingsStoreConstants = {
 } as const;
 
 export const useRatingsStore = defineStore(RatingsStoreConstants.Store, () => {
-  const extended = reactive<RatingsExtendedDictionary>({});
-  const loading = reactive<RatingsLoadingDictionary>({});
+  const extended = shallowReactive(new Map<string, PublicRatings>());
+  const pending = shallowReactive(new Map<string, PendingRating>());
+  let lifetime = new AbortController();
   const errors = reactive<ErrorDictionary>({});
 
   const pageSize = ref(PageSize.p500);
   const personal = usePersonalRatings(pageSize);
+  const { user, isAuthenticated } = useAuthSettingsStoreRefs();
 
   ErrorService.registerDictionary('ratings', errors);
 
@@ -51,75 +49,77 @@ export const useRatingsStore = defineStore(RatingsStoreConstants.Store, () => {
     if (restored?.pageSize !== undefined) pageSize.value = restored.pageSize;
   };
 
-  const clearState = () => {
-    personal.clear();
-    clearProxy(extended);
-    clearProxy(loading);
+  function cancelPublicReads() {
+    lifetime.abort();
+    pending.clear();
     clearProxy(errors);
-  };
+  }
 
-  const fetchRating = debounce(async (type: TraktRatingTypes, { id, season, episode }: RatingsExtendedQuery, force?: boolean) => {
-    const query = { type, id, season, episode };
-    const strQuery = ratingKey(type, query);
-
-    if (loading[strQuery]) {
-      Logger.warn('Already fetching rating', query);
-      return;
-    }
-
-    Logger.debug('Fetching rating', query);
-
-    loading[strQuery] = true;
-
-    try {
-      if (!extended[type]) extended[type] = {};
-
-      switch (type) {
-        case TraktRatingType.Movies:
-          extended[type][id] = await TraktService.ratings.movie(id, force);
-          break;
-        case TraktRatingType.Shows:
-          extended[type][id] = await TraktService.ratings.show(id, force);
-          break;
-        case TraktRatingType.Seasons:
-          if (!episodeIndex(season)) return Logger.error('Season is required for season ratings', query);
-          extended[type][`${id}-${season}`] = await TraktService.ratings.season(id, season, force);
-          break;
-        case TraktRatingType.Episodes:
-          if (!episodeIndex(season) || !episodeIndex(episode)) return Logger.error('Season and episode are required for episode ratings', query);
-          extended[type][`${id}-${season}-${episode}`] = await TraktService.ratings.episode(id, season, episode, force);
-          break;
-        default:
-          Logger.error('Invalid rating type', query);
-      }
-    } catch (error) {
-      Logger.error('Failed to fetch rating', query);
-      NotificationService.error(`Failed to fetch rating '${type}'.`, error);
-      errors[strQuery] = ErrorCount.fromDictionary(errors, strQuery, error);
-      throw error;
-    } finally {
-      loading[strQuery] = false;
-    }
+  // Confirmed scores are public. Pending reads still belong to the profile that started them.
+  watch(
+    [user, isAuthenticated],
+    () => {
+      cancelPublicReads();
+      lifetime = new AbortController();
+    },
+    { flush: 'sync' },
+  );
+  onScopeDispose(() => {
+    cancelPublicReads();
+    extended.clear();
   });
 
-  const getLoading = (type: TraktRatingTypes, query?: RatingsExtendedQuery) => {
+  function clearState() {
+    personal.clear();
+    cancelPublicReads();
+    extended.clear();
+    lifetime = new AbortController();
+  }
+
+  async function fetchRating(type: TraktRatingTypes, query: RatingQuery, force?: boolean) {
+    const { signal } = lifetime;
+    const request = ratingRequest(type, query);
+    if (!request || signal.aborted) return;
+    const key = JSON.stringify(request);
+    const previous = pending.get(key);
+    if (previous && (!force || previous.forced)) return previous.done;
+
+    const load = async () => {
+      // A force refresh cannot be satisfied by a cache hit. Queue one behind an ordinary read.
+      if (previous) await Promise.allSettled([previous.done]);
+      if (signal.aborted) return;
+      try {
+        const rating = await readWithDeadline(active => TraktService.ratings.summary(request, force, active), signal, 15_000);
+        if (signal.aborted) return;
+        extended.set(key, rating);
+        delete errors[key];
+      } catch (error) {
+        if (signal.aborted || error instanceof SnapshotInvalidated) return;
+        errors[key] = ErrorCount.fromDictionary(errors, key, error);
+        NotificationService.error(`Failed to fetch rating '${type}'.`, error);
+        throw error;
+      }
+    };
+
+    const done = Promise.resolve()
+      .then(load)
+      .finally(() => {
+        if (pending.get(key)?.done === done) pending.delete(key);
+      });
+    pending.set(key, { forced: !!force, done });
+    return done;
+  }
+
+  function getLoading(type: TraktRatingTypes, query?: RatingQuery) {
     if (!query) return personal.isLoading(type);
-    return !!loading[ratingKey(type, query)];
-  };
-  const getRating = <T extends TraktRatingTypes, R = TraktExtendedRatings>(type: T, { id, season, episode }: RatingsExtendedQuery): R | undefined => {
-    switch (type) {
-      case TraktRatingType.Movies:
-        return extended[type]?.[id] as R;
-      case TraktRatingType.Shows:
-        return extended[type]?.[id] as R;
-      case TraktRatingType.Seasons:
-        return extended[type]?.[`${id}-${season}`] as R;
-      case TraktRatingType.Episodes:
-        return extended[type]?.[`${id}-${season}-${episode}`] as R;
-      default:
-        return undefined;
-    }
-  };
+    const request = ratingRequest(type, query);
+    return !!request && pending.has(JSON.stringify(request));
+  }
+
+  function getRating(type: TraktRatingTypes, query: RatingQuery) {
+    const request = ratingRequest(type, query);
+    return request && extended.get(JSON.stringify(request));
+  }
 
   const initListStore = async () => {
     await restoreState();

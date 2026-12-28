@@ -10,9 +10,8 @@ import PanelStatistics from './PanelStatistics.vue';
 import { useRatingsStore } from '~/stores/data/ratings.store';
 import { useShowStore } from '~/stores/data/show.store';
 
-const { episodeRatings, seasonRatings, show, seasons, episode } = vi.hoisted(() => ({
-  episodeRatings: vi.fn(),
-  seasonRatings: vi.fn(),
+const { summaryRatings, show, seasons, episode } = vi.hoisted(() => ({
+  summaryRatings: vi.fn(),
   show: vi.fn(),
   seasons: vi.fn(),
   episode: vi.fn(),
@@ -25,8 +24,7 @@ vi.mock('~/services/trakt.service', () => ({
     show: { summary: show, seasons, episode },
     ratings: {
       get: async () => ({ data: [], pagination: { page: 1, pageCount: 1 } }),
-      episode: episodeRatings,
-      season: seasonRatings,
+      summary: summaryRatings,
     },
   },
 }));
@@ -49,8 +47,7 @@ describe('#243 special season and episode ratings', () => {
     setActivePinia(pinia);
     vi.useFakeTimers();
     show.mockResolvedValue({ title: 'North', ids: { trakt: id, slug: 'north' } });
-    episodeRatings.mockResolvedValue(ratings);
-    seasonRatings.mockResolvedValue(ratings);
+    summaryRatings.mockResolvedValue(ratings);
   });
 
   afterEach(() => {
@@ -85,8 +82,10 @@ describe('#243 special season and episode ratings', () => {
       const scores = wrapper.getComponent(PanelStatistics).props('ratings');
       const path = number === undefined ? '' : `/episodes/${String(number)}`;
       expect(scores?.find(item => item.icon === 'trakt')?.rating.url).toBe(`https://trakt.tv/shows/north/seasons/${String(season)}${path}/stats`);
-      expect(episodeRatings.mock.calls).toStrictEqual(number === undefined ? [] : [[id, season, number, undefined]]);
-      expect(seasonRatings.mock.calls).toStrictEqual(number === undefined ? [[id, season, undefined]] : []);
+      const base = { id: String(id), season };
+      const target = number === undefined ? { type: 'seasons', ...base } : { type: 'episodes', ...base, episode: number };
+      expect(summaryRatings).toHaveBeenCalledExactlyOnceWith(target, undefined, expect.any(AbortSignal));
+      expect(scores?.find(item => item.icon === 'trakt')?.rating.rating).toBe(8.5);
     } finally {
       wrapper.unmount();
     }
@@ -99,12 +98,11 @@ describe('#243 special season and episode ratings', () => {
     { type: TraktRatingType.Episodes, query: { id, season: -1, episode: 1 } },
     { type: TraktRatingType.Episodes, query: { id, season: 1, episode: 0.5 } },
   ])('rejects invalid or incomplete coordinates for $type $query', async ({ type, query }) => {
-    expect.assertions(2);
+    expect.assertions(1);
     const read = useRatingsStore().fetchRating(type, query);
     await vi.advanceTimersByTimeAsync(250);
     await read;
-    expect(episodeRatings).not.toHaveBeenCalled();
-    expect(seasonRatings).not.toHaveBeenCalled();
+    expect(summaryRatings).not.toHaveBeenCalled();
   });
 
   it('keeps the same episode number in different seasons independent', async () => {
@@ -114,7 +112,7 @@ describe('#243 special season and episode ratings', () => {
     const special = { id, season: 0, episode: 1 };
     const ordinary = { id, season: 1, episode: 1 };
     const other = { trakt: { rating: 6.5, votes: 70 } };
-    episodeRatings.mockResolvedValueOnce(ratings).mockResolvedValueOnce(other);
+    summaryRatings.mockResolvedValueOnce(ratings).mockResolvedValueOnce(other);
     const first = store.fetchRating(type, special);
     await vi.advanceTimersByTimeAsync(250);
     await first;

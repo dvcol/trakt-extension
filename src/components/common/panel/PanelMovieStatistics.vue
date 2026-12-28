@@ -21,6 +21,7 @@ import {
 } from '~/models/source.model';
 import { Logger } from '~/services/logger.service';
 import { ResolveExternalLinks } from '~/settings/external.links';
+import { usePublicRating } from '~/stores/composable/use-public-rating';
 import { useRatingsStore } from '~/stores/data/ratings.store';
 import { useSimklStore } from '~/stores/data/simkl.store';
 import { useExtensionSettingsStoreRefs } from '~/stores/settings/extension.store';
@@ -45,15 +46,8 @@ const { movie, movieLoading } = toRefs(props);
 
 const { enableRatings } = useExtensionSettingsStoreRefs();
 const ratingsStore = useRatingsStore();
-const {
-  loadRatings,
-  getRatings,
-  fetchRating,
-  getRating,
-  getLoading,
-  addRating,
-  removeRating,
-} = ratingsStore;
+const { loadRatings, getRatings, getRating, getLoading, addRating, removeRating } =
+  ratingsStore;
 
 const movieId = computed(() => movie?.value?.ids.trakt);
 const scoreLoading = computed(() => getLoading(TraktRatingType.Movies));
@@ -126,7 +120,9 @@ const ratings = computed<RatingItem[]>(() => {
         votes: movie?.value?.votes,
         rating: movie?.value?.rating,
         url: ratingUrl.value,
-        loading: movieLoading.value,
+        loading:
+          movieLoading.value ||
+          (!!movieId.value && getLoading(TraktRatingType.Movies, { id: movieId.value })),
       },
     });
   }
@@ -178,16 +174,10 @@ onMounted(() => {
     },
     { immediate: true },
   );
-  watch(
-    [movieId, enableRatings],
-    ([id, enabled]) => {
-      if (!id || !enabled) return;
-      fetchRating(TraktRatingType.Movies, { id }).catch(() =>
-        Logger.debug('Public rating unavailable'),
-      );
-    },
-    { immediate: true },
-  );
+  usePublicRating(() => {
+    if (!movieId.value || !enableRatings.value) return;
+    return { type: TraktRatingType.Movies, query: { id: movieId.value } };
+  });
 });
 </script>
 
