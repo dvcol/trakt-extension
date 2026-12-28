@@ -1,10 +1,11 @@
-import { DateUtils, dayOfTheWeek, getTodayISOLocal } from '@dvcol/common-utils/common/date';
+import { DateUtils, dayOfTheWeek } from '@dvcol/common-utils/common/date';
 import { defineStore, storeToRefs } from 'pinia';
 import { computed, ref, watch } from 'vue';
 
 import type { CalendarItem } from '~/stores/composable/use-calendar';
 import type { ProgressListItem } from '~/stores/data/progress.store';
 
+import { dayKey, episodeIndex } from '~/models/calendar-day.model';
 import { ListScrollItemType } from '~/models/list-scroll.model';
 import { MessageType } from '~/models/message/message-type.model';
 
@@ -30,7 +31,7 @@ const getBadgeText = (items?: CalendarItem[] | ProgressListItem[]) => {
 };
 
 const getSeasonEpisode = (item?: { season?: number; number?: number }) => {
-  if (!item?.season || !item?.number) return;
+  if (!episodeIndex(item?.season) || !episodeIndex(item?.number)) return;
   const season = item.season.toString().padStart(2, '0');
   const episode = item.number.toString().padStart(2, '0');
   return `s${season}e${episode}`;
@@ -45,16 +46,16 @@ const getEpisodeLine = (item: { show?: { title: string }; episode?: { season?: n
   return text;
 };
 
-const sendCalendarBadge = async (start_date = DateUtils.previous(1), days = 8) => {
-  const items: CalendarItem[] = await fetchCalendarData({ start_date, days });
+const sendCalendarBadge = async (startDate = DateUtils.previous(1), days = 8) => {
+  const items: CalendarItem[] = await fetchCalendarData({ start_date: dayKey(startDate), days });
 
   if (!items?.length) return cleanCalendarBadge();
-  const spaced = spaceDate(items, { startDate: start_date, endDate: DateUtils.next(days - 1, start_date), days });
+  const spaced = spaceDate(items, { startDate, endDate: DateUtils.next(days - 1, startDate), days });
 
   // reduce to week record indexed by day of the week
   const week = spaced.reduce(
     (acc, item) => {
-      const day = item.date.toISOString().split('T')[0];
+      const day = dayKey(item.date);
       if (!acc[day]) acc[day] = [];
       acc[day].push(item);
       return acc;
@@ -62,13 +63,13 @@ const sendCalendarBadge = async (start_date = DateUtils.previous(1), days = 8) =
     {} as Record<string, CalendarItem[]>,
   );
 
-  const today = getTodayISOLocal().split('T')[0];
+  const today = dayKey(new Date());
   const text = getBadgeText(week[today]);
   const title = [
     'Calendar',
     ...Object.entries(week).map(([_day, _items]) =>
       [
-        `${_day} - ${today === _day ? 'Today' : dayOfTheWeek(_day)}\n`,
+        `${_day} - ${today === _day ? 'Today' : dayOfTheWeek(_items[0].date)}\n`,
         ..._items
           .map(item => {
             if (item.type === ListScrollItemType.Placeholder) return '—';
