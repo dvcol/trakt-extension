@@ -64,6 +64,64 @@ describe('#230 History read ownership', () => {
     vi.resetAllMocks();
   });
 
+  it('retries the failed append only, keeping earlier rows and the selected dates', async () => {
+    expect.assertions(7);
+    const store = useHistoryStore();
+    await store.setHistoryRange(dates);
+    history.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(result(3, 2));
+    await expect(store.fetchHistory({ page: 2 })).rejects.toThrow('offline');
+    expect(ids()).toStrictEqual([2]);
+    window.dispatchEvent(new Event('online'));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(history.mock.calls[2][0]).toStrictEqual(history.mock.calls[1][0]);
+    expect(history.mock.calls[2][1]).toBeTruthy();
+    expect(ids()).toStrictEqual([2, 3]);
+    expect(store.pagination.page).toBe(2);
+    window.dispatchEvent(new Event('online'));
+    expect(history).toHaveBeenCalledTimes(3);
+  });
+
+  it('retries the first page when a changed limit reset an append', async () => {
+    expect.assertions(5);
+    const store = useHistoryStore();
+    await store.fetchHistory();
+    history.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(result(3));
+    await expect(store.fetchHistory({ page: 2, limit: 50 })).rejects.toThrow('offline');
+    expect(history.mock.calls[1][0].pagination).toStrictEqual({ page: undefined, limit: 50 });
+    window.dispatchEvent(new Event('online'));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(history).toHaveBeenCalledTimes(3);
+    expect(history.mock.calls[2][0]).toStrictEqual(history.mock.calls[1][0]);
+    expect(ids()).toStrictEqual([3]);
+  });
+
+  it('discards the pending reconnect when a new user is selected', async () => {
+    expect.assertions(3);
+    const store = useHistoryStore();
+    history.mockRejectedValueOnce(new Error('offline'));
+    await store.refreshHistory();
+    user.value = 'second';
+    window.dispatchEvent(new Event('online'));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(ids()).toStrictEqual([]);
+    expect(store.loading).toBeFalsy();
+    expect(history).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries once when the connection returns before an offline response settles', async () => {
+    expect.assertions(3);
+    const store = useHistoryStore();
+    const first = hold();
+    const loading = store.refreshHistory();
+    window.dispatchEvent(new Event('online'));
+    window.dispatchEvent(new Event('online'));
+    first.reject(new Error('offline'));
+    await loading;
+    expect(history).toHaveBeenCalledTimes(2);
+    expect(ids()).toStrictEqual([2]);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
   it.each([
     { result: 'success', finish: (gate: ReturnType<typeof hold>) => gate.resolve(result(1, 3)) },
     { result: 'failure', finish: (gate: ReturnType<typeof hold>) => gate.reject(new Error('previous range')) },

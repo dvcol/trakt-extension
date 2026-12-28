@@ -9,6 +9,8 @@ import type { Pinia } from 'pinia';
 import { TraktService } from '~/services/trakt.service';
 import { useAppStateStore } from '~/stores/app-state.store';
 import { useActivityStore } from '~/stores/data/activity.store';
+import { useHistoryStore } from '~/stores/data/history.store';
+import { useMovieStore } from '~/stores/data/movie.store';
 import { useWatchingStore } from '~/stores/data/watching.store';
 import { useRouterStore } from '~/stores/router.store';
 import { useAuthSettingsStore } from '~/stores/settings/auth.store';
@@ -184,6 +186,177 @@ describe('web startup', () => {
     const result = await boot();
     expect(refresh).toHaveBeenCalledTimes(1);
     expect({ result, ...(await readiness()) }).toStrictEqual({ result: 'ready', authReady: true, appReady: true, authenticated: false });
+  });
+
+  function library() {
+    const history = vi.spyOn(TraktService, 'history').mockResolvedValue({ data: [] });
+    const watched = vi.spyOn(TraktService.progress.movie, 'watched').mockResolvedValue([]);
+    const collected = vi.spyOn(TraktService.progress.movie, 'collection').mockResolvedValue([]);
+    const counts = () => [history, watched, collected].map(spy => spy.mock.calls.length);
+    return { history, watched, collected, counts };
+  }
+
+  async function enableLibrary() {
+    await storage.local.set('data.history', { init: true, pageSize: 50, extended: true });
+    await storage.local.set('data.movie', { init: true });
+  }
+
+  it('#221 opens the first route before optional library reads settle', async () => {
+    expect.assertions(10);
+    await saveSession();
+    await enableLibrary();
+    const { history, watched, collected, counts } = library();
+    const gate = deferred<never>();
+    history.mockReturnValueOnce(gate.promise);
+    watched.mockReturnValueOnce(gate.promise);
+    collected.mockReturnValueOnce(gate.promise);
+    const started = boot();
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(readiness()).resolves.toStrictEqual({ authReady: true, appReady: true, authenticated: true });
+    await expect(started).resolves.toBe('ready');
+    expect(useAppStateStore().startupFailure).toBeUndefined();
+    expect(counts()).toStrictEqual([1, 1, 1]);
+    expect(history.mock.calls[0][0]).toMatchObject({ pagination: { limit: 50 }, extended: 'full' });
+    const route = useHistoryStore().refreshHistory();
+    expect(counts()).toStrictEqual([1, 1, 1]);
+    await vi.advanceTimersByTimeAsync(15000);
+    await route;
+    expect([useHistoryStore().loading, useMovieStore().loadingWatched, useMovieStore().loadingCollected]).toStrictEqual([false, false, false]);
+    window.dispatchEvent(new Event('online'));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(counts()).toStrictEqual([2, 2, 2]);
+    gate.reject(new Error('late response'));
+    await vi.advanceTimersByTimeAsync(100);
+    window.dispatchEvent(new Event('online'));
+    expect(counts()).toStrictEqual([2, 2, 2]);
+    expect(useAuthSettingsStore().isAuthenticated).toBeTruthy();
+  });
+
+  it.each([
+    { label: 'History', key: 'history', expected: [2, 1, 1] },
+    { label: 'watched movies', key: 'watched', expected: [1, 2, 1] },
+    { label: 'collected movies', key: 'collected', expected: [1, 1, 2] },
+  ] as const)('#221 retries only failed $label on reconnect', async ({ key, expected }) => {
+    expect.assertions(5);
+    await saveSession();
+    await enableLibrary();
+    const requests = library();
+    requests[key].mockRejectedValueOnce(new Error('offline'));
+    const started = boot();
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(started).resolves.toBe('ready');
+    expect(useAppStateStore().startupFailure).toBeUndefined();
+    expect(requests.counts()).toStrictEqual([1, 1, 1]);
+    window.dispatchEvent(new Event('online'));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(requests.counts()).toStrictEqual(expected);
+    window.dispatchEvent(new Event('online'));
+    expect(requests.counts()).toStrictEqual(expected);
+  });
+
+  it('#221 keeps signed out startup free of personal requests', async () => {
+    expect.assertions(3);
+    await enableLibrary();
+    const requests = library();
+    const started = boot();
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(started).resolves.toBe('ready');
+    expect(useAuthSettingsStore().isAuthenticated).toBeFalsy();
+    window.dispatchEvent(new Event('online'));
+    expect(requests.counts()).toStrictEqual([0, 0, 0]);
+  });
+
+  it('#221 cancels all three preloads when the view is removed', async () => {
+    expect.assertions(4);
+    await saveSession();
+    await enableLibrary();
+    const { history, watched, collected, counts } = library();
+    const gate = deferred<never>();
+    history.mockReturnValueOnce(gate.promise);
+    watched.mockReturnValueOnce(gate.promise);
+    collected.mockReturnValueOnce(gate.promise);
+    const view = new AbortController();
+    const startup = initServices({ web: true }, view.signal);
+    await vi.advanceTimersByTimeAsync(1000);
+    await startup;
+    expect(counts()).toStrictEqual([1, 1, 1]);
+    view.abort();
+    expect([history.mock.calls[0][2], watched.mock.calls[0][1], collected.mock.calls[0][1]].map(signal => signal?.aborted)).toStrictEqual([
+      true,
+      true,
+      true,
+    ]);
+    gate.reject(new Error('late response'));
+    await vi.advanceTimersByTimeAsync(100);
+    window.dispatchEvent(new Event('online'));
+    expect(counts()).toStrictEqual([1, 1, 1]);
+    expect(useAppStateStore().startupFailure).toBeUndefined();
+  });
+
+  it('#221 bounds slow optional preferences and ignores late replies', async () => {
+    expect.assertions(4);
+    await saveSession();
+    const requests = library();
+    const gate = deferred<{ init: boolean }>();
+    const get = storage.local.get.bind(storage.local);
+    vi.spyOn(storage.local, 'get').mockImplementation(key => (key === 'data.history' || key === 'data.movie' ? gate.promise : get(key)));
+    const started = boot();
+    await vi.advanceTimersByTimeAsync(3500);
+    await expect(started).resolves.toBe('ready');
+    expect(useAppStateStore().startupFailure).toBeUndefined();
+    gate.resolve({ init: true });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(requests.counts()).toStrictEqual([0, 0, 0]);
+    expect([useHistoryStore().init, useMovieStore().init]).toStrictEqual([false, false]);
+  });
+
+  it('#221 uses defaults for unavailable library preferences', async () => {
+    expect.assertions(3);
+    await saveSession();
+    const requests = library();
+    const get = storage.local.get.bind(storage.local);
+    vi.spyOn(storage.local, 'get').mockImplementation(key =>
+      key === 'data.history' || key === 'data.movie' ? Promise.reject(new Error('temporarily unavailable')) : get(key),
+    );
+    const started = boot();
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(started).resolves.toBe('ready');
+    expect(useAppStateStore().startupFailure).toBeUndefined();
+    expect(requests.counts()).toStrictEqual([0, 0, 0]);
+  });
+
+  it('#221 ignores malformed preload flags and History page sizes', async () => {
+    expect.assertions(4);
+    await saveSession();
+    await storage.local.set('data.history', { init: 'false', pageSize: -1, extended: 'false' });
+    await storage.local.set('data.movie', { init: 'false' });
+    const requests = library();
+    const started = boot();
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(started).resolves.toBe('ready');
+    expect(requests.counts()).toStrictEqual([0, 0, 0]);
+    expect(useHistoryStore().loadingPlaceholder).toHaveLength(100);
+    expect(useHistoryStore().extended).toBeFalsy();
+  });
+
+  it('#221 handles failed preloads when enabling the option after startup', async () => {
+    expect.assertions(3);
+    await saveSession();
+    const requests = library();
+    const started = boot();
+    await vi.advanceTimersByTimeAsync(1000);
+    await started;
+    expect(requests.counts()).toStrictEqual([0, 0, 0]);
+    requests.history.mockRejectedValueOnce(new Error('offline'));
+    requests.watched.mockRejectedValueOnce(new Error('offline'));
+    requests.collected.mockRejectedValueOnce(new Error('offline'));
+    useMovieStore().init = true;
+    useHistoryStore().init = true;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(requests.counts()).toStrictEqual([1, 1, 1]);
+    window.dispatchEvent(new Event('online'));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(requests.counts()).toStrictEqual([2, 2, 2]);
   });
 
   it.each([0, 60000])('#221 opens the shell when activity fails with polling interval %i', async polling => {

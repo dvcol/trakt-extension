@@ -1,6 +1,6 @@
 import { defineStore, storeToRefs } from 'pinia';
 
-import { computed, reactive, ref } from 'vue';
+import { computed, reactive, ref, watch, onScopeDispose } from 'vue';
 
 import type { TraktMovieExtended } from '@dvcol/trakt-http-client/models';
 
@@ -10,6 +10,7 @@ import { ErrorService } from '~/services/error.service';
 import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
 import { TraktService } from '~/services/trakt.service';
+import { libraryPreferences } from '~/stores/composable/library-preferences';
 import { useProgressSnapshots } from '~/stores/composable/use-progress-snapshots';
 import { useSimklStore, useSimklStoreRefs } from '~/stores/data/simkl.store';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
@@ -59,10 +60,9 @@ export const useMovieStore = defineStore(MovieStoreConstants.Store, () => {
       init: init.value,
     });
 
-  const restoreState = async () => {
-    const restored = await storage.local.get<MovieState>(MovieStoreConstants.Store);
-
-    if (restored?.init !== undefined) init.value = restored.init;
+  let revision = 0;
+  const cancelRestore = () => {
+    revision += 1;
   };
 
   const clearProgressState = () => {
@@ -71,6 +71,7 @@ export const useMovieStore = defineStore(MovieStoreConstants.Store, () => {
   };
 
   const clearState = () => {
+    cancelRestore();
     clearProxy(movies);
     clearProxy(loading);
     clearProgressState();
@@ -79,7 +80,9 @@ export const useMovieStore = defineStore(MovieStoreConstants.Store, () => {
 
   const { simklEnabled } = useSimklStoreRefs();
   const { fetchMovie: fetchSimklMovie } = useSimklStore();
-  const { isAuthenticated } = useAuthSettingsStoreRefs();
+  const { user, isAuthenticated } = useAuthSettingsStoreRefs();
+  watch([user, isAuthenticated], cancelRestore, { flush: 'sync' });
+  onScopeDispose(cancelRestore);
   const fetchMovie = async (id: string | number, force?: boolean) => {
     if (!isAuthenticated.value) {
       Logger.error('Cannot fetch movie, user is not authenticated');
@@ -116,16 +119,22 @@ export const useMovieStore = defineStore(MovieStoreConstants.Store, () => {
   const getMovieCollected = (id: string | number) => computed(() => collected.get('all')?.get(String(id)));
   const getMovieWatched = (id: string | number) => computed(() => watched.get('all')?.get(String(id)));
 
+  const preload = () => {
+    if (!isAuthenticated.value) return;
+    // The snapshots report their own failures and retry independently on reconnect.
+    fetchMovieWatched().catch(() => Logger.warn('Unable to preload watched movies'));
+    fetchMovieCollected().catch(() => Logger.warn('Unable to preload collected movies'));
+  };
+
   const initMovieStore = async (signal?: AbortSignal) => {
+    if (signal?.aborted) return;
     watched.init(signal);
     collected.init(signal);
-    if (signal?.aborted) return;
-    await restoreState();
-    if (signal?.aborted) return;
-
-    if (!init.value) return;
-    if (!isAuthenticated.value) return;
-    await Promise.all([fetchMovieWatched(), fetchMovieCollected()]);
+    const owner = revision;
+    const restored = await libraryPreferences<MovieState>(MovieStoreConstants.Store, signal);
+    if (signal?.aborted || owner !== revision) return;
+    init.value = restored?.init === true;
+    if (init.value) preload();
   };
 
   return {
@@ -147,7 +156,7 @@ export const useMovieStore = defineStore(MovieStoreConstants.Store, () => {
       set: (value: boolean) => {
         init.value = value;
         saveState().catch(e => Logger.error('Failed to save movie init state', e));
-        if (value) return Promise.all([fetchMovieWatched(), fetchMovieCollected()]);
+        if (value) preload();
       },
     }),
   };
