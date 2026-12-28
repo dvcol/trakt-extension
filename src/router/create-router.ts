@@ -4,6 +4,7 @@ import { watch } from 'vue';
 import { createRouter as createVueRouter, createWebHashHistory } from 'vue-router';
 
 import type { Router } from 'vue-router';
+import type { DefineOption } from '~/web/define-component';
 
 import { Route } from '~/models/router.model';
 import { routes } from '~/router/routes';
@@ -28,8 +29,8 @@ async function waitForGate(ready: Promise<boolean>, signal?: AbortSignal): Promi
   }
 }
 
-export type RouterOptions = { baseName?: string; baseUrl?: string; signal?: AbortSignal };
-export const createRouter = ({ baseName = '', baseUrl = import.meta.env.BASE_URL, signal }: RouterOptions): Router => {
+export type RouterOptions = DefineOption & { signal?: AbortSignal };
+export const createRouter = ({ baseName = '', baseUrl = import.meta.env.BASE_URL, view, signal }: RouterOptions): Router => {
   const { restoreRoute, restorePanel, defaultTab } = useExtensionSettingsStoreRefs();
   const { initExtensionSettingsStore } = useExtensionSettingsStore();
 
@@ -52,8 +53,10 @@ export const createRouter = ({ baseName = '', baseUrl = import.meta.env.BASE_URL
     },
   ];
 
+  // Each manifest entry has its own HTML file. Let hash history read the current document after callback cleanup.
+  const extensionPage = view?.web === false && /^\/views\/(?:options|popup|panel)\/index\.html$/u.test(window.location.pathname);
   const router = createVueRouter({
-    history: createWebHashHistory(baseUrl),
+    history: createWebHashHistory(extensionPage ? undefined : baseUrl),
     routes: [..._redirects, ..._routes],
   });
   signal?.addEventListener('abort', () => router.options.history.destroy(), { once: true });
