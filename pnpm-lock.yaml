@@ -183,6 +183,9 @@ settings:
 
 pnpmfileChecksum: sha256-PRpLmv9VMkm6lP3AfXpX8i5WFxYHdp8iFRfgz7t+JTc=
 
+patchedDependencies:
+  core-js-pure@3.52.0: 53508439e2cef5fb34ef7a0af9231c9b1922654e1749033c39e38ba7d21aca4f
+
 importers:
 
   .:
@@ -217,6 +220,9 @@ importers:
       '@vue/devtools-api':
         specifier: 8.2.1
         version: 8.2.1
+      core-js-pure:
+        specifier: 3.52.0
+        version: 3.52.0(patch_hash=53508439e2cef5fb34ef7a0af9231c9b1922654e1749033c39e38ba7d21aca4f)
       naive-ui:
         specifier: 2.45.3
         version: 2.45.3(vue@3.5.48(typescript@6.0.3))
@@ -3237,6 +3243,9 @@ packages:
   core-js-compat@3.52.0:
     resolution: {integrity: sha512-Lms1atqlfKPJyc4eB3hMYNoRUWBa8lyg2TyZwff2NdnGTLciuOLpJfnvaurfb/5L3pZDiqiXvJ6VHj2SQhVUuw==}
     engines: {node: '>=6.4.0'}
+
+  core-js-pure@3.52.0:
+    resolution: {integrity: sha512-X6SB0nPr4k21i2We4CaWdbFdLHGqhSqc9OI/ZjwAgswEaTZgEJt7Jy3KmmXCWsrA0B8C5NWr/4Z958YwdJzfFg==}
 
   cosmiconfig@10.0.1:
     resolution: {integrity: sha512-/zvGoYn0y27QTBmK+0B+oPdEPC4fKGUmJsMTQbDjqph00TrkqfVFW/M+C6ya54sYCgHC6QCwK/mI6djt8cEGHQ==}
@@ -8494,6 +8503,8 @@ snapshots:
   core-js-compat@3.52.0:
     dependencies:
       browserslist: 4.30.0
+
+  core-js-pure@3.52.0(patch_hash=53508439e2cef5fb34ef7a0af9231c9b1922654e1749033c39e38ba7d21aca4f): {}
 
   cosmiconfig@10.0.1:
     dependencies:

@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
 
 import { build } from 'vite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -28,7 +29,7 @@ const rotated = { ...grant, access_token: 'replacement', refresh_token: 'replace
 const playId = '9223372036854775807';
 const target = { type: 'movies', id: '42' };
 const play = `{"id":${playId},"movie":{"ids":{"trakt":42},"title":"Moonrise"}}`;
-const external = /node:|__vite[_-]browser[_-]external|\bprocess\.|\bBuffer\./u;
+const external = /['"]node:|__vite[_-]browser[_-]external|\bBuffer\./u;
 
 const opaqueValue = /^[a-zA-Z0-9_-]{43}$/u;
 
@@ -37,28 +38,69 @@ function isClient(value: unknown): value is { createTrakt: typeof createTrakt } 
 }
 
 // A direct import under Node would silently exercise the built-ins instead of the browser adapters.
-async function bundleClient(): Promise<typeof createTrakt> {
+async function bundleClient(): Promise<string> {
   const entry = fileURLToPath(import.meta.resolve('@dvcol/trakt-v2'));
   const result = await build({
     configFile: false,
     plugins: [traktBrowser()],
     logLevel: 'silent',
-    build: { write: false, lib: { entry, formats: ['es'] } },
+    build: { write: false, lib: { entry, formats: ['iife'], name: 'Trakt' } },
   });
   const [output] = Array.isArray(result) ? result : [result];
   if (!('output' in output)) throw new Error('Missing client bundle');
   const [chunk] = output.output;
   if (chunk.type !== 'chunk' || chunk.imports.length > 0 || external.test(chunk.code)) throw new Error('Client has external dependencies');
-  const url = `data:text/javascript;base64,${Buffer.from(chunk.code).toString('base64')}`;
-  const client: unknown = await import(url);
+  return chunk.code;
+}
+
+const bundle = await bundleClient();
+const olderBrowser = `
+  const registry = Object.freeze({ versions: Object.freeze([]) });
+  globalThis['__core-js_shared__'] = registry;
+  const nativeParse = JSON.parse;
+  JSON.parse = (text, revive) => nativeParse(text, revive && ((name, value) => revive(name, value)));
+  delete JSON.rawJSON;
+  delete JSON.isRawJSON;
+  delete Promise.withResolvers;
+`;
+const checkHost = `
+  if (globalThis['__core-js_shared__'] !== registry) throw new Error('Replaced the host registry');
+  if (JSON.rawJSON || JSON.isRawJSON || Promise.withResolvers) throw new Error('Modified the host page');
+`;
+const checkEmptyHost = `
+  if ('__core-js_shared__' in globalThis) throw new Error('Created a global registry');
+`;
+
+/** Run the bundle without Node globals or dynamic code generation, as in a restricted extension page. */
+function browser(legacy: boolean): typeof createTrakt {
+  const source = legacy ? `${olderBrowser}\n${bundle}\n${checkHost}` : `${bundle}\n${checkEmptyHost}`;
+  const globals = {
+    Date,
+    crypto,
+    TextEncoder,
+    btoa,
+    URL,
+    URLSearchParams,
+    Headers,
+    Response,
+    Request,
+    AbortSignal,
+    AbortController,
+    setTimeout,
+    clearTimeout,
+    queueMicrotask,
+  };
+  const client: unknown = runInNewContext(`${source}\nTrakt`, globals, {
+    contextCodeGeneration: { strings: false, wasm: false },
+    timeout: 1000,
+  });
   if (!isClient(client)) throw new Error('Missing Trakt constructor');
   return client.createTrakt;
 }
 
-const createBrowserClient = await bundleClient();
-
-function createSession(fetch: typeof globalThis.fetch): { api: Trakt; save: TraktOptions['save'] } {
+function createSession(fetch: typeof globalThis.fetch, legacy = false): { api: Trakt; save: TraktOptions['save'] } {
   const save = vi.fn<TraktOptions['save']>().mockResolvedValue();
+  const createBrowserClient = browser(legacy);
   const api = createBrowserClient({
     clientId: 'fixture',
     redirectUri,
@@ -112,6 +154,20 @@ describe('browser sign-in', () => {
 });
 
 describe('browser history', () => {
+  it('preserves the original integer through read and removal without modern JSON and Promise APIs', async () => {
+    expect.assertions(2);
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(new Response(`[${play}]`))
+      .mockResolvedValueOnce(Response.json({}));
+    const { api } = createSession(fetch, true);
+    const page = await api.history.list(target);
+    const ids = Array.from(page.data, entry => entry.id);
+    expect(ids).toStrictEqual([playId]);
+    await api.history.remove(ids);
+    expect(fetch.mock.calls[1]?.[1]?.body).toBe(`{"ids":[${playId}]}`);
+  });
+
   it('coalesces a repeated play regardless of JSON key order and rejects conflicting records', async () => {
     expect.assertions(2);
     const reordered = `{"movie":{"title":"Moonrise","ids":{"trakt":42}},"id":${playId}}`;
@@ -198,11 +254,11 @@ async function leaveRefresh(api: Trakt): Promise<void> {
 }
 
 describe('shared refresh', () => {
-  it('saves the rotated grant once when the first subscriber cancels', async () => {
+  it.each([true, false])('saves the rotated grant once when the first subscriber cancels (legacy %s)', async legacy => {
     expect.assertions(3);
     const response = Promise.withResolvers<Response>();
     const fetch = vi.fn<typeof globalThis.fetch>().mockReturnValue(response.promise);
-    const { api, save } = createSession(fetch);
+    const { api, save } = createSession(fetch, legacy);
     await leaveRefresh(api);
     const second = api.oauth.refresh();
     response.resolve(Response.json(rotated));

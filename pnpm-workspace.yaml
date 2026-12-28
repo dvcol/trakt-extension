@@ -4,7 +4,12 @@ minimumReleaseAgeStrict: true
 allowBuilds:
   # Sass uses the platform binary. The install hook only builds from source.
   '@parcel/watcher': false
+  # The JSON and Promise helpers ship as JavaScript. The hook prints funding information.
+  core-js-pure: false
   # The platform package supplies the esbuild binary.
   esbuild: false
   # Vue Demi ships with Vue 3 selected.
   vue-demi: false
+patchedDependencies:
+  # The pure build still writes to __core-js_shared__ in the embedding page. Keep one private registry.
+  core-js-pure@3.52.0: patches/core-js-pure@3.52.0.patch
