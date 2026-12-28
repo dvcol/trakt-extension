@@ -120,6 +120,7 @@ const props = defineProps({
 });
 
 const emits = defineEmits<{
+  (e: 'onPendingScroll', edge?: 'start' | 'end'): void;
   (e: 'onScrollBottom', listRef: Ref<VirtualListRef | undefined>): void;
   (e: 'onScrollTop', listRef: Ref<VirtualListRef | undefined>): void;
   (e: 'onScroll', listRef: Ref<VirtualListRef | undefined>): void;
@@ -139,7 +140,19 @@ const emits = defineEmits<{
 }>();
 
 // Listeners keep the live reference as the virtual list mounts and unmounts.
-const listApi = { list: listRef };
+let adjustment: { viewport: HTMLElement; top: number } | undefined;
+const scrollToAnchor = (top: number) => {
+  const target = listRef.value;
+  const viewport = target?.getScrollContainer?.();
+  const previous = viewport?.scrollTop;
+  target?.scrollTo({ top });
+  // The virtual list dispatches a native scroll after the compensating move.
+  adjustment =
+    viewport && viewport.scrollTop !== previous
+      ? { viewport, top: viewport.scrollTop }
+      : undefined;
+};
+const listApi = { list: listRef, scrollToAnchor };
 defineExpose(listApi);
 
 const {
@@ -173,11 +186,22 @@ const scrollBoundarySize = computed(
 );
 
 const onScrollHandler = async (e: Event) => {
-  if (loading.value) return;
   if (!e?.target) return;
   const { scrollTop, scrollHeight, clientHeight } = e.target as HTMLElement;
-  if (scrollHeight === clientHeight) return;
-  if (!scrollTop || scrollTop < scrollBoundarySize.value) {
+  const prior = adjustment;
+  adjustment = undefined;
+  if (prior?.viewport === e.target && prior.top === scrollTop) return;
+  if (scrollHeight <= clientHeight) return;
+  const atTop = scrollTop <= scrollBoundarySize.value;
+  const atBottom =
+    scrollHeight - clientHeight - scrollTop <= scrollBoundarySize.value + 1;
+  if (loading.value) {
+    // Consumers with two edges also need to know when the viewer moves away.
+    if (atTop) return emits('onPendingScroll', 'start');
+    if (atBottom) return emits('onPendingScroll', 'end');
+    return emits('onPendingScroll');
+  }
+  if (atTop) {
     scrolled.value = false;
     return emits('onScrollTop', listApi.list);
   }
@@ -185,8 +209,7 @@ const onScrollHandler = async (e: Event) => {
     emits('onScroll', listApi.list);
     scrolled.value = true;
   }
-  const scrollBottom = scrollTop + clientHeight + scrollBoundarySize.value;
-  if (scrollHeight > scrollBottom) return;
+  if (!atBottom) return;
   if (pagination?.value && pagination?.value?.page === pagination?.value?.pageCount) {
     return;
   }

@@ -39,8 +39,9 @@ function mountCalendar(width: number) {
       onScroll: { type: Function as PropType<(event: Event) => void>, required: true },
     },
     setup(props, { expose }) {
-      expose({ scrollTo });
-      return () => h('div', { onScroll: props.onScroll });
+      const viewport = ref<HTMLDivElement>();
+      expose({ scrollTo, getScrollContainer: () => viewport.value });
+      return () => h('div', { ref: viewport, onScroll: props.onScroll });
     },
   });
   const days = getEmptyWeeks({ startDate: new Date(2026, 9, 11), days: 84 });
@@ -74,8 +75,8 @@ describe('calendar positioning', () => {
   });
 
   it('keeps the same live list reference in scroll and update events', async () => {
-    expect.assertions(6);
-    const { wrapper } = mountCalendar(390);
+    expect.assertions(10);
+    const { wrapper, scrollTo } = mountCalendar(390);
     try {
       const surface = wrapper.get('div');
       Object.defineProperties(surface.element, { scrollHeight: { value: 1000 }, clientHeight: { value: 200 } });
@@ -89,7 +90,30 @@ describe('calendar positioning', () => {
       expect(wrapper.emitted('onScroll')?.[0]?.[0]).toBe(handle);
       expect(wrapper.emitted('onScrollBottom')?.[0]?.[0]).toBe(handle);
       expect(wrapper.emitted('onUpdated')?.[0]?.[0]).toBe(handle);
-      await wrapper.setProps({ items: [] });
+      await wrapper.setProps({ loading: true });
+      surface.element.scrollTop = 799.75;
+      await surface.trigger('scroll');
+      surface.element.scrollTop = 240;
+      await surface.trigger('scroll');
+      surface.element.scrollTop = 0;
+      await surface.trigger('scroll');
+      expect(wrapper.emitted('onPendingScroll')).toStrictEqual([['end'], [], ['start']]);
+      expect(wrapper.emitted('onScrollTop')).toHaveLength(1);
+      expect(wrapper.emitted('onScrollBottom')).toHaveLength(1);
+      await wrapper.setProps({ loading: false });
+      scrollTo.mockImplementationOnce(({ top }) => {
+        surface.element.scrollTop = top;
+      });
+      wrapper.vm.scrollToAnchor(800);
+      await vi.advanceTimersByTimeAsync(16);
+      await surface.trigger('scroll');
+      const adjusted = wrapper.emitted('onScrollBottom')?.length;
+      surface.element.scrollTop = 400;
+      await surface.trigger('scroll');
+      surface.element.scrollTop = 800;
+      await surface.trigger('scroll');
+      expect([adjusted, wrapper.emitted('onScrollBottom')?.length]).toStrictEqual([1, 2]);
+      await wrapper.setProps({ items: [], loading: false });
       expect(handle).toMatchObject({ value: null });
     } finally {
       wrapper.unmount();
