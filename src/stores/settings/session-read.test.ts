@@ -6,9 +6,12 @@ import { useAuthSettingsStore } from './auth.store';
 
 import type { Pinia } from 'pinia';
 
+import { dayKey, releaseDay } from '~/models/calendar-day.model';
 import { ErrorService } from '~/services/error.service';
 import { SignInRequired } from '~/services/trakt/grant-store';
 import { TraktService } from '~/services/trakt.service';
+import { spaceDate } from '~/stores/composable/use-calendar';
+import { fetchCalendarData } from '~/stores/data/calendar.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
 
 const transport = vi.hoisted(() => {
@@ -52,9 +55,49 @@ describe('foreground session recovery', () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     transport.mockReset();
     localStorage.clear();
     ErrorService.clear();
+  });
+
+  it.each([
+    { zone: 'America/Los_Angeles', first_aired: '2027-01-03T04:30:00Z', expected: '2027-01-02', utcStart: '2026-12-20' },
+    { zone: 'Pacific/Kiritimati', first_aired: '2027-01-02T11:30:00Z', expected: '2027-01-03', utcStart: '2026-12-19' },
+  ])('keeps an airing at an adjacent UTC page edge exactly once in $zone', async ({ zone, first_aired, expected, utcStart }) => {
+    expect.assertions(3);
+    vi.stubEnv('TZ', zone);
+    const paths: string[] = [];
+    const airing = {
+      first_aired,
+      episode: { title: 'Special', season: 0, number: 1, ids: { trakt: 801 } },
+      show: { title: 'Late night', ids: { trakt: 8 } },
+    };
+    transport.mockImplementation(async input => {
+      const path = new URL(String(input)).pathname;
+      const [type, start, count] = path.split('/').slice(-3);
+      paths.push([type, start, count].join('/'));
+      const day = (Date.parse(first_aired.slice(0, 10)) - Date.parse(start)) / 86400000;
+      return Response.json(type === 'shows' && day >= 0 && day < Number(count) ? [airing] : []);
+    });
+    const pages = await Promise.all(
+      ['2026-12-20', '2027-01-03'].map(async start => {
+        const startDate = releaseDay(start);
+        if (!startDate) throw new Error('Invalid test date');
+        const endDate = new Date(startDate);
+        endDate.setDate(endDate.getDate() + 13);
+        const rows = await fetchCalendarData({ start_date: start, days: 14 });
+        return spaceDate(rows, { startDate, endDate, days: 14 });
+      }),
+    );
+    expect(paths).toContain(`shows/${utcStart}/15`);
+    expect(paths).toContain('movies/2026-12-20/14');
+    expect(
+      pages
+        .flat()
+        .filter(row => row.id === 801)
+        .map(row => dayKey(row.date)),
+    ).toStrictEqual([expected]);
   });
 
   it.each(['expiry', '401'])('shares one rotation across three reads on %s and saves before retrying', async reason => {

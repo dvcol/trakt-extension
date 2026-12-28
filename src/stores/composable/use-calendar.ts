@@ -7,7 +7,9 @@ import type { ListScrollItem, ListScrollItemTag, VirtualListRef, VirtualListScro
 
 import IconChevronDown from '~/components/icons/IconChevronDown.vue';
 import IconChevronUp from '~/components/icons/IconChevronUp.vue';
+import { dayKey } from '~/models/calendar-day.model';
 import { ListScrollItemType } from '~/models/list-scroll.model';
+import { Logger } from '~/services/logger.service';
 import { defaultDebounceLoadingDelay } from '~/utils/store.utils';
 
 export type CalendarItem = (TraktCalendarShow | TraktCalendarMovie | Record<never, never>) & {
@@ -35,75 +37,30 @@ export const getEmptyWeeks = ({ startDate, loading = false, days = 14 }: { start
     });
 };
 
-const padStartInterval = (spacedData: CalendarItem[], { item, startDate, added = 0 }: { item: CalendarItem; startDate: Date; added?: number }) => {
-  let _added = added;
-  // if the first item isn't the start date, add placeholders
-  if (item.date.getTime() > startDate.getTime() && item.date.toLocaleDateString() !== startDate.toLocaleDateString()) {
-    let currentDate: Date = startDate;
-    while (item.date.toLocaleDateString() !== currentDate.toLocaleDateString()) {
-      _added += spacedData.push(getPlaceholder(currentDate));
-      currentDate = DateUtils.next(1, currentDate);
-    }
+/** Generate one bucket per requested day. Response dates never control the amount of padding. */
+export function spaceDate(data: CalendarItem[], { startDate, endDate, days }: { startDate: Date; endDate: Date; days: number }): CalendarItem[] {
+  if (!Number.isSafeInteger(days) || days <= 0 || !Number.isFinite(startDate.getTime()) || !Number.isFinite(endDate.getTime())) return [];
+  const lastDay = dayKey(endDate);
+  const buckets = new Map<string, { date: Date; items: CalendarItem[] }>();
+  for (let offset = 0; offset < days; offset += 1) {
+    const date = DateUtils.next(offset, startDate);
+    const key = dayKey(date);
+    if (key > lastDay) break;
+    buckets.set(key, { date, items: [] });
   }
-  return _added;
-};
 
-const padEndInterval = (spacedData: CalendarItem[], { item, endDate, added = 0 }: { item: CalendarItem; endDate: Date; added?: number }) => {
-  let _added = added;
-  // if the last item isn't one day before the end date, add placeholders
-  if (item.date.getTime() < endDate.getTime() && item.date.toLocaleDateString() !== endDate.toLocaleDateString()) {
-    let currentDate: Date = DateUtils.next(1, item.date);
-    while (currentDate.toLocaleDateString() !== endDate.toLocaleDateString()) {
-      _added += spacedData.push(getPlaceholder(currentDate));
-      currentDate = DateUtils.next(1, currentDate);
-    }
-  }
-  return _added;
-};
-
-const padBetweenInterval = (spacedData: CalendarItem[], { item, previous }: { previous: CalendarItem; item: CalendarItem }) => {
-  // if the item us the same date as the previous one, no need to pad
-  if (item.date.toLocaleDateString() === previous.date.toLocaleDateString()) return 0;
-
-  // if the item is the same as the day after the previous one, no need to pad
-  let nextDate: Date = DateUtils.next(1, previous.date);
-  if (item.date.toLocaleDateString() === nextDate.toLocaleDateString()) return 0;
-
-  let added = 0;
-  // if the item isn't at least 1 day after the previous date, add placeholders
-  while (item.date.toLocaleDateString() !== nextDate.toLocaleDateString()) {
-    added += spacedData.push(getPlaceholder(nextDate));
-    nextDate = DateUtils.next(1, nextDate);
-  }
-  return added;
-};
-
-export const spaceDate = (data: CalendarItem[], { startDate, endDate, days }: { startDate: Date; endDate: Date; days?: number }): CalendarItem[] => {
-  const spacedData: CalendarItem[] = [];
-  data?.forEach((item, index, array) => {
-    // if we are on the first item
-    if (index === 0) {
-      padStartInterval(spacedData, { item, startDate });
-      // If we have more than 1 item, we can return (end padding in the next iteration)
-      if (array.length > 1) return spacedData.push(item);
-    }
-
-    // if we have are at least on the 2 item
-    if (index && array.length > 1) padBetweenInterval(spacedData, { item, previous: array[index - 1] });
-
-    // if we are on the last item
-    if (index === array.length - 1) {
-      spacedData.push(item);
-      return padEndInterval(spacedData, { item, endDate });
-    }
-    spacedData.push(item);
+  let skipped = 0;
+  data.forEach(item => {
+    const bucket = item?.date instanceof Date && Number.isFinite(item.date.getTime()) ? buckets.get(dayKey(item.date)) : undefined;
+    if (bucket) bucket.items.push(item);
+    else skipped += 1;
   });
-
-  // if no data in response fill with placeholders
-  if (!spacedData.length) spacedData.push(...getEmptyWeeks({ startDate, days }));
-
-  return spacedData;
-};
+  if (skipped) Logger.warn('Skipped calendar entries with invalid or out-of-range dates', { count: skipped });
+  return Array.from(buckets.values()).flatMap(({ date, items }) => {
+    if (!items.length) return [getPlaceholder(date)];
+    return items.sort((left, right) => left.date.getTime() - right.date.getTime());
+  });
+}
 
 export const useCenterButton = ({ center, list }: { center: Ref<Date>; list: Ref<ListScrollItem[]> }) => {
   const centerItem = computed(() => {

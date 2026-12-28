@@ -9,6 +9,7 @@ import IconChevron from '~/components/icons/IconChevronDownSmall.vue';
 
 import IconLoop from '~/components/icons/IconLoop.vue';
 
+import { dayKey } from '~/models/calendar-day.model';
 import { ResolveExternalLinks } from '~/settings/external.links';
 import { useCalendarStore, useCalendarStoreRefs } from '~/stores/data/calendar.store';
 import { useI18n } from '~/utils/i18n.utils';
@@ -45,9 +46,7 @@ const pickerValue = computed({
 
 const external = computed(() => {
   if (pickerValue.value) {
-    return ResolveExternalLinks.trakt.calendar(
-      new Date(pickerValue.value).toISOString().split('T')[0],
-    );
+    return ResolveExternalLinks.trakt.calendar(dayKey(new Date(pickerValue.value)));
   }
   return ResolveExternalLinks.trakt.calendar();
 });
