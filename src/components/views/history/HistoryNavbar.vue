@@ -9,6 +9,7 @@ import IconCalendar from '~/components/icons/IconCalendar.vue';
 import IconChevron from '~/components/icons/IconChevronDownSmall.vue';
 import IconLoop from '~/components/icons/IconLoop.vue';
 
+import { pickedDays } from '~/models/history-range.model';
 import { Logger } from '~/services/logger.service';
 import { ResolveExternalLinks } from '~/settings/external.links';
 import { useHistoryStore, useHistoryStoreRefs } from '~/stores/data/history.store';
@@ -80,9 +81,8 @@ const onDateChange = computed(() => {
   return (values?: [number, number]) => {
     if (!active || !isAuthenticated.value || revision !== pickerRevision.value) return;
     clearTimeout(timer);
-    const range = values?.length
-      ? { start: new Date(values[0]), end: new Date(values[1]) }
-      : undefined;
+    const range = values?.length ? pickedDays(values[0], values[1]) : undefined;
+    if (values?.length && !range) return;
     timer = setTimeout(() => {
       setHistoryRange(range).catch(error =>
         Logger.error('Failed to apply history dates', error),
