@@ -239,8 +239,10 @@ const route = useRoute();
 onMounted(() => {
   const force = route.query.force === 'true';
   watch(movieId, id => fetchMovie(id, force), { immediate: true });
-  fetchMovieWatched(force);
-  fetchMovieCollected(force);
+  fetchMovieWatched(force).catch(() => Logger.warn('Unable to refresh watched movies'));
+  fetchMovieCollected(force).catch(() =>
+    Logger.warn('Unable to refresh collected movies'),
+  );
 
   if (shouldFetchLists.value) {
     fetchAll(

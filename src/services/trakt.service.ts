@@ -27,9 +27,7 @@ import type {
   TraktApiResponse,
   TraktAuthenticationApprove,
   TraktCheckinRequest,
-  TraktCollection,
   TraktCollectionGetQuery,
-  TraktCollectionProgress,
   TraktCollectionRequest,
   TraktDeviceAuthentication,
   TraktEpisodeExtended,
@@ -52,8 +50,6 @@ import type {
   TraktSyncRequest,
   TraktUserListItemAddedRequest,
   TraktUserListItemRemoveRequest,
-  TraktWatched,
-  TraktWatchedProgress,
   TraktWatchlistGetQuery,
 } from '@dvcol/trakt-http-client/models';
 
@@ -62,6 +58,7 @@ import type { ImagePayload } from '~/models/poster.model';
 import type { SettingsAuth, UserSetting } from '~/models/trakt-service.model';
 
 import { airingWindow, dayKey } from '~/models/calendar-day.model';
+import { parseMovieProgress, parseShowProgress } from '~/models/progress-snapshot.model';
 import { watchingSnapshot } from '~/models/watching.model';
 import { ErrorService } from '~/services/error.service';
 import { LoadingBarService } from '~/services/loading-bar.service';
@@ -87,6 +84,19 @@ import { cancellablePaginatedWriteJson, getSessionUser } from '~/utils/trakt-ser
 const MANAGED_READ = Symbol('session read');
 function readOptions(options: Pick<RequestInit, 'cache'> = {}) {
   return { ...options, [MANAGED_READ]: true };
+}
+
+/** Keep cancellation active until the response body has finished reading. */
+async function progressResponse<T>(request: CancellablePromise<{ json: () => Promise<T> }>, signal?: AbortSignal) {
+  const cancel = () => request.cancel();
+  if (signal?.aborted) cancel();
+  else signal?.addEventListener('abort', cancel, { once: true });
+  try {
+    const response = await request;
+    return { data: await response.json() };
+  } finally {
+    signal?.removeEventListener('abort', cancel);
+  }
 }
 
 const shouldEvict = (cache?: CacheResponse<unknown>, date?: string | number | Date): boolean => {
@@ -347,15 +357,15 @@ export class TraktService {
     const input = { ...query, pagination: query.pagination && { ...query.pagination } };
     return owner.history.read(
       input,
-      async () => {
+      async active => {
         const request = owner.trakt.sync.history.get(input, { cache: 'no-store' });
         const cancel = () => request.cancel();
-        signal?.addEventListener('abort', cancel, { once: true });
+        active.addEventListener('abort', cancel, { once: true });
         try {
           const response = await request;
           return { data: await response.json(), pagination: response.pagination };
         } finally {
-          signal?.removeEventListener('abort', cancel);
+          active.removeEventListener('abort', cancel);
         }
       },
       force,
@@ -463,38 +473,57 @@ export class TraktService {
     },
 
     show: {
-      async watched(showId: string | number, cacheOption?: BaseCacheOption) {
-        return TraktService.readPersonal(async client => {
-          const response = await client.shows.progress.watched.cached({ id: showId, specials: true, count_specials: true }, undefined, cacheOption);
-          return response.json() as Promise<TraktWatchedProgress>;
+      async watched(showId: string | number, options?: BaseCacheOption, signal?: AbortSignal) {
+        const { profile } = TraktService;
+        const result = await profile.snapshots.watchedShows.read({
+          key: String(showId),
+          parse: parseShowProgress,
+          load: active => progressResponse(profile.trakt.shows.progress.watched({ id: showId, specials: true, count_specials: true }), active),
+          error: 'Invalid show watched progress',
+          force: options?.force,
+          retention: options?.retention,
+          signal,
         });
+        return result.data;
       },
-
-      async collection(showId: string | number, cacheOption?: BaseCacheOption) {
-        return TraktService.readPersonal(async client => {
-          const response = await client.shows.progress.collection.cached(
-            { id: showId, specials: true, count_specials: true },
-            undefined,
-            cacheOption,
-          );
-          return response.json() as Promise<TraktCollectionProgress>;
+      async collection(showId: string | number, options?: BaseCacheOption, signal?: AbortSignal) {
+        const { profile } = TraktService;
+        const result = await profile.snapshots.collectedShows.read({
+          key: String(showId),
+          parse: parseShowProgress,
+          load: active => progressResponse(profile.trakt.shows.progress.collection({ id: showId, specials: true, count_specials: true }), active),
+          error: 'Invalid show collection progress',
+          force: options?.force,
+          retention: options?.retention,
+          signal,
         });
+        return result.data;
       },
     },
-
     movie: {
-      async watched(force?: boolean): Promise<TraktWatched<'movie', 'short'>[]> {
-        return TraktService.readPersonal(async client => {
-          const response = await client.sync.watched.cached({ type: 'movies' }, undefined, { force });
-          return response.json() as Promise<TraktWatched<'movie', 'short'>[]>;
+      async watched(force?: boolean, signal?: AbortSignal) {
+        const { profile } = TraktService;
+        const result = await profile.snapshots.watchedMovies.read({
+          key: 'all',
+          parse: parseMovieProgress,
+          load: active => progressResponse(profile.trakt.sync.watched({ type: 'movies' }), active),
+          error: 'Invalid movie watched progress',
+          force,
+          signal,
         });
+        return result.data;
       },
-
-      async collection(force?: boolean): Promise<TraktCollection<'movie', 'short', 'short'>[]> {
-        return TraktService.readPersonal(async client => {
-          const response = await client.sync.collection.get.cached({ type: 'movies' }, undefined, { force });
-          return response.json() as Promise<TraktCollection<'movie', 'short', 'short'>[]>;
+      async collection(force?: boolean, signal?: AbortSignal) {
+        const { profile } = TraktService;
+        const result = await profile.snapshots.collectedMovies.read({
+          key: 'all',
+          parse: parseMovieProgress,
+          load: active => progressResponse(profile.trakt.sync.collection.get({ type: 'movies' }), active),
+          error: 'Invalid movie collection progress',
+          force,
+          signal,
         });
+        return result.data;
       },
     },
   };
@@ -817,7 +846,11 @@ export class TraktService {
     tmdb: async () => TraktService.tmdbClient.clearCache(),
     trakt: async () => {
       const owner = TraktService.profile;
-      return Promise.all([owner.calendar.clear(), owner.history.clear(async () => owner.trakt.clearCache())]);
+      return Promise.all([
+        owner.calendar.clear(),
+        owner.history.clear(async () => owner.trakt.clearCache()),
+        ...Object.values(owner.snapshots).map(snapshot => snapshot.clear()),
+      ]);
     },
     simkl: async () => TraktService.simklClient.clearCache(),
     images: () =>
@@ -864,7 +897,9 @@ export class TraktService {
       all: () =>
         Promise.all([
           TraktService.cachedProgress.evict(),
+          TraktService.profile.snapshots.watchedShows.clear(),
           TraktService.traktClient.shows.progress.watched.cached.evict(),
+          TraktService.profile.snapshots.watchedMovies.clear(),
           TraktService.traktClient.sync.watched.cached.evict(),
         ]),
       show: () =>
@@ -872,6 +907,7 @@ export class TraktService {
           // Progress on deck
           TraktService.cachedProgress.evict(),
           // Progress for watched episodes
+          TraktService.profile.snapshots.watchedShows.clear(),
           TraktService.traktClient.shows.progress.watched.cached.evict(),
         ]),
       movie: () =>
@@ -879,19 +915,22 @@ export class TraktService {
           // Progress on deck
           TraktService.cachedProgress.evict(),
           // Progress for watched episodes
+          TraktService.profile.snapshots.watchedMovies.clear(),
           TraktService.traktClient.sync.watched.cached.evict(),
         ]),
       deck: () => TraktService.cachedProgress.evict(),
     },
     collection: {
+      all: () => Promise.all([TraktService.evict.collection.show(), TraktService.profile.snapshots.collectedMovies.clear()]),
       show: () =>
         Promise.all([
           // List of collected items
           TraktService.traktClient.sync.collection.get.cached.evict(),
           // Collection progress for shows
+          TraktService.profile.snapshots.collectedShows.clear(),
           TraktService.traktClient.shows.progress.collection.cached.evict(),
         ]),
-      movie: () => TraktService.traktClient.sync.collection.get.cached.evict(),
+      movie: () => Promise.all([TraktService.profile.snapshots.collectedMovies.clear(), TraktService.traktClient.sync.collection.get.cached.evict()]),
     },
     ratings: () =>
       Promise.all([

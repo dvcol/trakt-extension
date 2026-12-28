@@ -97,7 +97,7 @@ const startServices = async (options: DefineOption['view'], signal: AbortSignal)
     useReleasesStore().initReleasesStore(),
     useHistoryStore().initHistoryStore(signal),
     useSearchStore().initSearchStore(signal),
-    useShowStore().initShowStore(),
+    useShowStore().initShowStore(signal),
     useMovieStore().initMovieStore(signal),
     useContextMenuStore().initContextMenuStore(),
     useWatchingStore().initWatchingStore(signal),

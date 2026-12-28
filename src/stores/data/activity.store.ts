@@ -51,7 +51,8 @@ export const useActivityStore = defineStore(ACTIVITY_KEY, () => {
     if (changed.history) pending.push(evict.history());
     if (changed.watchlist) pending.push(evict.watchlist());
     if (changed.lists) pending.push(evict.lists());
-    if (changed.showCollection) pending.push(evict.collection.show());
+    if (changed.showCollection && changed.movieCollection) pending.push(evict.collection.all());
+    else if (changed.showCollection) pending.push(evict.collection.show());
     else if (changed.movieCollection) pending.push(evict.collection.movie());
     if (changed.favorites) pending.push(evict.favorites());
     if (changed.ratings) pending.push(evict.ratings());
