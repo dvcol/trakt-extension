@@ -77,7 +77,7 @@ jobs:
       - name: 🚧 Build
         uses: ./.github/actions/build
         with:
-          script: 'build'
+          script: build
 
           trakt_production_id: ${{ secrets.VITE_TRAKT_PRODUCTION_ID }}
           trakt_production_secret: ${{ secrets.VITE_TRAKT_PRODUCTION_SECRET }}
@@ -93,24 +93,13 @@ jobs:
           simkl_client_id: ${{ secrets.VITE_SIMKL_CLIENT_ID }}
           simkl_client_secret: ${{ secrets.VITE_SIMKL_CLIENT_SECRET }}
 
-      - name: 🗃️ Zip build folder
+      - name: 🗃️ Package and check the extension
         run: |
-          # =================  🗃️ Zipping build folder  =================
-
-          # Zipping dist folder for artifact upload
-          cd dist;
-          zip -r trakt-extension.zip *
-
-          # Check zip created
-          echo "Zip created in 'dist/'"
-          ls -l  trakt-extension.zip
-          cd ..
+          pnpm run pack:extension
+          pnpm run test:extension
 
       - name: 📝 Generate Release changelog
-        run: |
-          # =================  📝 Generate Release changelog  =================
-
-          pnpm run release:changelog
+        run: pnpm --silent run release:changelog > RELEASE.md
 
       - name: 🏷️ Fetch latest tag
         if: ${{ inputs.tag-name == '' }}
@@ -119,7 +108,7 @@ jobs:
           # =================  🏷️ Fetch tags  =================
 
           tag_name=$(git describe --abbrev=0 --match 'v*')
-          echo "Tag found: '\e[34m$tag_name\e[0m'"
+          printf 'Tag found: %s\n' "$tag_name"
           echo "TAG_NAME=$tag_name" >> "$GITHUB_OUTPUT"
 
       - name: 📦 Push Release to github
