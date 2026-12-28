@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent, h, KeepAlive, nextTick, reactive, ref } from 'vue';
 
 import { useHistoryStore } from './history.store';
+import { useWatchingStore } from './watching.store';
 
 import HistoryComponent from '~/components/views/history/HistoryComponent.vue';
 import { deferred, MOVIE } from '~/regression/fixtures';
@@ -26,7 +27,6 @@ vi.mock('~/components/common/panel/use-panel-item', () => ({ usePanelItem: () =>
 vi.mock('~/stores/app-state.store', () => ({
   useAppStateStoreRefs: () => ({ footerOpen: ref(false), panelOpen: ref(false), panelDirty: ref(false) }),
 }));
-vi.mock('~/stores/data/watching.store', () => ({ useWatchingStoreRefs: () => ({ isWatching: ref(false) }) }));
 vi.mock('~/stores/settings/extension.store', () => ({ useExtensionSettingsStore: () => ({ getImageSettings: () => ({}) }) }));
 vi.mock('~/settings/external.links', () => ({ ResolveExternalLinks: { search: () => '' } }));
 vi.mock('~/stores/settings/links.store', () => ({ useLinksStore: () => ({ getLinks: () => [], getAlias: () => '' }) }));
@@ -421,6 +421,91 @@ describe('#230 History read ownership', () => {
       expect(activity.evicted.history).toBeFalsy();
     } finally {
       wrapper.unmount();
+    }
+  });
+
+  it.each(['offline', 'hidden', 'scrolled', 'offline and scrolled', 'hidden and scrolled'])(
+    'keeps the loaded pages on playback expiry while %s, then refreshes once',
+    async mode => {
+      expect.assertions(7);
+      const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+      const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+      const store = useWatchingStore();
+      vi.setSystemTime(new Date('2026-03-01T04:05:06Z'));
+      store.watching = {
+        type: 'movie',
+        action: 'checkin',
+        movie: MOVIE,
+        started_at: '2026-03-01T04:00:00Z',
+        expires_at: '2026-03-01T04:05:07Z',
+      };
+      const wrapper = mount(HistoryComponent);
+      try {
+        await vi.advanceTimersByTimeAsync(1);
+        history.mockResolvedValueOnce(result(3, 2));
+        await useHistoryStore().fetchHistory({ page: 2 });
+        const list = wrapper.getComponent({ name: 'HistoryList' });
+        if (mode.includes('scrolled')) list.vm.$emit('onScroll');
+        if (mode.includes('hidden')) {
+          hidden.mockReturnValue(true);
+          document.dispatchEvent(new Event('visibilitychange'));
+        }
+        if (mode.includes('offline')) {
+          online.mockReturnValue(false);
+          window.dispatchEvent(new Event('offline'));
+        }
+        expect(ids()).toStrictEqual([2, 3]);
+        history.mockClear();
+        await vi.advanceTimersByTimeAsync(1200);
+        expect(store.isWatching).toBeFalsy();
+        expect(history).not.toHaveBeenCalled();
+        expect(notify).not.toHaveBeenCalled();
+        expect(ids()).toStrictEqual([2, 3]);
+
+        hidden.mockReturnValue(false);
+        online.mockReturnValue(true);
+        if (mode.includes('hidden')) document.dispatchEvent(new Event('visibilitychange'));
+        if (mode.includes('offline')) window.dispatchEvent(new Event('online'));
+        await nextTick();
+        expect(history).toHaveBeenCalledTimes(mode.includes('scrolled') ? 0 : 1);
+        list.vm.$emit('onScrollTop');
+        await vi.advanceTimersByTimeAsync(1);
+        expect(history).toHaveBeenCalledTimes(1);
+      } finally {
+        wrapper.unmount();
+        hidden.mockRestore();
+        online.mockRestore();
+      }
+    },
+  );
+
+  it.each(['visibilitychange', 'focus', 'pageshow'])('retrieves History after an offline suspension on %s without an online event', async event => {
+    expect.assertions(3);
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    const network = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+    const wrapper = mount({ setup: () => () => h(KeepAlive, null, { default: () => h(HistoryComponent) }) });
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      network.mockReturnValue(false);
+      window.dispatchEvent(new Event('offline'));
+      hidden.mockReturnValue(true);
+      document.dispatchEvent(new Event('visibilitychange'));
+      history.mockClear();
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(history).not.toHaveBeenCalled();
+      hidden.mockReturnValue(false);
+      network.mockReturnValue(true);
+      const target = event === 'visibilitychange' ? document : window;
+      target.dispatchEvent(new Event(event));
+      await vi.advanceTimersByTimeAsync(1);
+      expect(history).toHaveBeenCalledTimes(1);
+      window.dispatchEvent(new Event('online'));
+      await vi.advanceTimersByTimeAsync(1);
+      expect(history).toHaveBeenCalledTimes(1);
+    } finally {
+      wrapper.unmount();
+      hidden.mockRestore();
+      network.mockRestore();
     }
   });
 

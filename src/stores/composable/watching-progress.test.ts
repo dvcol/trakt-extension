@@ -106,6 +106,22 @@ describe('viewing progress', () => {
     }
   });
 
+  it('catches up on focus when visibilitychange is missing after sleep', async () => {
+    expect.assertions(2);
+    const { wrapper } = mountedProgress();
+    try {
+      visible(false);
+      vi.setSystemTime(start + 30000);
+      hidden = false;
+      window.dispatchEvent(new Event('focus'));
+      await nextTick();
+      expect(wrapper.text()).toBe('30/60/50');
+      expect(vi.getTimerCount()).toBe(1);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
   it('stays paused when a cached panel receives a replacement and restarts on activation', async () => {
     expect.assertions(5);
     const { wrapper, open, watching } = mountedProgress();

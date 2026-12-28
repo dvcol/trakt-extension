@@ -4,6 +4,7 @@ import type { Ref } from 'vue';
 
 import { Logger } from '~/services/logger.service';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
+import { createConnectionStatus } from '~/utils/browser/connection-status.utils';
 import { readWithDeadline } from '~/utils/read-deadline';
 import { useDocumentVisible } from '~/utils/store.utils';
 
@@ -28,7 +29,7 @@ export function useSessionPoll<T>(options: PollOptions<T>) {
   let lifetime = new AbortController();
   let active: { task: Promise<void>; controller: AbortController } | undefined;
   let failed = false;
-  let offline = false;
+  const connection = createConnectionStatus();
 
   function cancelRead() {
     active?.controller.abort();
@@ -67,30 +68,38 @@ export function useSessionPoll<T>(options: PollOptions<T>) {
   }
 
   function update() {
-    if (offline || document.hidden || lifetime.signal.aborted || !isAuthenticated.value) return;
+    if (!connection.online || document.hidden || lifetime.signal.aborted || !isAuthenticated.value) return;
     refresh().catch(() => Logger.warn(`Unable to update ${options.label}`));
   }
 
   function subscribe(signal: AbortSignal) {
     let interval: ReturnType<typeof setInterval> | undefined;
+    let suspended = false;
     function reconcile(reason: 'start' | 'interval' | 'resume' = 'resume') {
       clearInterval(interval);
-      if (offline || document.hidden || !isAuthenticated.value || signal.aborted) {
+      suspended = document.hidden;
+      if (!connection.recheck() || suspended || !isAuthenticated.value || signal.aborted) {
         cancelRead();
         return;
       }
       if (options.interval.value > 0) interval = setInterval(update, options.interval.value);
       if (reason === 'resume' || options.interval.value > 0 || (reason === 'start' && options.initialWhenDisabled)) update();
     }
+    // Focus and page restoration can follow visibility and connectivity in either order.
+    function resume() {
+      if (document.hidden) return;
+      const previous = connection.online;
+      if (suspended || connection.recheck() !== previous) reconcile();
+    }
     function disconnect() {
-      offline = true;
+      connection.update(false);
       clearInterval(interval);
       failed = true;
       cancelRead();
     }
     function reconnect() {
-      if (!offline && !failed) return;
-      offline = false;
+      if (connection.online && !failed) return;
+      connection.update(true);
       reconcile();
     }
     const session = ref(0);
@@ -108,6 +117,8 @@ export function useSessionPoll<T>(options: PollOptions<T>) {
     const stopSchedule = watch(session, () => reconcile());
     const stopInterval = watch(options.interval, () => reconcile('interval'));
     const unsubscribe = useDocumentVisible({ onVisibilityChange: () => reconcile() });
+    window.addEventListener('focus', resume);
+    window.addEventListener('pageshow', resume);
     window.addEventListener('offline', disconnect);
     window.addEventListener('online', reconnect);
     signal.addEventListener(
@@ -118,12 +129,14 @@ export function useSessionPoll<T>(options: PollOptions<T>) {
         stopSchedule();
         stopInterval();
         unsubscribe();
+        window.removeEventListener('focus', resume);
+        window.removeEventListener('pageshow', resume);
         window.removeEventListener('offline', disconnect);
         window.removeEventListener('online', reconnect);
       },
       { once: true },
     );
-    offline = navigator.onLine === false;
+    connection.update(navigator.onLine !== false);
     reconcile('start');
   }
 

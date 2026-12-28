@@ -13,13 +13,13 @@ import { Route } from '~/models/router.model';
 import { NotificationService } from '~/services/notification.service';
 import { ExternaLinks } from '~/settings/external.links';
 import { useAppStateStoreRefs } from '~/stores/app-state.store';
+import { usePlaybackRefresh } from '~/stores/composable/use-playback-refresh';
 import { useActivityStore } from '~/stores/data/activity.store';
 import { useProgressStore, useProgressStoreRefs } from '~/stores/data/progress.store';
-import { useWatchingStoreRefs } from '~/stores/data/watching.store';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { useExtensionSettingsStore } from '~/stores/settings/extension.store';
 import { useI18n } from '~/utils/i18n.utils';
-import { useActiveAndDocumentVisible, watchUserChange } from '~/utils/store.utils';
+import { watchUserChange } from '~/utils/store.utils';
 import { getSessionUser } from '~/utils/trakt-service.utils';
 import { useWatchActivated } from '~/utils/vue.utils';
 
@@ -29,7 +29,6 @@ const { footerOpen, panelOpen, panelDirty } = useAppStateStoreRefs();
 
 const { progress, loading, loggedOut } = useProgressStoreRefs();
 const { fetchProgress, clearState } = useProgressStore();
-const { isWatching } = useWatchingStoreRefs();
 
 const { scrolled, listRef, onClick } = useBackToTop();
 const { onItemClick } = usePanelItem();
@@ -37,10 +36,6 @@ const { onItemClick } = usePanelItem();
 onMounted(() => {
   watch(panelOpen, async value => {
     if (!value && panelDirty.value) await fetchProgress();
-  });
-  watch(isWatching, async () => {
-    if (panelOpen.value) return;
-    await fetchProgress();
   });
 });
 
@@ -84,9 +79,7 @@ watchUserChange({
   },
 });
 
-useActiveAndDocumentVisible({
-  onVisible: fetchProgress,
-});
+usePlaybackRefresh({ refresh: fetchProgress, scrolled, panelOpen });
 </script>
 
 <template>
