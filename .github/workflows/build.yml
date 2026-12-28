@@ -1,101 +1,59 @@
 name: 🚧 Build - Build sources
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 on:
   push:
     branches: [main]
   pull_request:
-  workflow_dispatch:
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  HUSKY: '0'
+  TSRS_FAST: '0'
+  TURBO_TELEMETRY_DISABLED: '1'
 
 jobs:
-  build-extension:
-    name: 🔌 Build Extension
+  # main requires these exact check names. A reusable workflow prefixes its jobs with the caller's name.
+  checks:
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: 🧹 Lint
+            task: ci:lint
+          - name: 🧪 Unit Test
+            task: ci:test
+          # Each build cleans dist, so the two packages must use separate workspaces.
+          - name: ☁️ Build Web
+            task: test:package
+          - name: 🔌 Build Extension
+            task: ci:extension
 
     steps:
-      - name: ⛙ Checkout branch ${{ github.ref }}
-        uses: actions/checkout@v4
-
-      - name: 🚧 Build
-        uses: ./.github/actions/build
+      - name: ⛙ Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          trakt_production_id: ${{ secrets.VITE_TRAKT_PRODUCTION_ID }}
-          trakt_production_secret: ${{ secrets.VITE_TRAKT_PRODUCTION_SECRET }}
-
-          trakt_staging_id: ${{ secrets.VITE_TRAKT_STAGING_ID }}
-          trakt_staging_secret: ${{ secrets.VITE_TRAKT_STAGING_SECRET }}
-
-          tmdb_api_key: ${{ secrets.VITE_TMDB_API_KEY }}
-          tmdb_read_token: ${{ secrets.VITE_TMDB_READ_TOKEN }}
-
-          tvdb_api_key: ${{ secrets.VITE_TVDB_API_KEY }}
-
-          simkl_client_id: ${{ secrets.VITE_SIMKL_CLIENT_ID }}
-          simkl_client_secret: ${{ secrets.VITE_SIMKL_CLIENT_SECRET }}
-
-  build-web:
-    name: ☁️ Build Web
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: ⛙ Checkout branch ${{ github.ref }}
-        uses: actions/checkout@v4
-
-      - name: 🚧 Build
-        uses: ./.github/actions/build
-        with:
-          script: 'build:web'
-
-          trakt_production_id: ${{ secrets.VITE_TRAKT_PRODUCTION_ID }}
-          trakt_production_secret: ${{ secrets.VITE_TRAKT_PRODUCTION_SECRET }}
-
-          trakt_staging_id: ${{ secrets.VITE_TRAKT_STAGING_ID }}
-          trakt_staging_secret: ${{ secrets.VITE_TRAKT_STAGING_SECRET }}
-
-          tmdb_api_key: ${{ secrets.VITE_TMDB_API_KEY }}
-          tmdb_read_token: ${{ secrets.VITE_TMDB_READ_TOKEN }}
-
-          tvdb_api_key: ${{ secrets.VITE_TVDB_API_KEY }}
-
-          simkl_client_id: ${{ secrets.VITE_SIMKL_CLIENT_ID }}
-          simkl_client_secret: ${{ secrets.VITE_SIMKL_CLIENT_SECRET }}
-
-  test:
-    name: 🧪 Unit Test
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: ⛙ Checkout branch ${{ github.ref }}
-        uses: actions/checkout@v4
+          persist-credentials: false
 
       - name: 🧱 Install
-        uses: ./.github/actions/install
+        uses: dvcol/ci-tools/actions/setup@a4b009a05ee794c64931cf7fbd276b9f9f560e62 # v2.0.0
 
-      - name: 🧪 Unit tests
+      - name: ${{ matrix.name }}
+        run: pnpm exec turbo run ${{ matrix.task }}
+
+      - name: 📝 Validate the squash commit title
+        if: matrix.task == 'ci:lint' && github.event_name == 'pull_request'
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
         run: |
-          # ================= 🧪 Unit tests =================
-          pnpm run test:unit
-
-  lint:
-    name: 🧹 Lint
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: ⛙ Checkout branch ${{ github.ref }}
-        uses: actions/checkout@v4
-
-      - name: 🧱 Install
-        uses: ./.github/actions/install
-
-      - name: 🧹 Eslint
-        run: |
-          # =================  🧹 Eslint  =================
-          pnpm run lint
-
-      - name: 🪄 Stylelint
-        run: |
-          # =================  🪄 Stylelint  =================
-          pnpm run style
+          printf '%s\n' "$TITLE" > "$RUNNER_TEMP/title"
+          pnpm exec turbo run lint:commitlint -- --edit "$RUNNER_TEMP/title"

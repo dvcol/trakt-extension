@@ -62,6 +62,12 @@ After `pnpm run build`, run `pnpm run pack:extension` and `pnpm run test:extensi
 
 After `pnpm run build:web`, run `pnpm run test:pwa` to verify the generated registration, scope, navigation fallback and cache revisions. Run this before the extension build clears `dist`.
 
+## Continuous integration
+
+The [build workflow](.github/workflows/build.yml) uses [shared setup](https://github.com/dvcol/ci-tools/tree/v2.0.0/actions/setup) and the [shared package tasks](https://github.com/dvcol/ci-tools/blob/v2.0.0/.github/workflows/package.yml). The local matrix preserves the four exact check names required on `main`.
+
+`pnpm exec turbo run test:package` builds the web app and checks the PWA before testing the packed library. `pnpm run test:package` checks an existing web build. `pnpm exec turbo run ci:extension` builds and verifies the Chrome ZIP. Run these tasks separately because both builds clear `dist`. Pull requests use the test configuration without deployment secrets.
+
 ## Author
 
 - Github: [@dvcol](https://github.com/dvcol)

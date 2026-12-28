@@ -42,6 +42,10 @@ build/Release
 node_modules/
 jspm_packages/
 
+# Shared workflows check out their own actions and Turbo keeps local task logs.
+/.ci-tools/
+/.turbo/
+
 # TypeScript v1 declaration files
 typings/
 
