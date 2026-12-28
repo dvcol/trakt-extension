@@ -1,7 +1,9 @@
 import { z } from 'zod';
 
-import { airingTime, releaseDay } from './calendar-day.model';
+import { releaseDay } from './calendar-day.model';
 import { movieSummary, showSummary, episodeSummary } from './media-summary.model';
+
+import { parseInstant } from '~/utils/date.utils';
 
 type CalendarQuery = { start_date: string; days: number; extended?: 'full' };
 type CalendarFeed = 'movies' | 'shows';
@@ -19,7 +21,7 @@ function parseCalendar(shows: unknown, movies: unknown) {
   shows.forEach(value => {
     const row = airing.safeParse(value);
     if (!row.success) return;
-    const date = airingTime(row.data.first_aired);
+    const date = parseInstant(row.data.first_aired);
     if (date) items.push({ ...row.data, id: row.data.episode.ids.trakt, date });
   });
   movies.forEach(value => {

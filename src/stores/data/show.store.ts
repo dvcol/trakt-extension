@@ -21,6 +21,7 @@ import { NotificationService } from '~/services/notification.service';
 import { TraktService } from '~/services/trakt.service';
 import { useSimklStore, useSimklStoreRefs } from '~/stores/data/simkl.store';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
+import { parseInstant } from '~/utils/date.utils';
 import { ErrorCount, type ErrorDictionary } from '~/utils/retry.utils';
 import { clearProxy } from '~/utils/vue.utils';
 
@@ -43,9 +44,9 @@ type EpisodeErrorDictionary = Record<string, Record<number, Record<number, Error
 const parseProgressDate = (
   progress: TraktWatchedProgress | TraktCollectionProgress | TraktWatchedProgressEpisode | TraktCollectionProgressEpisode,
 ): Date | undefined => {
-  if ('last_watched_at' in progress && progress?.last_watched_at) return new Date(progress.last_watched_at);
-  if ('last_collected_at' in progress && progress?.last_collected_at) return new Date(progress.last_collected_at);
-  if ('collected_at' in progress && progress?.collected_at) return new Date(progress.collected_at);
+  if ('last_watched_at' in progress) return parseInstant(progress.last_watched_at);
+  if ('last_collected_at' in progress) return parseInstant(progress.last_collected_at);
+  if ('collected_at' in progress && progress.completed === true) return parseInstant(progress.collected_at);
   return undefined;
 };
 
@@ -73,7 +74,7 @@ const watchProgressToListProgress = (progress: TraktWatchedProgress | TraktColle
 
       _season.episodes = season.episodes.map(episode => {
         const date = parseProgressDate(episode);
-        if (date && date.getTime() > (_season.date?.getTime() ?? 0)) _season.date = date;
+        if (date && (!_season.date || date > _season.date)) _season.date = date;
         return { ...episode, date };
       });
 
