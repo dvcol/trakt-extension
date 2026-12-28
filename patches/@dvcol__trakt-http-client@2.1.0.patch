@@ -26,10 +26,24 @@ index 3c88a362213587255ad8f69f5cba0160421bfa47..f1565834e030588d09ca940801f92b79
  interface Device extends z.infer<typeof DEVICE> {
      expiresAt: number;
 diff --git a/dist/oauth.js b/dist/oauth.js
-index 19c9941833d9dedf76735d6d611e585c940e2649..a8611e5ae1ffd93a5c78e0f064411431fa263239 100644
+index 19c9941833d9dedf76735d6d611e585c940e2649..c60c418af4d8268af98e1db0da99b1040a1f0fd8 100644
 --- a/dist/oauth.js
 +++ b/dist/oauth.js
-@@ -67,34 +67,51 @@ class OAuth {
+@@ -1,3 +1,4 @@
++import { assertActive } from '@dvcol/open-api-fetch-client';
+ import { createHash, randomBytes } from 'node:crypto';
+ import { setTimeout as delay } from 'node:timers/promises';
+ import { z } from 'zod';
+@@ -19,7 +20,7 @@ const DEVICE = z.object({
+ });
+ /** Stop polling before a slow response can schedule a request past expiry. */
+ async function waitForDevice(device, interval, signal) {
+-    signal?.throwIfAborted();
++    assertActive(signal);
+     if (Date.now() + interval >= device.expiresAt)
+         throw new OAuthError(PENDING, 'expired_token');
+     await delay(interval, undefined, { signal });
+@@ -67,37 +68,64 @@ class OAuth {
      }
      authorize() {
          this.#session.beginLogin();
@@ -47,16 +61,20 @@ index 19c9941833d9dedf76735d6d611e585c940e2649..a8611e5ae1ffd93a5c78e0f064411431
 +        const pending = this.#pending ?? this.#options.attempts?.current();
 +        if (!pending || !('state' in pending) || state !== pending.state || !state || !code)
              throw new OAuthError(PENDING, 'invalid_callback');
++        // A revoking session must not consume a replacement client’s verifier.
++        this.#session.signal();
++        assertActive(signal);
          this.#pending = undefined;
 -        await this.#token({ code, code_verifier: pending.verifier, grant_type: 'authorization_code' }, this.#session.loginSignal(signal));
-+        const lifetime = this.#session.loginSignal(signal);
 +        const exchange = this.#options.attempts?.consume();
++        let owner;
 +        try {
-+            const owner = exchange ? AbortSignal.any([lifetime, exchange.signal]) : lifetime;
-+            await this.#token({ code, code_verifier: pending.verifier, grant_type: 'authorization_code' }, owner);
-+            exchange?.signal.throwIfAborted();
++            owner = this.#session.loginSignal(signal, exchange?.signal);
++            await this.#token({ code, code_verifier: pending.verifier, grant_type: 'authorization_code' }, owner.signal);
++            assertActive(exchange?.signal);
 +        }
 +        finally {
++            owner?.dispose?.();
 +            exchange?.release();
 +        }
      }
@@ -89,9 +107,34 @@ index 19c9941833d9dedf76735d6d611e585c940e2649..a8611e5ae1ffd93a5c78e0f064411431
          this.#pending = undefined;
 +        this.#options.attempts?.clear();
          const lifetime = this.#session.loginSignal(signal);
-         const result = await this.#api.deviceCode({ client_id: this.#options.clientId }, { signal: lifetime });
-         lifetime.throwIfAborted();
-@@ -117,7 +134,7 @@ class OAuth {
+-        const result = await this.#api.deviceCode({ client_id: this.#options.clientId }, { signal: lifetime });
+-        lifetime.throwIfAborted();
++        let result;
++        try {
++            result = await this.#api.deviceCode({ client_id: this.#options.clientId }, { signal: lifetime.signal });
++            assertActive(lifetime.signal);
++        }
++        finally {
++            lifetime.dispose?.();
++        }
+         const parsed = DEVICE.safeParse(result.data);
+         if (!parsed.success)
+             throw new OAuthError(SUCCESS, 'invalid_device_response');
+@@ -109,7 +137,12 @@ class OAuth {
+             throw new OAuthError(PENDING, 'session_changed');
+         const lifetime = this.#session.loginSignal(signal);
+         this.#pending = undefined;
+-        return this.#poll(device, device.interval * SECOND, lifetime);
++        try {
++            return await this.#poll(device, device.interval * SECOND, lifetime.signal);
++        }
++        finally {
++            lifetime.dispose?.();
++        }
+     }
+     /** Delay each request until its interval elapses and stop before the device code expires. */
+     async #poll(device, interval, signal) {
+@@ -117,7 +150,7 @@ class OAuth {
          try {
              const body = { client_id: this.#options.clientId, code: device.device_code };
              const response = await this.#api.deviceToken(body, { signal });
@@ -100,9 +143,12 @@ index 19c9941833d9dedf76735d6d611e585c940e2649..a8611e5ae1ffd93a5c78e0f064411431
          }
          catch (error) {
              if (!(error instanceof OAuthError))
-@@ -132,9 +149,15 @@ class OAuth {
+@@ -130,11 +163,17 @@ class OAuth {
+         }
+     }
      async revoke(signal) {
-         signal?.throwIfAborted();
+-        signal?.throwIfAborted();
++        assertActive(signal);
          this.#pending = undefined;
 -        await this.#session.revoke(async (token) => {
 -            await this.#api.revoke({ client_id: this.#options.clientId, token }, { ...(signal && { signal }) });
@@ -119,3 +165,115 @@ index 19c9941833d9dedf76735d6d611e585c940e2649..a8611e5ae1ffd93a5c78e0f064411431
      }
  }
  export { OAuth };
+diff --git a/dist/rate.js b/dist/rate.js
+index 07dc25f3639ed26e322e063441860cb3812bfb16..0f45d504486c6f9ade2d80863cfcc15a4dee84c4 100644
+--- a/dist/rate.js
++++ b/dist/rate.js
+@@ -1,3 +1,4 @@
++import { assertActive } from '@dvcol/open-api-fetch-client';
+ import { setTimeout as delay } from 'node:timers/promises';
+ import { z } from 'zod';
+ const SECOND = 1000;
+@@ -32,7 +33,7 @@ class RateLimit {
+     #after = 0;
+     /** Reserve a slot synchronously after every wait so concurrent writers cannot take the same slot. */
+     async reserve(read, signal) {
+-        signal?.throwIfAborted();
++        assertActive(signal);
+         const now = Date.now();
+         while (this.#reads.length > 0 && (this.#reads[0] ?? now) <= now - WINDOW)
+             this.#reads.shift();
+@@ -64,7 +65,7 @@ function limitRequests(limit, request) {
+     async function send(input, init = {}, attempt = 0) {
+         const read = init.method === 'GET' || init.method === 'HEAD';
+         await limit.reserve(read, init.signal);
+-        init.signal?.throwIfAborted();
++        assertActive(init.signal);
+         const response = await request(input, { ...init, redirect: 'error' });
+         // Let Fetch dispose of late bodies, including 429s, without scheduling another retry.
+         if (init.signal?.aborted === true)
+diff --git a/dist/session.js b/dist/session.js
+index 1a74b49caf9d53c0a0a679b10a85680cf3a2a868..919c04f56f2a2752ee0a2a866d3e543be396e242 100644
+--- a/dist/session.js
++++ b/dist/session.js
+@@ -1,3 +1,4 @@
++import { abortReason, assertActive, linkSignals } from '@dvcol/open-api-fetch-client';
+ import { addAbortListener } from 'node:events';
+ import { z } from 'zod';
+ import { OAuthError } from './error.js';
+@@ -19,13 +20,13 @@ async function waitForRotation(rotation, signal) {
+     }
+     const cancelled = Promise.withResolvers();
+     const listener = addAbortListener(signal, () => {
+-        cancelled.reject(signal.reason);
++        cancelled.reject(abortReason(signal));
+     });
+     try {
+         await Promise.race([rotation, cancelled.promise]);
+     }
+     finally {
+-        listener[Symbol.dispose]();
++        listener[Symbol.dispose ?? Symbol.for('Symbol.dispose')]();
+     }
+ }
+ /** One lifetime per sign-in session. Revoking it invalidates every outstanding grant request. */
+@@ -39,25 +40,22 @@ class GrantSession {
+         this.#store = store;
+     }
+     /** Reject new work during logout and cancel pending sign-ins together. */
+-    signal(caller) {
++    signal() {
+         const { signal } = this.#lifetime;
+-        signal.throwIfAborted();
+-        if (!caller)
+-            return signal;
+-        caller.throwIfAborted();
+-        return AbortSignal.any([signal, caller]);
++        assertActive(signal);
++        return signal;
+     }
+     /** Supersede both browser and device requests, but leave the current account usable until sign-in succeeds. */
+     beginLogin(caller) {
+-        this.#lifetime.signal.throwIfAborted();
+-        caller?.throwIfAborted();
++        assertActive(this.#lifetime.signal);
++        assertActive(caller);
+         if (this.#saving)
+             throw new OAuthError(SESSION_ERROR, 'session_changed');
+         this.#attempt.abort(new OAuthError(SESSION_ERROR, 'session_changed'));
+         this.#attempt = new AbortController();
+     }
+-    loginSignal(caller) {
+-        return AbortSignal.any([this.signal(caller), this.#attempt.signal]);
++    loginSignal(caller, exchange) {
++        return linkSignals([this.signal(), this.#attempt.signal, caller, exchange]);
+     }
+     /** A login changes the account boundary. A token refresh stays inside the same session. */
+     async signIn(data, signal) {
+@@ -69,7 +67,7 @@ class GrantSession {
+     }
+     /** A provider may still return a response after cancellation. Check again at the persistence boundary. */
+     async save(data, signal) {
+-        signal.throwIfAborted();
++        assertActive(signal);
+         const grant = GRANT.safeParse(data);
+         if (!grant.success)
+             throw new OAuthError(SUCCESS, 'invalid_token_response');
+@@ -85,7 +83,7 @@ class GrantSession {
+     }
+     /** Browser and API callers join the same exchange of the current single-use credential. */
+     async refresh(rotate, caller) {
+-        caller?.throwIfAborted();
++        assertActive(caller);
+         const signal = this.signal();
+         const current = this.#store.current();
+         if (!current)
+@@ -109,7 +107,7 @@ class GrantSession {
+     }
+     /** Invalidate pending requests immediately and finish an already-started save before clearing its grant. */
+     async revoke(disconnect) {
+-        this.#lifetime.signal.throwIfAborted();
++        assertActive(this.#lifetime.signal);
+         this.#invalidate();
+         try {
+             if (this.#saving)

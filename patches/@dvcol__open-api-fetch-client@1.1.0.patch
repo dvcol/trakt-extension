@@ -1,0 +1,149 @@
+diff --git a/dist/cancellation.js b/dist/cancellation.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..5c97babf2449dd3f77681c4377117b27fa6e26e2
+--- /dev/null
++++ b/dist/cancellation.js
+@@ -0,0 +1,32 @@
++/** Older controllers do not expose an abort reason. Preserve explicit values, including null. */
++function abortReason(signal) {
++    return signal.reason === undefined ? new DOMException('The operation was aborted', 'AbortError') : signal.reason;
++}
++function assertActive(signal) {
++    if (signal?.aborted)
++        throw abortReason(signal);
++}
++/** Follow a signal independently of listeners that stop propagation. Constructing a Request sends nothing. */
++function subscribe(signal, onAbort) {
++    const follower = typeof AbortSignal.any === 'function' ? AbortSignal.any([signal]) : new Request('data:,', { signal }).signal;
++    follower.addEventListener('abort', onAbort, { once: true });
++    return () => follower.removeEventListener('abort', onAbort);
++}
++/** Dispose the fallback subscriptions as soon as the operation completes, even on a long-lived session. */
++function linkSignals(inputs) {
++    const signals = inputs.filter(Boolean);
++    for (const signal of signals)
++        assertActive(signal);
++    if (typeof AbortSignal.any === 'function')
++        return { signal: AbortSignal.any(signals) };
++    const controller = new AbortController();
++    const subscriptions = signals.map(signal => subscribe(signal, () => controller.abort(abortReason(signal))));
++    return {
++        signal: controller.signal,
++        dispose() {
++            for (const unsubscribe of subscriptions)
++                unsubscribe();
++        },
++    };
++}
++export { abortReason, assertActive, linkSignals, subscribe };
+diff --git a/dist/index.js b/dist/index.js
+index 82196e0342cd1869ca2d51082e4dd801517b7560..b8a7d270a2a864f5ec7892a3e60b1e0133588643 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -1,3 +1,4 @@
++import { abortReason, assertActive, linkSignals, subscribe } from './cancellation.js';
+ import { createRefresh } from './session.js';
+ const SAFE_READS = new Set(['GET', 'HEAD']);
+ const UNAUTHORIZED = 401;
+@@ -50,17 +51,17 @@ function requestOptions(defaults, init, token) {
+ async function withCancellation(signal, run) {
+     if (!signal)
+         return run();
+-    signal.throwIfAborted();
++    assertActive(signal);
+     const cancelled = Promise.withResolvers();
+     const onAbort = () => {
+-        cancelled.reject(signal.reason);
++        cancelled.reject(abortReason(signal));
+     };
+-    signal.addEventListener('abort', onAbort, { once: true });
++    const unsubscribe = subscribe(signal, onAbort);
+     try {
+         return await Promise.race([cancelled.promise, run()]);
+     }
+     finally {
+-        signal.removeEventListener('abort', onAbort);
++        unsubscribe();
+     }
+ }
+ /** An abandoned stream may reject or stall during cleanup. Neither can delay or replace the original request failure. */
+@@ -75,9 +76,9 @@ function discard(response) {
+ function snapshotRequest(init, session) {
+     const snapshot = { ...init, headers: new Headers(init.headers) };
+     const lifetime = session?.getSignal?.();
+-    if (lifetime)
+-        snapshot.signal = init.signal ? AbortSignal.any([lifetime, init.signal]) : lifetime;
+-    return snapshot;
++    const link = lifetime && init.signal ? linkSignals([lifetime, init.signal]) : undefined;
++    if (lifetime) snapshot.signal = link?.signal ?? lifetime;
++    return { snapshot, link };
+ }
+ /** Share credential rotation across this account's requests. Only safe reads may be replayed. */
+ function createSender(session) {
+@@ -85,11 +86,11 @@ function createSender(session) {
+     return async (dispatch, method, signal) => {
+         const token = session?.getToken();
+         const response = await dispatch(token);
+-        signal?.throwIfAborted();
++        assertActive(signal);
+         if (response.status !== UNAUTHORIZED || token === undefined || !session || !refresh || !SAFE_READS.has(method))
+             return response;
+         await refresh(token);
+-        signal?.throwIfAborted();
++        assertActive(signal);
+         const next = session.getToken();
+         if (next === undefined || token === next)
+             return response;
+@@ -108,13 +109,13 @@ function createTransport(options) {
+         defaults.credentials = credentials;
+     return async (path, init) => {
+         const url = resolveUrl(base, path);
+-        const snapshot = snapshotRequest(init, session);
++        const { snapshot, link } = snapshotRequest(init, session);
+         const { signal } = snapshot;
+         const method = snapshot.method?.toUpperCase() ?? 'GET';
+         let active;
+         /** Keep the latest response until the caller receives the outcome, including a retry or a late fetch. */
+         async function dispatch(token) {
+-            signal?.throwIfAborted();
++            assertActive(signal);
+             active = await request(url, requestOptions(defaults, snapshot, token));
+             if (signal?.aborted === true)
+                 discard(active);
+@@ -123,7 +124,7 @@ function createTransport(options) {
+         try {
+             return await withCancellation(signal, async () => {
+                 const response = await send(dispatch, method, signal);
+-                signal?.throwIfAborted();
++                assertActive(signal);
+                 return read(response, method, decode);
+             });
+         }
+@@ -133,6 +134,9 @@ function createTransport(options) {
+                 discard(active);
+             throw error;
+         }
++        finally {
++            link?.dispose?.();
++        }
+     };
+ }
+-export { createTransport, HttpError };
++export { createTransport, HttpError, abortReason, assertActive, linkSignals };
+diff --git a/dist/session.js b/dist/session.js
+index 9613e3e88e4ad05c25282de99cf64cf6745f64c0..5d58938ec84eab120400cba8c60894f75f348172 100644
+--- a/dist/session.js
++++ b/dist/session.js
+@@ -1,10 +1,11 @@
++import { assertActive } from './cancellation.js';
+ /** Share only a pending refresh for one session and one rejected credential. */
+ export function createRefresh(session) {
+     let pending;
+     async function rotate(lifetime) {
+         // Register the rotation before invoking a potentially reentrant refresh callback.
+         await Promise.resolve();
+-        lifetime?.throwIfAborted();
++        assertActive(lifetime);
+         await session.refresh?.();
+     }
+     return async (token) => {
