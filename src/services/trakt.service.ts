@@ -58,6 +58,7 @@ import type { ImagePayload } from '~/models/poster.model';
 import type { RatingEdit } from '~/models/rating-edit.model';
 import type { SettingsAuth, UserSetting } from '~/models/trakt-service.model';
 import type { ProfileSnapshots, SnapshotSource } from '~/services/trakt/profile-snapshots';
+import type { ReadContext, ReadResult } from '~/services/trakt/v2-api';
 
 import { airingWindow, dayKey } from '~/models/calendar-day.model';
 import { matchesMedia, listPage, lists, ratingPage, stats, collectionPage } from '~/models/personal-page.model';
@@ -98,6 +99,10 @@ function readOptions(options: Pick<RequestInit, 'cache'> = {}) {
 type SnapshotResponse = Pick<Response, 'json' | 'text'> & { pagination?: unknown };
 type SnapshotRequest = (options: ReturnType<typeof readOptions>) => CancellablePromise<SnapshotResponse>;
 type DecodeBody = (response: SnapshotResponse) => Promise<unknown>;
+type SnapshotOptions = {
+  decode?: DecodeBody;
+  readV2?: (signal: AbortSignal, context: ReadContext) => Promise<ReadResult<unknown>>;
+};
 
 type PersonalRead<Value extends object> = {
   source: keyof ProfileClients['snapshots'];
@@ -137,7 +142,7 @@ async function loadSnapshot(createRequest: SnapshotRequest, signal: AbortSignal,
 }
 
 /** Bind the initiating session before cache lookup. Only a cache miss needs a live grant. */
-function snapshotRead(owner: ProfileClients, createRequest: SnapshotRequest, decode?: DecodeBody): SnapshotSource {
+function snapshotRead(owner: ProfileClients, createRequest: SnapshotRequest, { decode, readV2 }: SnapshotOptions = {}): SnapshotSource {
   const session = useAuthSettingsStore();
   if (session.user !== owner.account || owner.signal.aborted) throw new ProfileChanged();
   const initial = session.auth?.trakt;
@@ -147,7 +152,14 @@ function snapshotRead(owner: ProfileClients, createRequest: SnapshotRequest, dec
       if (!initial || !session.isAuthenticated || owner.signal.aborted) throw new ProfileChanged();
       renewed = await renewRead(session, initial, signal, owner.signal);
     },
-    load: signal => readSession(() => loadSnapshot(createRequest, signal, decode), signal, { lifetime: owner.signal, session, renewed }),
+    load: async signal => {
+      if (readV2) {
+        const result = await readV2(signal, { session, renewed });
+        if ('data' in result) return result.data;
+        renewed = result.renewed;
+      }
+      return readSession(() => loadSnapshot(createRequest, signal, decode), signal, { lifetime: owner.signal, session, renewed });
+    },
   };
 }
 
@@ -432,13 +444,16 @@ export class TraktService {
   static async history(query: TraktHistoryGetQuery, force?: boolean, signal?: AbortSignal, loaded?: ReadonlySet<HistoryId>) {
     const owner = TraktService.profile;
     const input = snapshotRequest(query);
-    return owner.history.read(
-      input,
-      snapshotRead(owner, options => owner.trakt.sync.history.get(input, options), readHistoryBody),
-      force,
-      signal,
-      loaded,
-    );
+    // The full feed and filtered history use different routes. Never silently drop a filter.
+    const options: SnapshotOptions = { decode: readHistoryBody };
+    if (import.meta.env.VITE_TRAKT_V2_HISTORY === 'true' && !TraktService.isStaging && input.type === undefined && input.id === undefined) {
+      options.readV2 = async (lifetime, context) => {
+        const { readHistory } = await import('./trakt/v2-api');
+        return readHistory(owner, input, lifetime, context);
+      };
+    }
+    const source = snapshotRead(owner, init => owner.trakt.sync.history.get(input, init), options);
+    return owner.history.read(input, source, force, signal, loaded);
   }
 
   static async watchlist(query: TraktWatchlistGetQuery, force?: boolean) {

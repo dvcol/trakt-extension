@@ -185,7 +185,7 @@ pnpmfileChecksum: sha256-PRpLmv9VMkm6lP3AfXpX8i5WFxYHdp8iFRfgz7t+JTc=
 
 patchedDependencies:
   '@dvcol/open-api-fetch-client@1.1.0': f23a1e051a8ddbc63b8e50bc0d5c13982b191ed215cddb5fa9c6a49cc59d8710
-  '@dvcol/trakt-http-client@2.1.0': 34cd5b705ebe3d777d4743425619214550fe7d6a34254adc9b5a402f5334e4f6
+  '@dvcol/trakt-http-client@2.1.0': 3cec0176929c825509e5669e00b75e93ea3e2190d854f2db8cb2e214c98151c0
   core-js-pure@3.52.0: 53508439e2cef5fb34ef7a0af9231c9b1922654e1749033c39e38ba7d21aca4f
 
 importers:
@@ -209,7 +209,7 @@ importers:
         version: 1.7.0
       '@dvcol/trakt-v2':
         specifier: npm:@dvcol/trakt-http-client@2.1.0
-        version: '@dvcol/trakt-http-client@2.1.0(patch_hash=34cd5b705ebe3d777d4743425619214550fe7d6a34254adc9b5a402f5334e4f6)'
+        version: '@dvcol/trakt-http-client@2.1.0(patch_hash=3cec0176929c825509e5669e00b75e93ea3e2190d854f2db8cb2e214c98151c0)'
       '@dvcol/web-extension-utils':
         specifier: 3.5.3
         version: 3.5.3
@@ -7005,7 +7005,7 @@ snapshots:
       '@dvcol/base-http-client': 1.16.2
       '@dvcol/common-utils': 1.34.0
 
-  '@dvcol/trakt-http-client@2.1.0(patch_hash=34cd5b705ebe3d777d4743425619214550fe7d6a34254adc9b5a402f5334e4f6)':
+  '@dvcol/trakt-http-client@2.1.0(patch_hash=3cec0176929c825509e5669e00b75e93ea3e2190d854f2db8cb2e214c98151c0)':
     dependencies:
       '@dvcol/open-api-fetch-client': 1.1.0(patch_hash=f23a1e051a8ddbc63b8e50bc0d5c13982b191ed215cddb5fa9c6a49cc59d8710)
       zod: 4.6.7
