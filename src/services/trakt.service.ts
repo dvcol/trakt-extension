@@ -61,6 +61,7 @@ import type {
 import type { ImagePayload } from '~/models/poster.model';
 import type { SettingsAuth, UserSetting } from '~/models/trakt-service.model';
 
+import { airingWindow, dayKey } from '~/models/calendar-day.model';
 import { watchingSnapshot } from '~/models/watching.model';
 import { ErrorService } from '~/services/error.service';
 import { LoadingBarService } from '~/services/loading-bar.service';
@@ -389,25 +390,29 @@ export class TraktService {
   }
 
   static async calendar(query: TraktCalendarQuery, type: 'movies' | 'shows' = 'shows', variant?: 'new' | 'premieres' | 'finales') {
+    const input = { ...query };
+    if (type === 'shows' && typeof query.start_date === 'string' && query.days !== undefined) {
+      Object.assign(input, airingWindow(query.start_date, query.days));
+    }
     return readSession(async () => {
       return TraktService.readPersonal(async client => {
         if (type === 'movies') {
-          const response = await client.calendars.my.movies.cached(query, readOptions({ cache: 'reload' }));
+          const response = await client.calendars.my.movies.cached(input, readOptions({ cache: 'reload' }));
           return response.json();
         }
         if (variant === 'new') {
-          const response = await client.calendars.my.shows.new.cached(query, readOptions({ cache: 'reload' }));
+          const response = await client.calendars.my.shows.new.cached(input, readOptions({ cache: 'reload' }));
           return response.json();
         }
         if (variant === 'premieres') {
-          const response = await client.calendars.my.shows.premieres.cached(query, readOptions({ cache: 'reload' }));
+          const response = await client.calendars.my.shows.premieres.cached(input, readOptions({ cache: 'reload' }));
           return response.json();
         }
         if (variant === 'finales') {
-          const response = await client.calendars.my.shows.finales.cached(query, readOptions({ cache: 'reload' }));
+          const response = await client.calendars.my.shows.finales.cached(input, readOptions({ cache: 'reload' }));
           return response.json();
         }
-        const response = await client.calendars.my.shows.get.cached(query, readOptions({ cache: 'reload' }));
+        const response = await client.calendars.my.shows.get.cached(input, readOptions({ cache: 'reload' }));
         return response.json();
       });
     });
@@ -615,12 +620,8 @@ export class TraktService {
       query: TmdbDiscoverMovieQuery & TmdbParamPagination = {},
     ): Promise<TmdbPaginatedData<TmdbMovieShort>> => {
       query.region = options?.region ?? query.region;
-      query[`release_date.gte`] = options?.from?.toISOString().split('T').at(0) ?? query[`release_date.gte`];
-      if (!query[`release_date.gte`]) query[`release_date.gte`] = DateUtils.previous(7).toISOString().split('T').at(0);
-      if (!query[`release_date.gte`]) throw new Error('From date is required for movie releases');
-      query[`release_date.lte`] = options?.to?.toISOString().split('T').at(0) ?? query[`release_date.lte`];
-      if (!query[`release_date.lte`]) query[`release_date.lte`] = DateUtils.next(7).toISOString().split('T').at(0);
-      if (!query[`release_date.lte`]) throw new Error('To date is required for movie releases');
+      query['release_date.gte'] = options?.from ? dayKey(options.from) : (query['release_date.gte'] ?? dayKey(DateUtils.previous(7)));
+      query['release_date.lte'] = options?.to ? dayKey(options.to) : (query['release_date.lte'] ?? dayKey(DateUtils.next(7)));
       query.with_release_type = options?.release ?? query.with_release_type;
       if (!query.with_release_type) throw new Error('Release type is required for movie releases');
       const response = await TraktService.tmdbClient.v3.discover.movie.cached(query, undefined, { retention: CacheRetention.Week });

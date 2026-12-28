@@ -12,6 +12,7 @@ import { defineStore, storeToRefs } from 'pinia';
 
 import { computed, reactive, ref, type Ref } from 'vue';
 
+import { releaseDay, validCenter, validWeeks } from '~/models/calendar-day.model';
 import { ListScrollItemType } from '~/models/list-scroll.model';
 import { ErrorService } from '~/services/error.service';
 import { Logger } from '~/services/logger.service';
@@ -44,14 +45,15 @@ const parseData = ({
   startDate: Date;
   endDate: Date;
 }): CalendarItem[] => {
-  return payload?.data.map((movie: TmdbMovieShort) => {
-    // To make sure that re-released are not out of range
-    let _date = new Date(movie.release_date);
-    if (_date < startDate) _date = startDate;
-    if (_date > endDate) _date = endDate;
-    return {
+  const entries: CalendarItem[] = [];
+  payload.data.forEach(movie => {
+    const released = releaseDay(movie?.release_date);
+    if (!released || !Number.isSafeInteger(movie.id) || movie.id < 1) return;
+    // A re-release may carry the original premiere date outside the queried range.
+    const date = new Date(Math.max(startDate.getTime(), Math.min(endDate.getTime(), released.getTime())));
+    const entry = {
       ...movie,
-      date: _date,
+      date,
       type: ListScrollItemType.Movie,
       title: movie.title,
       content: movie.overview,
@@ -61,7 +63,11 @@ const parseData = ({
       }),
       tags: [],
     };
+    entries.push(entry);
   });
+  const skipped = payload.data.length - entries.length;
+  if (skipped) Logger.warn('Skipped invalid movie releases', { count: skipped });
+  return entries;
 };
 
 export const useReleasesStore = defineStore(ReleasesStoreConstants.Store, () => {
@@ -96,6 +102,7 @@ export const useReleasesStore = defineStore(ReleasesStoreConstants.Store, () => 
     });
 
   const clearState = (date?: Date) => {
+    if (date && !validCenter(date, weeks.value)) return;
     if (!date && !savedCenter.value) return;
     releases.value = [];
     savedCenter.value = date;
@@ -108,10 +115,14 @@ export const useReleasesStore = defineStore(ReleasesStoreConstants.Store, () => 
   const restoreState = async () => {
     const restored = await storage.local.get<ReleaseState>(ReleasesStoreConstants.Store);
 
-    if (restored?.weeks) weeks.value = restored.weeks;
+    if (restored && validWeeks(restored.weeks)) {
+      weeks.value = restored.weeks;
+      startCalendar.value = DateUtils.weeks.previous(weeks.value, center.value);
+      endCalendar.value = DateUtils.weeks.next(weeks.value, center.value);
+    }
     if (restored?.region) region.value = restored.region;
     if (restored?.releaseType) releaseType.value = restored.releaseType;
-    if (restored?.center) clearState(new Date(restored.center));
+    if (typeof restored?.center === 'number') clearState(new Date(restored.center));
   };
 
   const getLocaleRegion = () => {

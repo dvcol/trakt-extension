@@ -93,7 +93,7 @@ describe('calendar', () => {
       calendar.mockImplementation(async (_query, type) => (type === 'shows' ? [{ ...episode, first_aired }] : []));
       await useBadgeStore().initBadgeStore();
       await vi.advanceTimersByTimeAsync(1);
-      expect(sendMessage.mock.calls.map(([message]) => message.payload.text)).toStrictEqual(expectedOutcome({ baseline: [''], target: [count] }));
+      expect(sendMessage.mock.calls.map(([message]) => message.payload.text)).toStrictEqual([count]);
     });
 
     it('#209 keeps the badge empty if it is disabled during a calendar read', async () => {
@@ -194,7 +194,7 @@ describe('calendar', () => {
       const store = useCalendarStore();
       await store.fetchCalendar();
       expect(store.calendar.some(row => row.id === 42)).toBeTruthy();
-      expect(store.calendar.at(-1)?.date.toISOString().slice(0, 10)).toBe(expectedOutcome({ baseline: '2027-01-01', target: '2027-01-02' }));
+      expect(store.calendar.at(-1)?.date.toISOString().slice(0, 10)).toBe('2027-01-02');
     });
 
     it('moves a corrected release without leaving a stale occurrence behind', async () => {
@@ -340,33 +340,33 @@ describe('calendar', () => {
         if (error !== limit) throw error;
         outcome = 'exceeded window';
       }
-      expect(outcome).toStrictEqual(expectedOutcome({ baseline: 'exceeded window', target: Array.from({ length: 14 }, (_, index) => index + 1) }));
+      expect(outcome).toStrictEqual(Array.from({ length: 14 }, (_, index) => index + 1));
     });
   });
 
   describe('day boundaries', () => {
-    it.each([
-      { zone: 'America/Los_Angeles', releaseDay: 26, start: '2026-12-20' },
-      { zone: 'Europe/Paris', releaseDay: 27, start: '2026-12-19' },
-    ])('#191 keeps date-only releases and midnight picker days local in $zone', async ({ zone, releaseDay, start }) => {
-      expect.assertions(2);
-      vi.stubEnv('TZ', zone);
-      returnRelease();
-      const [release] = await fetchCalendarData({ start_date: '2026-12-20', days: 14 });
-      expect(release.date.getDate()).toBe(expectedOutcome({ baseline: releaseDay, target: 27 }));
-      const store = useCalendarStore();
-      store.clearState(new Date(2026, 11, 27, 0), false);
-      await store.fetchCalendar();
-      expect(startsFor('movies').at(-1)).toBe(expectedOutcome({ baseline: start, target: '2026-12-20' }));
-    });
+    it.each([{ zone: 'America/Los_Angeles' }, { zone: 'Europe/Paris' }])(
+      '#191 keeps date-only releases and midnight picker days local in $zone',
+      async ({ zone }) => {
+        expect.assertions(2);
+        vi.stubEnv('TZ', zone);
+        returnRelease();
+        const [release] = await fetchCalendarData({ start_date: '2026-12-20', days: 14 });
+        expect(release.date.getDate()).toBe(27);
+        const store = useCalendarStore();
+        store.clearState(new Date(2026, 11, 27, 0), false);
+        await store.fetchCalendar();
+        expect(startsFor('movies').at(-1)).toBe('2026-12-20');
+      },
+    );
 
     describe.each(EDGES)('loading the %s edge', edge => {
       it.each([
-        { transition: 'spring', month: 2, day: 8, hour: 16, spacing: 13 },
-        { transition: 'fall', month: 10, day: 1, hour: 16, spacing: 15 },
-        { transition: 'spring', month: 2, day: 8, hour: 12, spacing: 14 },
-        { transition: 'fall', month: 10, day: 1, hour: 12, spacing: 14 },
-      ])('#191 requests adjacent fortnights across the $transition transition at $hour:30', async ({ month, day, hour, spacing }) => {
+        { transition: 'spring', month: 2, day: 8, hour: 16 },
+        { transition: 'fall', month: 10, day: 1, hour: 16 },
+        { transition: 'spring', month: 2, day: 8, hour: 12 },
+        { transition: 'fall', month: 10, day: 1, hour: 12 },
+      ])('#191 requests adjacent fortnights across the $transition transition at $hour:30', async ({ month, day, hour }) => {
         expect.assertions(3);
         vi.stubEnv('TZ', 'America/Los_Angeles');
         const centerDay = edge === 'start' ? day + 14 : day;
@@ -379,7 +379,7 @@ describe('calendar', () => {
         expect(calendar.mock.calls.map(([query]) => query.days)).toStrictEqual([14, 14, 14, 14]);
         const [first, second] = dates.map(date => Date.parse(String(date)));
         const distance = edge === 'start' ? first - second : second - first;
-        expect(distance / 86400000).toBe(expectedOutcome({ baseline: spacing, target: 14 }));
+        expect(distance / 86400000).toBe(14);
       });
     });
   });
