@@ -145,7 +145,7 @@ describe('history and progress', () => {
     await store.fetchHistory({ page: 2 });
     await nextTick();
     expect(store.history.map(row => row.id)).toStrictEqual([501, 502]);
-    expect(lastPlay.value?.watched_at).toBe(expectedOutcome({ baseline: EARLIER.watched_at, target: LATEST.watched_at }));
+    expect(lastPlay.value?.watched_at).toBe(LATEST.watched_at);
   });
 
   it.each([true, false])('#230 replaces the requested history range with an earlier read pending = %s', async overlapping => {

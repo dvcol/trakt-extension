@@ -1,7 +1,7 @@
 import { TraktApiExtended } from '@dvcol/trakt-http-client/models';
 
 import { defineStore, storeToRefs } from 'pinia';
-import { computed, onScopeDispose, reactive, ref, shallowRef, watch } from 'vue';
+import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue';
 
 import type { TraktHistoryGetQuery } from '@dvcol/trakt-http-client/models';
 
@@ -15,14 +15,28 @@ import { useHistoryPages } from '~/stores/composable/use-history-pages';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
 import { useBelowThreshold, useLoadingPlaceholder, useSearchFilter } from '~/utils/store.utils';
-import { clearProxy } from '~/utils/vue.utils';
 
-type IdDictionary = Record<string, HistoryPlay>;
+/** Compare instants with offsets, preserving precision beyond the milliseconds stored by Date. */
+function playedLater(play: HistoryPlay, current: HistoryPlay) {
+  const difference = Date.parse(play.watched_at) - Date.parse(current.watched_at);
+  if (difference) return difference > 0;
+  const fraction = (timestamp: string) => timestamp.match(/\.(\d+)/u)?.[1].replace(/0+$/u, '') ?? '';
+  const next = fraction(play.watched_at);
+  const previous = fraction(current.watched_at);
+  return next === previous ? play.id > current.id : next > previous;
+}
 
-type HistoryDictionary = {
-  movie?: IdDictionary;
-  episode?: IdDictionary;
-};
+/** Keep all plays in History while indexing only the latest per media type and Trakt ID. */
+function latestPlays(history: readonly HistoryPlay[]) {
+  const plays = { movie: new Map<number, HistoryPlay>(), episode: new Map<number, HistoryPlay>() };
+  history.forEach(play => {
+    const id = play.type === 'movie' ? play.movie.ids.trakt : play.episode.ids.trakt;
+    const index = plays[play.type];
+    const current = index.get(id);
+    if (!current || playedLater(play, current)) index.set(id, play);
+  });
+  return plays;
+}
 
 const HistoryStoreConstants = {
   Store: 'data.history',
@@ -39,7 +53,7 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
   const pageSize = ref(PageSize.p100);
   const loadingPlaceholder = useLoadingPlaceholder<HistoryPlay>(pageSize);
   const { history, pagination, visible, loading, failed, read, reset } = useHistoryPages(user, loadingPlaceholder);
-  const historyDictionary = reactive<HistoryDictionary>({});
+  const latest = computed(() => latestPlays(history.value));
   let ready = false;
   let revision = 0;
   const extended = ref(false);
@@ -83,7 +97,6 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
     reset();
     searchHistory.value = '';
     range.value = undefined;
-    clearProxy(historyDictionary);
   };
 
   watch([user, isAuthenticated], clearState, { flush: 'sync' });
@@ -130,7 +143,7 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
     if (range.value === next) await saveState();
   };
 
-  const getHistory = (id: number, type: HistoryPlay['type']) => computed(() => historyDictionary[type]?.[id]);
+  const getHistory = (id: number, type: HistoryPlay['type']) => computed(() => latest.value[type].get(id));
   const getMovieHistory = (id: number) => getHistory(id, 'movie');
   const getEpisodeHistory = (id: number) => getHistory(id, 'episode');
 
@@ -144,19 +157,6 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
     },
     { flush: 'sync' },
   );
-
-  watch(history, newHistory => {
-    clearProxy(historyDictionary);
-    newHistory?.forEach(h => {
-      if (h.type === 'movie' && 'movie' in h) {
-        if (!historyDictionary.movie) historyDictionary.movie = {};
-        historyDictionary.movie[h.movie.ids.trakt] = h;
-      } else if (h.type === 'episode' && 'episode' in h) {
-        if (!historyDictionary.episode) historyDictionary.episode = {};
-        historyDictionary.episode[h.episode.ids.trakt] = h;
-      }
-    });
-  });
 
   const initHistoryStore = async (signal?: AbortSignal) => {
     if (signal?.aborted) return;
