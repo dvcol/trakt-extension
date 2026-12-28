@@ -15,7 +15,7 @@ import {
 } from '@dvcol/tmdb-http-client/models';
 import { TraktClient } from '@dvcol/trakt-http-client';
 
-import { toExtendedRatings, TraktApiExtended } from '@dvcol/trakt-http-client/models';
+import { toExtendedRatings, TraktApiExtended, TraktRatingType } from '@dvcol/trakt-http-client/models';
 
 import { createTab } from '@dvcol/web-extension-utils/chrome/tabs';
 
@@ -41,6 +41,7 @@ import type {
   TraktMovieExtended,
   TraktPersonExtended,
   TraktRatingRequest,
+  TraktRatingTypes,
   TraktSearch,
   TraktSeasonExtended,
   TraktShowExtended,
@@ -55,10 +56,10 @@ import type { ZodType } from 'zod';
 import type { CalendarQuery, CalendarFeed, CalendarVariant } from '~/models/calendar.model';
 import type { ImagePayload } from '~/models/poster.model';
 import type { SettingsAuth, UserSetting } from '~/models/trakt-service.model';
-import type { SnapshotSource } from '~/services/trakt/profile-snapshots';
+import type { ProfileSnapshots, SnapshotSource } from '~/services/trakt/profile-snapshots';
 
 import { airingWindow, dayKey } from '~/models/calendar-day.model';
-import { matchesMedia, listPage, lists, scores, stats, collectionPage } from '~/models/personal-page.model';
+import { matchesMedia, listPage, lists, ratingPage, stats, collectionPage } from '~/models/personal-page.model';
 import { parseMovieProgress, parseShowProgress } from '~/models/progress-snapshot.model';
 import { watchingSnapshot } from '~/models/watching.model';
 import { ErrorService } from '~/services/error.service';
@@ -93,12 +94,28 @@ type SnapshotRequest = (options: ReturnType<typeof readOptions>) => CancellableP
 
 type PersonalRead<Value extends object> = {
   source: keyof ProfileClients['snapshots'];
+  snapshots?: ProfileSnapshots;
   query: object;
   schema: ZodType<Value>;
+  signal?: AbortSignal;
   request: (client: TraktClient, options: ReturnType<typeof readOptions>) => ReturnType<SnapshotRequest>;
   force?: boolean;
   retention?: number;
 };
+
+type RatingCounts = Partial<Record<TraktRatingTypes, number>>;
+
+// Mixed pages contain every edit. Only interrupt a typed lookup when its feed changed.
+function ratingSnapshots(profile: ProfileClients, counts?: RatingCounts) {
+  const types = Object.values(TraktRatingType).filter(type => !counts || (counts[type] ?? 0) > 0);
+  return types.length ? [profile.snapshots.ratings, ...types.map(type => profile.ratingPages[type])] : [];
+}
+
+async function invalidateRatings(profile: ProfileClients, counts: RatingCounts) {
+  const invalidations = ratingSnapshots(profile, counts).map(snapshot => snapshot.invalidateAfterEdit());
+  const outcomes = await Promise.allSettled(invalidations);
+  if (outcomes.some(result => result.status === 'rejected')) Logger.warn('Failed to invalidate personal ratings');
+}
 
 /** Bind the initiating session before cache lookup. Only a cache miss needs a live grant. */
 function snapshotRead(owner: ProfileClients, createRequest: SnapshotRequest): SnapshotSource {
@@ -195,14 +212,23 @@ export class TraktService {
     if (this.listeners) this.listeners.stop = this.subscribe();
   }
 
-  private static readPersonal<Value extends object>({ source, query, request, schema, force, retention }: PersonalRead<Value>) {
+  private static readPersonal<Value extends object>({
+    source,
+    snapshots,
+    query,
+    request,
+    schema,
+    force,
+    retention,
+    signal: lifetime,
+  }: PersonalRead<Value>) {
     const { profile } = this;
     const session = useAuthSettingsStore();
     if (!session.isAuthenticated || !session.auth?.trakt) throw new ProfileChanged();
     const read = snapshotRead(profile, options => request(profile.trakt, options));
     return readWithDeadline(
       signal =>
-        profile.snapshots[source].read({
+        (snapshots ?? profile.snapshots[source]).read({
           ...read,
           signal,
           key: JSON.stringify(query),
@@ -211,7 +237,7 @@ export class TraktService {
           parse: value => schema.safeParse(value).data,
           error: `Invalid ${source} response`,
         }),
-      profile.signal,
+      lifetime ?? profile.signal,
       15_000,
     );
   }
@@ -795,24 +821,29 @@ export class TraktService {
 
   static ratings = {
     add: async (query: TraktRatingRequest) => {
-      const response = await TraktService.traktClient.sync.ratings.add(query);
-      await TraktService.evict.scores().catch(err => Logger.error('Failed to evict ratings cache', { query, err }));
+      const { profile } = TraktService;
+      const response = await profile.trakt.sync.ratings.add(query);
       const { added, not_found } = await response.json();
+      await invalidateRatings(profile, added);
       if (Object.values(not_found).some(value => value?.length)) throw not_found;
       return added;
     },
     remove: async (query: TraktSyncRequest) => {
-      const response = await TraktService.traktClient.sync.ratings.remove(query);
-      await TraktService.evict.scores().catch(err => Logger.error('Failed to evict ratings cache', { query, err }));
-      return response.json();
+      const { profile } = TraktService;
+      const response = await profile.trakt.sync.ratings.remove(query);
+      const result = await response.json();
+      await invalidateRatings(profile, result.deleted);
+      return result;
     },
 
-    get: async (query: TraktSyncRatingRequest) => {
+    get: async (query: TraktSyncRatingRequest, signal?: AbortSignal) => {
       const input = snapshotRequest(query);
       return TraktService.readPersonal({
         source: 'ratings',
+        snapshots: input.type && input.type !== 'all' ? TraktService.profile.ratingPages[input.type] : undefined,
         query: input,
-        schema: scores.refine(matchesMedia(input.type)),
+        schema: ratingPage(input.type, input.pagination?.page),
+        signal,
         request: (client, options) => client.sync.ratings.get(input, options),
       });
     },
@@ -910,6 +941,7 @@ export class TraktService {
         owner.calendar.clear(),
         owner.history.clear(async () => owner.trakt.clearCache()),
         ...Object.values(owner.snapshots).map(snapshot => snapshot.clear()),
+        ...Object.values(owner.ratingPages).map(snapshot => snapshot.clear()),
       ]);
     },
     simkl: async () => TraktService.simklClient.clearCache(),
@@ -1000,7 +1032,11 @@ export class TraktService {
           TraktService.traktClient.sync.collection.get.cached.evict(),
         ]),
     },
-    scores: () => Promise.all([TraktService.profile.snapshots.ratings.clear(), TraktService.traktClient.sync.ratings.get.cached.evict()]),
+    scores: () =>
+      Promise.all([
+        ...ratingSnapshots(TraktService.profile).map(snapshot => snapshot.clear()),
+        TraktService.traktClient.sync.ratings.get.cached.evict(),
+      ]),
     ratings: () =>
       Promise.all([
         TraktService.evict.scores(),
