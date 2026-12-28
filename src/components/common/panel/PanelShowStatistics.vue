@@ -24,6 +24,7 @@ import {
 } from '~/models/source.model';
 import { Logger } from '~/services/logger.service';
 import { ResolveExternalLinks } from '~/settings/external.links';
+import { usePublicRating } from '~/stores/composable/use-public-rating';
 import { useRatingsStore } from '~/stores/data/ratings.store';
 
 import { useShowStore } from '~/stores/data/show.store';
@@ -59,15 +60,8 @@ const { mode, episode, season, show } = toRefs(props);
 const { getShowLoading, getSeasonsLoading, getEpisodesLoading } = useShowStore();
 
 const ratingsStore = useRatingsStore();
-const {
-  loadRatings,
-  getRatings,
-  fetchRating,
-  getRating,
-  getLoading,
-  addRating,
-  removeRating,
-} = ratingsStore;
+const { loadRatings, getRatings, getRating, getLoading, addRating, removeRating } =
+  ratingsStore;
 
 const { enableRatings } = useExtensionSettingsStoreRefs();
 
@@ -229,7 +223,14 @@ const ratings = computed<RatingItem[]>(() => {
         votes: votes.value,
         rating: rating.value,
         url: ratingUrl.value,
-        loading: ratingLoading.value,
+        loading:
+          ratingLoading.value ||
+          (!!showId.value &&
+            getLoading(rType.value, {
+              id: showId.value,
+              season: seasonNb.value,
+              episode: episodeNb.value,
+            })),
       },
     });
   }
@@ -313,18 +314,13 @@ onMounted(() => {
     },
     { immediate: true },
   );
-  watch(
-    [showId, seasonNb, episodeNb, rType, enableRatings],
-    () => {
-      if (!showId.value || !enableRatings.value) return;
-      fetchRating(rType.value, {
-        id: showId.value,
-        season: seasonNb.value,
-        episode: episodeNb.value,
-      }).catch(() => Logger.debug('Public rating unavailable'));
-    },
-    { immediate: true },
-  );
+  usePublicRating(() => {
+    if (!showId.value || !enableRatings.value) return;
+    return {
+      type: rType.value,
+      query: { id: showId.value, season: seasonNb.value, episode: episodeNb.value },
+    };
+  });
 });
 </script>
 

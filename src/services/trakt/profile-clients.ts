@@ -59,6 +59,7 @@ export class ProfileClients {
       collaborations: new ProfileSnapshots(this, 'collaborations'),
       listItems: new ProfileSnapshots(this, 'list-items'),
       ratings: new ProfileSnapshots(this, 'ratings'),
+      publicRatings: new ProfileSnapshots(this, 'public-ratings'),
       stats: new ProfileSnapshots(this, 'stats'),
       watchedMovies: new ProfileSnapshots(this, 'movie-watched'),
       collectedMovies: new ProfileSnapshots(this, 'movie-collected'),
