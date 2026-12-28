@@ -1,7 +1,7 @@
 import { createPinia, disposePinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { deferred, expectedOutcome, MOVIE, requestProfile } from './fixtures';
+import { deferred, MOVIE, requestProfile } from './fixtures';
 
 import type { Pinia } from 'pinia';
 
@@ -254,38 +254,45 @@ describe('session persistence and request ownership', () => {
       await vi.advanceTimersByTimeAsync(500);
     } finally {
       pending.resolve(historyPage(501));
-      await original;
     }
+    const completion = await original.then(
+      () => 'success',
+      (error: unknown) => {
+        if (!(error instanceof DOMException)) throw error;
+        return error.name;
+      },
+    );
     await vi.advanceTimersByTimeAsync(500);
-    return history;
+    return { history, completion };
   }
 
   it('reuses the history page for a second read by the same profile', async () => {
-    expect.assertions(2);
-    const history = await completePendingRead('stay');
+    expect.assertions(3);
+    const { history, completion } = await completePendingRead('stay');
+    expect(completion).toBe('success');
     const page = await history();
     expect(page.data[0]?.id).toBe(501);
     expect(transport.mock.calls.map(requestProfile)).toStrictEqual(['first']);
   });
 
   it('#222 never serves a cached history page from a different profile', async () => {
-    expect.assertions(2);
-    const history = await completePendingRead('switch');
+    expect.assertions(3);
+    const { history, completion } = await completePendingRead('switch');
+    expect(completion).toBe('AbortError');
     const page = await history();
     expect(useAuthSettingsStore().user).toBe('second');
-    expect({ profiles: transport.mock.calls.map(requestProfile), play: page.data[0]?.id }).toStrictEqual(
-      expectedOutcome({
-        baseline: { profiles: ['first'], play: 501 },
-        target: { profiles: ['first', 'second'], play: 502 },
-      }),
-    );
+    expect({ profiles: transport.mock.calls.map(requestProfile), play: page.data[0]?.id }).toStrictEqual({
+      profiles: ['first', 'second'],
+      play: 502,
+    });
   });
 
   it('#222 cannot recreate a logged-out history cache on a late response', async () => {
-    expect.assertions(2);
-    await completePendingRead('logout');
-    const entries = await storage.local.getAll<Record<string, unknown>>('^trakt-cache-first:');
+    expect.assertions(3);
+    const { completion } = await completePendingRead('logout');
+    expect(completion).toBe('AbortError');
+    const entries = await storage.local.getAll<Record<string, unknown>>('^trakt-(?:cache|profile)');
     expect(transport).toHaveBeenCalledTimes(1);
-    expect(Object.keys(entries)).toHaveLength(expectedOutcome({ baseline: 1, target: 0 }));
+    expect(Object.keys(entries)).toHaveLength(0);
   });
 });
