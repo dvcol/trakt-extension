@@ -79,7 +79,7 @@ const props = defineProps({
     default: 1,
   },
   scrollIntoView: {
-    type: Array as PropType<ListScrollItem['id'][]>,
+    type: Array as PropType<ListScrollItem['key'][]>,
     required: false,
   },
   scrollThreshold: {
@@ -306,7 +306,7 @@ const listPaddingBottom = computed(() => {
         </slot>
         <ListItem
           v-else
-          :key="item.id"
+          :key="item.key"
           :item="item"
           :height="listOptions?.itemSize ?? defaultSize"
           :size="items.length"
@@ -317,7 +317,7 @@ const listPaddingBottom = computed(() => {
           :poster-type="overridePanelType"
           :content-height="contentHeight"
           :hover="hoverDate === item.date?.current?.toDateString()"
-          :scroll-into-view="scrollIntoView?.includes(item.id)"
+          :scroll-into-view="scrollIntoView?.includes(item.key)"
           :show-progress="showProgress"
           :show-played="showPlayed"
           :show-collected="showCollected"

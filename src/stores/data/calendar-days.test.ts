@@ -4,10 +4,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fetchCalendarData } from './calendar.store';
 import { useReleasesStore } from './releases.store';
 
+import { computeNewArray } from '~/components/common/list/use-list-scroll';
+
 import { airingTime, airingWindow, dayKey, releaseDay, validCenter, validWeeks } from '~/models/calendar-day.model';
 import { spaceDate } from '~/stores/composable/use-calendar';
 
 const { calendar, releases, warn, read } = vi.hoisted(() => ({ calendar: vi.fn(), releases: vi.fn(), warn: vi.fn(), read: vi.fn() }));
+vi.mock('~/components/common/panel/use-panel-item', () => ({}));
+vi.mock('~/services/router.service', () => ({}));
+vi.mock('~/stores/settings/links.store', () => ({ useLinksStore: () => ({ getLinks: () => [], getAlias: () => '' }) }));
 vi.mock('~/services/trakt.service', () => ({ TraktService: { calendar, releases: { movie: releases } } }));
 vi.mock('~/services/logger.service', () => ({ Logger: { warn, debug: vi.fn(), error: vi.fn() } }));
 vi.mock('~/services/error.service', () => ({ ErrorService: { registerDictionary: vi.fn() } }));
@@ -101,6 +106,27 @@ describe('calendar day projection', () => {
     const page = spaceDate([{ id: 1, date: startDate }], { startDate, endDate, days: 14 });
     expect(page).toHaveLength(14);
     expect(page.map(row => row.date.getDate())).toStrictEqual(Array.from({ length: 14 }, (_, index) => index + 1));
+  });
+
+  it.each(['start', 'end'] as const)('keeps all release days on %s when a premiere also appears in another window', async edge => {
+    expect.assertions(5);
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 27, 12));
+    read.mockResolvedValueOnce({ region: { iso_3166_1: 'US' }, weeks: 1 });
+    const old = { id: 42, title: 'Classic', release_date: '1996-12-01' };
+    const recent = { id: 21, title: 'New', release_date: '2026-12-27' };
+    releases.mockResolvedValueOnce({ data: [old, recent] }).mockResolvedValueOnce({ data: [old, recent, old] });
+    const store = useReleasesStore();
+    await store.restoreState();
+    await store.fetchReleases();
+    const first = computeNewArray(store.releases, 'date');
+    await store.fetchReleases(edge);
+    const rows = computeNewArray(store.releases, 'date');
+    expect(new Set(rows.map(row => row.date?.current.toDateString())).size).toBe(28);
+    expect(rows.findIndex(row => row.key === first[0].key)).toBe(edge === 'start' ? 14 : 0);
+    expect(rows.filter(row => row.id === 42)).toHaveLength(2);
+    expect(rows.find(row => row.key === first[7].key)?.date?.current.getDate()).toBe(27);
+    expect(new Set(rows.map(row => row.key)).size).toBe(rows.length);
   });
 
   it('skips bad release dates while retaining the last day of the TMDB window', async () => {
