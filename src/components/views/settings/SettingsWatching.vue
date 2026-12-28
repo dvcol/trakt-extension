@@ -1,17 +1,18 @@
 <script lang="ts" setup>
 import { toSnakeCase } from '@dvcol/common-utils/common/string';
-import { NSelect, NSwitch } from 'naive-ui';
+import { NButton, NSelect, NSwitch } from 'naive-ui';
 
 import { ref } from 'vue';
 
 import SettingsFormItem from '~/components/views/settings/SettingsFormItem.vue';
 import { PollingIntervals } from '~/models/polling.model';
-import { useWatchingStoreRefs } from '~/stores/data/watching.store';
+import { useWatchingStore, useWatchingStoreRefs } from '~/stores/data/watching.store';
 import { useI18n } from '~/utils/i18n.utils';
 
 const i18n = useI18n('settings', 'watching');
 
-const { polling, override } = useWatchingStoreRefs();
+const { polling, override, overrideSaveFailed } = useWatchingStoreRefs();
+const { retryOverride } = useWatchingStore();
 
 const options = Object.entries(PollingIntervals).map(([key, value]) => ({
   label: i18n(toSnakeCase(key), 'common', 'polling', 'interval'),
@@ -40,6 +41,10 @@ const container = ref();
         <template #unchecked>{{ i18n('off', 'common', 'button') }}</template>
       </NSwitch>
     </SettingsFormItem>
+    <div v-if="overrideSaveFailed" role="alert">
+      {{ i18n('override_failed') }}
+      <NButton size="small" @click="retryOverride">{{ i18n('save_off') }}</NButton>
+    </div>
   </div>
 </template>
 

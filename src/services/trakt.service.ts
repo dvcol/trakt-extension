@@ -74,7 +74,7 @@ import { removeViewing } from '~/services/trakt/history-removal';
 import { checkProfile, clearProfileCache, ProfileChanged, readProfile, removeLegacyCaches } from '~/services/trakt/profile-cache';
 import { ProfileClients } from '~/services/trakt/profile-clients';
 import { SnapshotInvalidated } from '~/services/trakt/profile-snapshots';
-import { snapshotRequest } from '~/services/trakt/profile-trakt-client';
+import { isCheckinConflict, MANAGED_CHECKIN, snapshotRequest } from '~/services/trakt/profile-trakt-client';
 import { isSessionRejection, readSession, renewRead } from '~/services/trakt/session-read';
 import { DeviceClient, exchangeToken } from '~/services/trakt/token';
 import { readViewingBody } from '~/services/trakt/viewing-body';
@@ -342,7 +342,7 @@ export class TraktService {
 
   static async loadingBar<T>(
     query: Promise<T> | CancellablePromise<T>,
-    { sessionRead, signal }: { sessionRead?: boolean; signal?: AbortSignal } = {},
+    { sessionRead, checkin, signal }: { sessionRead?: boolean; checkin?: boolean; signal?: AbortSignal } = {},
   ) {
     const { loadingHysteresis } = useExtensionSettingsStore();
     if (loadingHysteresis >= 0) LoadingBarService.start(loadingHysteresis);
@@ -350,7 +350,12 @@ export class TraktService {
       await query;
       if (loadingHysteresis >= 0) LoadingBarService.finish();
     } catch (error) {
-      if (signal?.aborted || ('signal' in query && query.signal.aborted) || (sessionRead && isSessionRejection(error))) {
+      if (
+        signal?.aborted ||
+        ('signal' in query && query.signal.aborted) ||
+        (sessionRead && isSessionRejection(error)) ||
+        (checkin && isCheckinConflict(error))
+      ) {
         if (loadingHysteresis >= 0) LoadingBarService.finish();
         return;
       }
@@ -379,7 +384,8 @@ export class TraktService {
       }),
       this.traktClient.onCall(async call => {
         Logger.debug('TraktClient.onCall');
-        await this.loadingBar(call.query, { signal, sessionRead: !!call.request.init && MANAGED_READ in call.request.init });
+        const { init } = call.request;
+        await this.loadingBar(call.query, { signal, sessionRead: !!init && MANAGED_READ in init, checkin: !!init && MANAGED_CHECKIN in init });
       }),
       this.simklClient.onAuthChange(async () => {
         Logger.debug('SimklClient.onAuthChange');
@@ -865,7 +871,7 @@ export class TraktService {
       const input = snapshotRequest(query);
       let sent = false;
       try {
-        await readWithDeadline(
+        return await readWithDeadline(
           signal =>
             owner.trakt.startViewing(input, signal, async send => {
               await checkProfile(owner, { requireSaved: true });
@@ -895,10 +901,17 @@ export class TraktService {
               if (signal.aborted || owner.signal.aborted || account !== owner.account || !current()) return;
               const latest = await TraktService.checkin.watching(account, undefined, signal);
               if (!matchesViewing(target, latest)) return;
+              const dispatch = async () => {
+                await checkProfile(owner, { requireSaved: true });
+                if (signal.aborted || owner.signal.aborted || !current()) return;
+                sent = true;
+                // Keep the lock only through dispatch. Network time must never block a preference edit.
+                return { response: send() };
+              };
+              if (!confirmation.withReplacement) return (await dispatch())?.response;
+              // A profile may have changed during the GET, or while waiting for an earlier switch edit.
               await checkProfile(owner, { requireSaved: true });
-              if (signal.aborted || owner.signal.aborted || !current()) return;
-              sent = true;
-              return send();
+              return (await confirmation.withReplacement(signal, dispatch))?.response;
             }),
           owner.signal,
           15000,
