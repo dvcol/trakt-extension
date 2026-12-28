@@ -9,23 +9,28 @@ function isSessionRejection(error: unknown) {
 }
 
 /** Hiding a tab stops its wait. Other reads still need the same rotation to finish and save. */
-async function waitForRenewal(task: Promise<void>, signal?: AbortSignal) {
-  if (!signal) return task;
-  let cancel: (() => void) | undefined;
+async function waitForRenewal(task: Promise<void>, ...sources: (AbortSignal | undefined)[]) {
+  const signals = sources.filter((source): source is AbortSignal => !!source);
+  if (!signals.length) return task;
+  let cancel: () => void;
   const cancelled = new Promise<never>((_, reject) => {
     cancel = () => reject(new DOMException('Session read cancelled', 'AbortError'));
-    if (signal.aborted) cancel();
-    else signal.addEventListener('abort', cancel, { once: true });
+    if (signals.some(signal => signal.aborted)) cancel();
+    else signals.forEach(signal => signal.addEventListener('abort', cancel, { once: true }));
   });
   try {
     await Promise.race([task, cancelled]);
   } finally {
-    if (cancel) signal.removeEventListener('abort', cancel);
+    signals.forEach(signal => signal.removeEventListener('abort', cancel));
   }
 }
 
 /** Only v1 foreground reads use this retry. Writes and clients with their own retry policy must never enter it. */
-async function readSession<Result>(read: () => Promise<Result>, signal?: AbortSignal): Promise<Result> {
+async function readSession<Result>(
+  read: () => Promise<Result>,
+  signal?: AbortSignal,
+  { renewed, lifetime }: { renewed?: boolean; lifetime?: AbortSignal } = {},
+): Promise<Result> {
   const session = useAuthSettingsStore();
   const current = session.sessionOwner(signal);
   const grant = () => {
@@ -35,7 +40,7 @@ async function readSession<Result>(read: () => Promise<Result>, signal?: AbortSi
   };
 
   const initial = grant();
-  if (!expired(initial)) {
+  if (!renewed && !expired(initial)) {
     try {
       const result = await read();
       grant();
@@ -44,7 +49,7 @@ async function readSession<Result>(read: () => Promise<Result>, signal?: AbortSi
       if (!current() || !isSessionRejection(error)) throw error;
     }
   }
-  await waitForRenewal(session.renewSession(initial), signal);
+  if (!renewed) await waitForRenewal(session.renewSession(initial), signal, lifetime);
   const rotated = grant();
   try {
     const result = await read();
@@ -56,4 +61,4 @@ async function readSession<Result>(read: () => Promise<Result>, signal?: AbortSi
   }
 }
 
-export { isSessionRejection, readSession };
+export { isSessionRejection, readSession, waitForRenewal };
