@@ -13,7 +13,7 @@ const config: OxlintConfig = defineOxlintConfig({
     'env.d.ts',
     'vitest.setup.ts',
     'vite.config.ts',
-    '.eslintrc.cjs',
+    'eslint.config.js',
   ],
   // Integration suites share the command fixture and read the project's own package metadata.
   overrides: [{ files: ['test/**/*.ts'], rules: { 'import/no-relative-parent-imports': 'off' } }],

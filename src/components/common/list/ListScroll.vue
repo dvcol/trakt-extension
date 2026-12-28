@@ -138,9 +138,9 @@ const emits = defineEmits<{
   (e: 'onScrollOutOfView', event: { item: ListScrollItem; ref?: HTMLDivElement }): void;
 }>();
 
-defineExpose({
-  list: listRef,
-});
+// Listeners keep the live reference as the virtual list mounts and unmounts.
+const listApi = { list: listRef };
+defineExpose(listApi);
 
 const {
   items,
@@ -179,10 +179,10 @@ const onScrollHandler = async (e: Event) => {
   if (scrollHeight === clientHeight) return;
   if (!scrollTop || scrollTop < scrollBoundarySize.value) {
     scrolled.value = false;
-    return emits('onScrollTop', listRef);
+    return emits('onScrollTop', listApi.list);
   }
   if (!scrolled.value && scrollTop > scrollThreshold.value) {
-    emits('onScroll', listRef);
+    emits('onScroll', listApi.list);
     scrolled.value = true;
   }
   const scrollBottom = scrollTop + clientHeight + scrollBoundarySize.value;
@@ -190,11 +190,11 @@ const onScrollHandler = async (e: Event) => {
   if (pagination?.value && pagination?.value?.page === pagination?.value?.pageCount) {
     return;
   }
-  return emits('onScrollBottom', listRef);
+  return emits('onScrollBottom', listApi.list);
 };
 
 const onUpdatedHandler = () => {
-  return emits('onUpdated', listRef);
+  return emits('onUpdated', listApi.list);
 };
 
 const hoverDate = ref<string>();

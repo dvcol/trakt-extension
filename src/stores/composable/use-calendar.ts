@@ -182,7 +182,6 @@ export const useCalendar = ({
       top: currentScrollTop + (list.value.findIndex(item => item.id === first.id) - placeholder) * itemSize,
       debounce: true,
     });
-    placeholder = 0;
   };
 
   const onScrollBottom = async () => {
