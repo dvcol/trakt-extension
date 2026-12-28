@@ -5,9 +5,8 @@ import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue';
 
 import type { TraktHistoryGetQuery } from '@dvcol/trakt-http-client/models';
 
+import type { HistoryPlay } from '~/models/history-page.model';
 import type { HistoryDays, HistoryRange, HistoryTimes, SavedHistoryRange } from '~/models/history-range.model';
-
-import { comparePlayTime, type HistoryPlay } from '~/models/history-page.model';
 
 import { dayRange, exactRange, restoreRange } from '~/models/history-range.model';
 import { PageSize } from '~/models/page-size.model';
@@ -17,10 +16,11 @@ import { useHistoryPages } from '~/stores/composable/use-history-pages';
 import { useHistoryRemoval } from '~/stores/composable/use-history-removal';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
+import { compareInstants } from '~/utils/date.utils';
 import { useBelowThreshold, useLoadingPlaceholder, useSearchFilter } from '~/utils/store.utils';
 
 function playedLater(play: HistoryPlay, current: HistoryPlay) {
-  const difference = comparePlayTime(play.watched_at, current.watched_at);
+  const difference = compareInstants(play.watched_at, current.watched_at);
   if (difference) return difference > 0;
   const candidate = String(play.id);
   const existing = String(current.id);

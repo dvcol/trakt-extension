@@ -356,11 +356,11 @@ describe('opt-in Trakt reads', () => {
     await useAuthSettingsStore().setAuth({ trakt: { access_token: 'legacy', refresh_token: 'old', expires: Date.now() + 3600000 } });
     const controller = new AbortController();
     const started = Promise.withResolvers<AbortSignal>();
-    const gate = Promise.withResolvers<unknown>();
+    const gate = Promise.withResolvers<string>();
     transport.mockImplementationOnce(async (input, init) => {
       const { signal } = new Request(input, init);
       const response = Response.json(activity);
-      vi.spyOn(response, 'json').mockImplementationOnce(() => {
+      vi.spyOn(response, mode === 'watching' ? 'text' : 'json').mockImplementationOnce(() => {
         started.resolve(signal);
         signal.addEventListener('abort', () => gate.reject(new DOMException('Aborted', 'AbortError')), { once: true });
         return gate.promise;
@@ -371,7 +371,7 @@ describe('opt-in Trakt reads', () => {
     const settled = Promise.allSettled([read]);
     const request = await started.promise;
     controller.abort();
-    gate.resolve(activity);
+    gate.resolve(JSON.stringify(activity));
     await expect(settled).resolves.toMatchObject([{ status: 'rejected', reason: { name: 'AbortError' } }]);
     expect(request.aborted).toBeTruthy();
   });

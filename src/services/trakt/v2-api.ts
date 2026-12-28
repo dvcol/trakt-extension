@@ -1,9 +1,9 @@
 import { createTraktApi, HttpError } from '@dvcol/trakt-v2';
 
 import { expired, type Grant } from './grant-store';
-import { readHistoryBody } from './history-cache';
 import { renewRead } from './session-read';
 import { IncompleteGrant, projectGrant, providerSnapshot } from './v2-session';
+import { readViewingBody } from './viewing-body';
 
 import type { SubmitOnce } from './history-removal';
 import type { ProfileClients } from './profile-clients';
@@ -28,7 +28,7 @@ async function read<Result>(
   owner: ProfileClients,
   signal: AbortSignal | undefined,
   request: (client: ReturnType<typeof createTraktApi>) => Promise<Result>,
-  context?: ReadContext & { decode?: (response: Response) => Promise<unknown> },
+  context?: Partial<ReadContext> & { decode?: (response: Response) => Promise<unknown> },
 ): Promise<ReadResult<Result>> {
   const auth = context?.session ?? useAuthSettingsStore();
   const current = keepActiveView(() => auth.sessionOwner(owner.signal));
@@ -103,13 +103,18 @@ function readActivity(owner: ProfileClients, signal?: AbortSignal) {
 
 /** An empty check-in clears the previous item. A malformed response must leave it untouched. */
 function readWatching(owner: ProfileClients, id: string, extended?: boolean, signal?: AbortSignal) {
-  return read(owner, signal, async client => {
-    const params = extended ? { extended: 'full' } : undefined;
-    const response = await client.users.watching(id, params, { signal });
-    if (response.status === 204) return;
-    if (response.status !== 200) throw new Error('Unexpected Trakt watching status');
-    return watchingSnapshot.parse(response.data);
-  });
+  return read(
+    owner,
+    signal,
+    async client => {
+      const params = extended ? { extended: 'full' } : undefined;
+      const response = await client.users.watching(id, params, { signal, cache: 'no-store' });
+      if (response.status === 204) return;
+      if (response.status !== 200) throw new Error('Unexpected Trakt watching status');
+      return watchingSnapshot.parse(response.data);
+    },
+    { decode: readViewingBody },
+  );
 }
 
 function readCalendar(owner: ProfileClients, query: CalendarQuery, type: CalendarFeed, lifetime: AbortSignal, variant?: CalendarVariant) {
@@ -173,7 +178,7 @@ function readHistory(owner: ProfileClients, query: TraktHistoryGetQuery, signal:
       if (response.status !== 200) throw new Error('Unexpected Trakt history status');
       return { data: response.data, pagination: pagination(response.headers, !!query.pagination) };
     },
-    { ...context, decode: readHistoryBody },
+    { ...context, decode: readViewingBody },
   );
 }
 

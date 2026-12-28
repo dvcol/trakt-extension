@@ -254,7 +254,7 @@ export default defineConfig(
   // The legacy preset registered accessibility without any active rules.
   // Only warn for existing findings in these components. New components use the recommended errors.
   {
-    files: ['src/components/common/buttons/AnchorLink.vue', 'src/components/views/checkin/CheckinComponent.vue'],
+    files: ['src/components/common/buttons/AnchorLink.vue'],
     rules: { 'vuejs-accessibility/click-events-have-key-events': 'warn', 'vuejs-accessibility/no-static-element-interactions': 'warn' },
   },
   {

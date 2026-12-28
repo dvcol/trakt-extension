@@ -1,16 +1,18 @@
 import { useDialog } from 'naive-ui';
 
-import { computed, onActivated, onBeforeMount, onDeactivated, ref, watch } from 'vue';
+import { computed, onActivated, onBeforeMount, onDeactivated, onScopeDispose, ref, watch } from 'vue';
 
 import type { TraktApiIds, TraktCheckinRequest } from '@dvcol/trakt-http-client/models';
 import type { Ref } from 'vue';
 import type { Watching } from '~/models/watching.model';
 
 import { isEpisodeOrMovie } from '~/models/list-scroll.model';
+import { matchesViewing, viewingMatch, viewingTarget } from '~/models/watching.model';
 import { NotificationService } from '~/services/notification.service';
 import { useMovieStore } from '~/stores/data/movie.store';
 import { useShowStore } from '~/stores/data/show.store';
 import { useWatchingStore } from '~/stores/data/watching.store';
+import { useAuthSettingsStore } from '~/stores/settings/auth.store';
 import { useI18n } from '~/utils/i18n.utils';
 
 export const isWatchingMovie = (watching: Watching): watching is Extract<Watching, { type: 'movie' }> => watching.type === 'movie';
@@ -79,13 +81,16 @@ export type CheckinQuery<T extends 'episode' | 'movie' = 'episode' | 'movie'> = 
   ids?: Pick<TraktApiIds, 'trakt'> & Partial<TraktApiIds>;
   type: T;
   showId?: string | number;
+  seasonNumber?: number;
+  episodeNumber?: number;
 };
 
 export const isEpisodeQuery = (query: CheckinQuery<'episode' | 'movie'>): query is CheckinQuery<'episode'> => query.type === 'episode';
 export const isMovieQuery = (query: CheckinQuery<'episode' | 'movie'>): query is CheckinQuery<'movie'> => query.type === 'movie';
 
-export const useCancelWatching = (action: Watching['action'] = 'checkin') => {
-  const { cancel, checkin } = useWatchingStore();
+export const useCancelWatching = () => {
+  const store = useWatchingStore();
+  const auth = useAuthSettingsStore();
   const { fetchShowProgress } = useShowStore();
   const { fetchMovieWatched } = useMovieStore();
 
@@ -97,47 +102,84 @@ export const useCancelWatching = (action: Watching['action'] = 'checkin') => {
 
   const i18n = useI18n('watching');
   const dialog = useDialog();
-  const onCancel = <T extends 'episode' | 'movie'>(query: CheckinQuery<T>) =>
-    new Promise<unknown>(resolve => {
-      dialog.error({
-        title: i18n(`dialog_cancel_${action ?? 'checkin'}`),
-        content: i18n('dialog_cancel_content'),
-        positiveText: i18n('yes', 'common', 'button'),
-        negativeText: i18n('no', 'common', 'button'),
-        bordered: false,
-        style: {
-          width: '20rem',
-          background: 'var(--bg-black-80)',
-          backdropFilter: 'blur(var(--bg-blur-4))',
-          whiteSpace: 'pre-line',
-        },
-        positiveButtonProps: {
-          quaternary: true,
-          type: 'success',
-          ghost: false,
+  let dismiss: (() => void) | undefined;
+  onScopeDispose(() => dismiss?.());
+
+  /** Keep the guard active through any wait between a positive click and the actual DELETE. */
+  const onCancel = async (query: CheckinQuery) => {
+    if (!store.watching || !auth.isAuthenticated || store.loading) return false;
+    if (viewingMatch(store.watching, query) !== 'current') return false;
+    const target = viewingTarget(store.watching);
+    const account = auth.user;
+    const owner = auth.sessionOwner();
+    const ownsSession = () => owner() && auth.isAuthenticated;
+    let stale = false;
+    const current = () => !stale && ownsSession() && matchesViewing(target, store.watching);
+    if (!current()) return false;
+    dismiss?.();
+
+    let close: (() => void) | undefined;
+    function invalidate() {
+      stale = true;
+      close?.();
+    }
+    dismiss = invalidate;
+    const stop = watch(current, invalidate, { flush: 'sync' });
+    try {
+      const confirmed = await new Promise<boolean>(resolve => {
+        const prompt = dialog.error({
+          title: i18n(`dialog_cancel_${target.action}`),
+          content: i18n('dialog_cancel_content'),
+          positiveText: i18n('yes', 'common', 'button'),
+          negativeText: i18n('no', 'common', 'button'),
           bordered: false,
-        },
-        negativeButtonProps: {
-          quaternary: true,
-          type: 'error',
-          ghost: false,
-          bordered: false,
-        },
-        closable: false,
-        onPositiveClick: async () => {
-          await cancel();
-          await onReset(query);
-          resolve(true);
-        },
-        onNegativeClick: () => resolve(false),
-        onMaskClick: () => resolve(false),
+          style: {
+            width: '20rem',
+            background: 'var(--bg-black-80)',
+            backdropFilter: 'blur(var(--bg-blur-4))',
+            whiteSpace: 'pre-line',
+          },
+          positiveButtonProps: {
+            quaternary: true,
+            type: 'success',
+            ghost: false,
+            bordered: false,
+          },
+          negativeButtonProps: {
+            quaternary: true,
+            type: 'error',
+            ghost: false,
+            bordered: false,
+          },
+          closable: false,
+          onPositiveClick: () => resolve(true),
+          onNegativeClick: () => resolve(false),
+          onMaskClick: () => resolve(false),
+          onEsc: () => resolve(false),
+          onAfterLeave: () => resolve(false),
+        });
+        close = () => {
+          resolve(false);
+          prompt.destroy();
+        };
       });
-    });
+      close = undefined;
+      if (!confirmed || !current() || store.loading) return false;
+      const cancelled = await store.cancel({ account, target, ownsSession, current });
+      if (!cancelled || !ownsSession()) return false;
+      await onReset({ type: target.type, ids: { trakt: target.id }, showId: target.showId });
+      return true;
+    } finally {
+      stop();
+      if (dismiss === invalidate) dismiss = undefined;
+    }
+  };
 
   const onCheckin = async <T extends 'episode' | 'movie'>(query: CheckinQuery<T>, before?: () => void) => {
+    if (viewingMatch(store.watching, query) === 'conflict') return false;
     if (!query.ids) return NotificationService.error(i18n('checkin_failed', 'watching'), new Error(`Missing ${query.type} id`));
     before?.();
-    await checkin({ [query.type]: { ids: query.ids } } as unknown as TraktCheckinRequest);
+    await store.checkin({ [query.type]: { ids: query.ids } } as unknown as TraktCheckinRequest);
     return onReset(query);
   };
   return { cancel: onCancel, checkin: onCheckin };
