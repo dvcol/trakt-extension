@@ -1,9 +1,9 @@
 import { DateUtils } from '@dvcol/common-utils/common/date';
-import { TraktApiExtended, type TraktCalendarMovie, type TraktCalendarQuery, type TraktCalendarShow } from '@dvcol/trakt-http-client/models';
 import { defineStore, storeToRefs } from 'pinia';
 import { computed, reactive, ref, type Ref } from 'vue';
 
-import { airingTime, dayKey, episodeIndex, releaseDay, validCenter, validWeeks } from '~/models/calendar-day.model';
+import { dayKey, validCenter, validWeeks } from '~/models/calendar-day.model';
+import { parseCalendar, type CalendarQuery, type CalendarEvent } from '~/models/calendar.model';
 import { ListScrollItemType } from '~/models/list-scroll.model';
 import { ErrorService } from '~/services/error.service';
 import { Logger } from '~/services/logger.service';
@@ -27,26 +27,11 @@ type CalendarState = {
   extended?: boolean;
 };
 
-export const fetchCalendarData = async (query: TraktCalendarQuery): Promise<CalendarItem[]> => {
+export const fetchCalendarData = async (query: CalendarQuery): Promise<CalendarEvent[]> => {
   const [shows, movies] = await Promise.all([TraktService.calendar(query, 'shows'), TraktService.calendar(query, 'movies')]);
-  const items: CalendarItem[] = [];
-  (shows as TraktCalendarShow[]).forEach(show => {
-    const date = airingTime(show?.first_aired);
-    const id = show?.episode?.ids?.trakt;
-    const series = show?.show?.ids?.trakt;
-    if (!date || !Number.isSafeInteger(id) || id < 1 || !Number.isSafeInteger(series) || series < 1) return;
-    if (!episodeIndex(show.episode.season) || !episodeIndex(show.episode.number)) return;
-    items.push({ ...show, id, date });
-  });
-  (movies as TraktCalendarMovie[]).forEach(movie => {
-    const date = releaseDay(movie?.released);
-    const id = movie?.movie?.ids?.trakt;
-    if (!date || !Number.isSafeInteger(id) || id < 1) return;
-    items.push({ ...movie, id, date });
-  });
-  const skipped = shows.length + movies.length - items.length;
+  const { items, skipped } = parseCalendar(shows, movies);
   if (skipped) Logger.warn('Skipped invalid calendar entries', { count: skipped });
-  return items.sort((a, b) => a.date.getTime() - b.date.getTime());
+  return items;
 };
 
 export const useCalendarStore = defineStore(CalendarStoreConstants.Store, () => {
@@ -138,8 +123,8 @@ export const useCalendarStore = defineStore(CalendarStoreConstants.Store, () => 
       else if (mode === 'end') calendar.value = [...calendar.value, ...getEmptyWeeks({ startDate, loading: true, days: days.value })];
     }, defaultDebounceLoadingDelay);
 
-    const query: TraktCalendarQuery = { start_date, days: days.value };
-    if (extended.value) query.extended = TraktApiExtended.Full;
+    const query: CalendarQuery = { start_date, days: days.value };
+    if (extended.value) query.extended = 'full';
 
     try {
       const newData: CalendarItem[] = await fetchCalendarData(query);
