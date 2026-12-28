@@ -5,6 +5,7 @@ import { waitForRenewal } from './session-read';
 import { IncompleteGrant, projectGrant, providerSnapshot } from './v2-session';
 
 import type { ProfileClients } from './profile-clients';
+import type { CalendarFeed, CalendarQuery, CalendarVariant } from '~/models/calendar.model';
 
 import { activitySnapshot } from '~/models/activity.model';
 import { watchingSnapshot } from '~/models/watching.model';
@@ -100,4 +101,24 @@ function readWatching(owner: ProfileClients, id: string, extended?: boolean, sig
   });
 }
 
-export { readActivity, readWatching };
+function readCalendar(owner: ProfileClients, query: CalendarQuery, type: CalendarFeed, lifetime: AbortSignal, variant?: CalendarVariant) {
+  return read(owner, lifetime, client => {
+    if (lifetime.aborted) throw new DOMException('Calendar cancelled', 'AbortError');
+    return owner.calendar.read(type, query, variant, async signal => {
+      const params = query.extended ? { extended: query.extended } : undefined;
+      const endpoints = {
+        movies: client.calendars.movies,
+        shows: client.calendars.shows,
+        new: client.calendars.newShows,
+        premieres: client.calendars.seasonPremieres,
+        finales: client.calendars.finales,
+      };
+      const endpoint = endpoints[variant ?? type];
+      const response = await endpoint('my', query.start_date, query.days, params, { signal });
+      if (response.status !== 200 || !Array.isArray(response.data)) throw new Error('Invalid Trakt calendar response');
+      return response.data;
+    });
+  });
+}
+
+export { readActivity, readWatching, readCalendar };

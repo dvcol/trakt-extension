@@ -76,6 +76,13 @@ function removeLegacyCaches() {
   return storage.local.removeAll(/^(?:trakt|simkl)-cache(?:-.+?:|:\{)/u);
 }
 
+/** A confirmed change must cancel the caller, even if ordinary cache failures are recoverable. */
+export class ProfileChanged extends DOMException {
+  constructor() {
+    super('Profile changed', 'AbortError');
+  }
+}
+
 function checkActive(signal: AbortSignal) {
   if (signal.aborted) throw new DOMException('Profile cache closed', 'AbortError');
 }
@@ -102,16 +109,27 @@ async function readProfile<Result>(owner: Owner, read: () => Promise<Result>) {
   checkActive(owner.signal);
   const state = await ownership('trakt', owner);
   checkActive(owner.signal);
-  if (state === 'stale') throw new DOMException('Profile changed', 'AbortError');
+  if (state === 'stale') throw new ProfileChanged();
   return result;
 }
 
 /** Keep the account fixed for the full request, including cache lookup, serialization and the browser write. */
-function profileCache<Value>(provider: Provider, owner: Owner, retention: number) {
+function profileCache<Value>(provider: Provider, owner: Owner, retention: number, { requireOwnership = false } = {}) {
   const prefix = cachePrefix(provider, owner.account);
   const lock = cacheLock(prefix);
   const { signal } = owner;
-  const ownsGrant = async () => (await ownership(provider, owner)) === 'owned';
+  const ownsGrant = async () => {
+    const state = await ownership(provider, owner);
+    if (requireOwnership && state === 'stale') throw new ProfileChanged();
+    if (requireOwnership && state === 'unknown') throw new Error('Unable to verify cache ownership');
+    return state === 'owned';
+  };
+
+  const available = async () => {
+    const ready = await usable(prefix);
+    if (requireOwnership && !ready) throw new Error('Profile cache unavailable');
+    return ready;
+  };
 
   const removeIfActive = (remove: () => Promise<void>) =>
     withStorageLock(lock, async () => {
@@ -126,7 +144,7 @@ function profileCache<Value>(provider: Provider, owner: Owner, retention: number
         lock,
         async () => {
           checkActive(signal);
-          const ready = await usable(prefix);
+          const ready = await available();
           checkActive(signal);
           if (!ready) return;
           const entry = await storage.local.get<Stored>(key);
@@ -141,7 +159,7 @@ function profileCache<Value>(provider: Provider, owner: Owner, retention: number
         lock,
         async () => {
           checkActive(signal);
-          const save = (await usable(prefix)) && (await ownsGrant());
+          const save = (await available()) && (await ownsGrant());
           checkActive(signal);
           if (!save) return;
           await storage.local.set(key, value);
@@ -153,7 +171,8 @@ function profileCache<Value>(provider: Provider, owner: Owner, retention: number
       ),
     // The v1 SDK starts eviction without awaiting it when a request fails.
     remove: key => removeIfActive(() => storage.local.remove(key)).catch(() => Logger.warn('Unable to evict a cached response')),
-    removeAll: filter => removeIfActive(() => storage.local.removeAll(filter === prefix ? `^${prefix}:` : filter)),
+    // The SDK passes the bare prefix on quota pressure. Keep the revision metadata while reclaiming page data.
+    removeAll: filter => removeIfActive(() => storage.local.removeAll(filter === prefix ? `^${prefix}:(?!meta:)` : filter)),
   };
   return new TraktChromeCacheStore<Value>({ store, prefix, retention });
 }

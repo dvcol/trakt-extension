@@ -1,6 +1,7 @@
 import { CacheRetention } from '@dvcol/common-utils/common/cache';
 import { SimklClient } from '@dvcol/simkl-http-client';
 
+import { CalendarCache } from './calendar-cache';
 import { profileCache } from './profile-cache';
 import { ProfileTraktClient } from './profile-trakt-client';
 
@@ -24,6 +25,7 @@ export class ProfileClients {
   readonly account: string;
   readonly caches: ProfileCaches;
   readonly trakt: ProfileTraktClient;
+  readonly calendar: CalendarCache;
   private companion = new AbortController();
   simkl: SimklClient;
   readonly progress: ReturnType<typeof getCachedProgressEndpoint>;
@@ -36,6 +38,7 @@ export class ProfileClients {
     };
     this.trakt = new ProfileTraktClient(this, { ...traktClientSettings, cacheStore: this.caches.trakt }, {}, traktUsedApi);
     this.simkl = new SimklClient({ ...simklClientSettings, cacheStore: this.caches.simkl }, {}, simklUsedApi);
+    this.calendar = new CalendarCache(this);
     this.progress = getCachedProgressEndpoint(this.caches.trakt);
   }
 
