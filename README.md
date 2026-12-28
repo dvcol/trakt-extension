@@ -58,6 +58,8 @@ Run `pnpm run test:regression` to compare behavior with 1.36.5. Use `pnpm run te
 
 Run `pnpm run build:web` followed by `pnpm run test:package` to check the packed library in an isolated TypeScript consumer. The check covers TypeScript 6 and 7 with Bundler and NodeNext resolution, with and without Chrome types. Run it before building the extension, which clears `dist`.
 
+The app still uses Trakt v1 while [#210](https://github.com/dvcol/trakt-extension/issues/210) is open. The `@dvcol/trakt-v2` alias pins the candidate client alongside it. `pnpm run test:build` also bundles that client's public entry with the Vite browser adapters and exercises OAuth, history and cancellation against a fake transport. This check runs under Node. Before switching traffic, verify redirect recovery, the proxy and runtime support for lossless JSON, abort signals and promise helpers on each browser target.
+
 Run `pnpm run test:build` to check extension preparation in temporary directories, including missing inputs and development script URLs.
 
 After `pnpm run build`, run `pnpm run pack:extension` and `pnpm run test:extension` with `zip` and `unzip` available. The tests unpack `dist/trakt-extension.zip` and check its manifest, views, imports and background worker with simulated Chrome APIs.
