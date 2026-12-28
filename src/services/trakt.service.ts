@@ -456,9 +456,16 @@ export class TraktService {
     return response.json() as Promise<TraktPersonExtended>;
   }
 
-  static async activity() {
-    const response = await this.traktClient.sync.lastActivities();
-    return response.json();
+  static async activity(signal?: AbortSignal) {
+    const request = this.traktClient.sync.lastActivities();
+    const cancel = () => request.cancel();
+    signal?.addEventListener('abort', cancel, { once: true });
+    try {
+      const response = await request;
+      return await response.json();
+    } finally {
+      signal?.removeEventListener('abort', cancel);
+    }
   }
 
   static add = {
@@ -563,10 +570,17 @@ export class TraktService {
   };
 
   static checkin = {
-    watching: async (id: string, extended?: boolean) => {
-      const response = await TraktService.traktClient.users.watching({ id, extended: extended ? TraktApiExtended.Full : undefined });
-      if (response.status === 204) return;
-      return response.json();
+    watching: async (id: string, extended?: boolean, signal?: AbortSignal) => {
+      const request = TraktService.traktClient.users.watching({ id, extended: extended ? TraktApiExtended.Full : undefined });
+      const cancel = () => request.cancel();
+      signal?.addEventListener('abort', cancel, { once: true });
+      try {
+        const response = await request;
+        if (response.status === 204) return;
+        return await response.json();
+      } finally {
+        signal?.removeEventListener('abort', cancel);
+      }
     },
     checkin: async (query: TraktCheckinRequest) => {
       const response = await TraktService.traktClient.checkin.add(query);

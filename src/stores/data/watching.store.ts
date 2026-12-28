@@ -1,7 +1,7 @@
 import { wait } from '@dvcol/common-utils/common/promise';
 import { defineStore, storeToRefs } from 'pinia';
 
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, reactive, ref } from 'vue';
 
 import type { TraktCheckinRequest, TraktWatching } from '@dvcol/trakt-http-client/models';
 
@@ -10,15 +10,14 @@ import { PollingIntervals } from '~/models/polling.model';
 import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
 import { TraktService } from '~/services/trakt.service';
+import { useSessionPoll } from '~/stores/composable/use-session-poll';
 import { isWatchingMovie, isWatchingShow } from '~/stores/composable/use-watching.js';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
 import { useI18n } from '~/utils/i18n.utils';
-import { useDocumentVisible } from '~/utils/store.utils';
 
 const WatchingStoreConstants = {
   Store: 'data.watching',
-  /** 10 seconds */
   DefaultPolling: PollingIntervals.ThirtySeconds,
 } as const;
 
@@ -28,7 +27,6 @@ type WatchingState = {
 };
 
 type override = {
-  watching?: boolean;
   checkin?: boolean;
   cancel?: boolean;
 };
@@ -42,7 +40,7 @@ export const useWatchingStore = defineStore(WatchingStoreConstants.Store, () => 
 
   const i18n = useI18n('watching');
 
-  const { user, isAuthenticated } = useAuthSettingsStoreRefs();
+  const { isAuthenticated } = useAuthSettingsStoreRefs();
 
   const saveState = () =>
     storage.local.set<WatchingState>(WatchingStoreConstants.Store, {
@@ -50,39 +48,30 @@ export const useWatchingStore = defineStore(WatchingStoreConstants.Store, () => 
       override: override.value,
     });
 
-  const restoreState = async () => {
+  const restoreState = async (signal: AbortSignal) => {
     const restored = await storage.local.get<WatchingState>(WatchingStoreConstants.Store);
 
+    if (signal.aborted) return;
     if (restored?.polling !== undefined) polling.value = restored.polling;
     if (restored?.override) override.value = restored.override;
   };
 
-  const fetchWatching = async () => {
-    if (!isAuthenticated.value) {
-      Logger.warn('User not authenticated, skipping watch polling');
-      return;
-    }
-    if (loading.watching) {
-      Logger.warn('Already fetching watching state');
-      return;
-    }
-    if (!user.value) {
-      Logger.warn('User not set, skipping watch polling');
-      return;
-    }
-
-    loading.watching = true;
-
-    try {
-      watching.value = await TraktService.checkin.watching(user.value);
-    } catch (e) {
-      Logger.error('Failed to fetch watching state');
-      NotificationService.error('Failed to fetch watching state', e);
-      throw e;
-    } finally {
-      loading.watching = false;
-    }
-  };
+  const {
+    init: initWatchingStore,
+    destroy: destroyWatchingStore,
+    refresh: fetchWatching,
+  } = useSessionPoll({
+    label: 'watching',
+    interval: polling,
+    restore: restoreState,
+    read: (account, signal) => TraktService.checkin.watching(account, undefined, signal),
+    apply: data => {
+      watching.value = data;
+    },
+    reset: () => {
+      watching.value = undefined;
+    },
+  });
 
   const cancel = async (action: TraktWatching['action'] = watching.value?.action ?? 'checkin') => {
     if (!isAuthenticated.value) {
@@ -146,43 +135,6 @@ export const useWatchingStore = defineStore(WatchingStoreConstants.Store, () => 
       loading.checkin = false;
       await fetchWatching();
     }
-  };
-
-  let unsub: () => void | undefined;
-  const interval = ref<ReturnType<typeof setInterval>>();
-  const initWatchingStore = async (signal?: AbortSignal) => {
-    await restoreState();
-    if (signal?.aborted) return;
-    watch(
-      polling,
-      async () => {
-        if (interval.value) clearInterval(interval.value);
-        if (!polling.value) return;
-        if (document.hidden) return;
-        if (isAuthenticated.value) await fetchWatching();
-        if (signal?.aborted) return;
-        interval.value = setInterval(() => {
-          if (!isAuthenticated.value) return;
-          return fetchWatching();
-        }, polling.value);
-        Logger.debug('Watching polling interval set to', polling.value);
-      },
-      {
-        immediate: true,
-      },
-    );
-
-    watch(user, async () => {
-      if (!isAuthenticated.value) return;
-      await fetchWatching();
-    });
-
-    unsub = useDocumentVisible({ onVisible: fetchWatching });
-  };
-
-  const destroyWatchingStore = () => {
-    if (interval.value) clearInterval(interval.value);
-    if (unsub) unsub();
   };
 
   const isWatchingListItem = (item?: ListScrollItem) => {
