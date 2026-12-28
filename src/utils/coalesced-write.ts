@@ -13,7 +13,7 @@ function createBatch(): Batch {
 const writeTimeout = 15000;
 
 /** Share the final write result with every caller in a burst, including failures. */
-export function coalescedWrite(write: () => Promise<unknown>, delay = 250) {
+export function coalescedWrite(write: (signal: AbortSignal) => Promise<unknown>, delay = 250) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let queued: Batch | undefined;
   let active: Batch | undefined;
@@ -24,13 +24,15 @@ export function coalescedWrite(write: () => Promise<unknown>, delay = 250) {
     const batch = queued;
     queued = undefined;
     active = batch;
+    const controller = new AbortController();
     const deadline = setTimeout(() => batch.reject(new DOMException('Write timed out', 'TimeoutError')), writeTimeout);
     try {
-      await Promise.race([write(), batch.promise]);
+      await Promise.race([write(controller.signal), batch.promise]);
       batch.resolve();
     } catch (error) {
       batch.reject(error);
     } finally {
+      controller.abort();
       clearTimeout(deadline);
       if (active === batch) {
         active = undefined;

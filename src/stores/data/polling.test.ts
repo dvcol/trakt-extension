@@ -194,8 +194,8 @@ describe('foreground activity and watching', () => {
     expect(watching).toHaveBeenCalledTimes(2);
   });
 
-  it('#218 releases an active write on teardown and permits a fresh save without waiting for it', async () => {
-    expect.assertions(4);
+  it('#218 releases the caller on teardown and orders a fresh save after the issued write', async () => {
+    expect.assertions(5);
     const store = useActivityStore();
     const held = Promise.withResolvers<void>();
     write.mockReturnValueOnce(held.promise);
@@ -208,14 +208,15 @@ describe('foreground activity and watching', () => {
     await expect(result).resolves.toMatchObject([{ status: 'rejected', reason: { name: 'AbortError' } }]);
     const secondSave = store.saveState();
     await vi.advanceTimersByTimeAsync(500);
-    await expect(secondSave).resolves.toBeUndefined();
+    expect(write).toHaveBeenCalledTimes(1);
     held.resolve();
     await vi.advanceTimersByTimeAsync(1);
+    await expect(secondSave).resolves.toBeUndefined();
     expect(write).toHaveBeenCalledTimes(2);
   });
 
   it('#215 bounds in-flight persistence and allows the queued batch to run', async () => {
-    expect.assertions(3);
+    expect.assertions(4);
     const store = useActivityStore();
     const held = Promise.withResolvers<void>();
     write.mockReturnValueOnce(held.promise);
@@ -224,9 +225,10 @@ describe('foreground activity and watching', () => {
     const next = store.saveState();
     await vi.advanceTimersByTimeAsync(16000);
     await expect(initial).resolves.toMatchObject([{ status: 'rejected', reason: { name: 'TimeoutError' } }]);
-    await expect(next).resolves.toBeUndefined();
+    expect(write).toHaveBeenCalledTimes(1);
     held.resolve();
     await vi.advanceTimersByTimeAsync(1);
+    await expect(next).resolves.toBeUndefined();
     expect(write).toHaveBeenCalledTimes(2);
   });
 

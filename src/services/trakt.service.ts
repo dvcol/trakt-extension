@@ -801,6 +801,12 @@ export class TraktService {
         TraktService.traktClient.calendars.my.shows.get.cached.evict(),
       ]),
     progress: {
+      all: () =>
+        Promise.all([
+          TraktService.cachedProgress.evict(),
+          TraktService.traktClient.shows.progress.watched.cached.evict(),
+          TraktService.traktClient.sync.watched.cached.evict(),
+        ]),
       show: () =>
         Promise.all([
           // Progress on deck

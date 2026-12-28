@@ -1,11 +1,10 @@
-import { compareDateObject, toDateObject } from '@dvcol/common-utils/common/date';
 import { defineStore, storeToRefs } from 'pinia';
 
 import { computed, reactive, ref } from 'vue';
 
-import type { RecursiveType } from '@dvcol/common-utils/common';
-import type { TraktSyncActivities } from '@dvcol/trakt-http-client/models';
+import { ACTIVITY_KEY, activityStorage, pollingInterval, readActivity } from './activity-storage';
 
+import { type Activity, activityChanges, activitySnapshot } from '~/models/activity.model';
 import { PollingIntervals } from '~/models/polling.model';
 import { Route } from '~/models/router.model';
 
@@ -13,133 +12,59 @@ import { Logger } from '~/services/logger.service';
 import { TraktService } from '~/services/trakt.service';
 import { useSessionPoll } from '~/stores/composable/use-session-poll';
 import { useUserSettingsStore } from '~/stores/settings/user.store';
-import { storage } from '~/utils/browser/browser-storage.utils';
-import { coalescedWrite } from '~/utils/coalesced-write';
 
 type Evicted = Record<Route, boolean>;
 const defaultEvicted: Evicted = Object.fromEntries(Object.values(Route).map(route => [route, false])) as Evicted;
-type Changed = RecursiveType<RecursiveType<TraktSyncActivities, Date>, boolean>;
 
-type ActivityStoreState = {
-  activity: Record<string, TraktSyncActivities>;
-  polling?: number;
-};
-
-const ActivityStoreConstants = {
-  Store: 'data.activity',
-  DefaultPolling: PollingIntervals.OneMinute,
-} as const;
-
-export const useActivityStore = defineStore(ActivityStoreConstants.Store, () => {
-  const activity = ref<ActivityStoreState['activity']>({});
-  const polling = ref(ActivityStoreConstants.DefaultPolling);
+export const useActivityStore = defineStore(ACTIVITY_KEY, () => {
+  const activity = ref<Record<string, Activity>>({});
+  const polling = ref<number>(PollingIntervals.OneMinute);
+  const saved = activityStorage();
 
   const clearState = () => {
+    saved.clear();
     activity.value = {};
   };
 
-  const { schedule: saveState, cancel: cancelSave } = coalescedWrite(() =>
-    storage.local.set<ActivityStoreState>(ActivityStoreConstants.Store, {
-      activity: activity.value,
-      polling: polling.value,
-    }),
-  );
-
   const restoreState = async (signal?: AbortSignal) => {
-    const state = await storage.local.get<ActivityStoreState>(ActivityStoreConstants.Store);
+    const state = await readActivity();
     if (signal?.aborted) return;
-    if (state?.activity) activity.value = state.activity;
-    if (state?.polling !== undefined) polling.value = state.polling;
+    activity.value = state.activity;
+    polling.value = state.polling;
   };
 
   const { fetchUserSettings } = useUserSettingsStore();
 
   const evicted = reactive<Evicted>({ ...defaultEvicted });
   const getEvicted = (route: Route) => computed(() => evicted[route]);
-  const evictChanges = (_changed?: Changed): Evicted => {
-    const _evicted: Evicted = { ...defaultEvicted };
-    if (!_changed?.all) return _evicted;
-    const promises: Promise<unknown>[] = [];
-    if (_changed?.episodes?.watched_at || _changed?.shows?.hidden_at || _changed?.seasons?.hidden_at) {
-      promises.push(TraktService.evict.progress.show());
-      _evicted.progress = true;
-      promises.push(TraktService.evict.calendar());
-      _evicted.calendar = true;
-      promises.push(TraktService.evict.history());
-      _evicted.history = true;
-      promises.push(TraktService.evict.stats());
-      _evicted.settings = true;
-      Logger.info('Evicted show progress, history and calendar');
-    }
-
-    if (_changed?.movies?.watched_at || _changed?.movies?.hidden_at) {
-      promises.push(TraktService.evict.progress.movie());
-      _evicted.progress = true;
-      promises.push(TraktService.evict.history());
-      _evicted.history = true;
-      promises.push(TraktService.evict.calendar());
-      _evicted.calendar = true;
-      promises.push(TraktService.evict.stats());
-      _evicted.settings = true;
-      Logger.info('Evicted movie progress, history and calendar');
-    }
-
-    if (
-      _changed?.watchlist?.updated_at ||
-      _changed?.episodes?.watchlisted_at ||
-      _changed?.seasons?.watchlisted_at ||
-      _changed?.shows?.watchlisted_at ||
-      _changed?.movies?.watchlisted_at
-    ) {
-      promises.push(TraktService.evict.watchlist());
-      _evicted.watchlist = true;
-      promises.push(TraktService.evict.calendar());
-      _evicted.calendar = true;
-      Logger.info('Evicted watchlist');
-    }
-    if (_changed?.collaborations?.updated_at || _changed?.lists?.updated_at) {
-      promises.push(TraktService.evict.lists());
-      _evicted.watchlist = true;
-      Logger.info('Evicted lists');
-    }
-    if (_changed?.episodes?.collected_at) {
-      promises.push(TraktService.evict.collection.show());
-      _evicted.watchlist = true;
-      promises.push(TraktService.evict.calendar());
-      _evicted.calendar = true;
-      promises.push(TraktService.evict.stats());
-      _evicted.settings = true;
-      Logger.info('Evicted show collection');
-    }
-    if (_changed?.movies?.collected_at) {
-      promises.push(TraktService.evict.collection.movie());
-      _evicted.watchlist = true;
-      promises.push(TraktService.evict.calendar());
-      _evicted.calendar = true;
-      promises.push(TraktService.evict.stats());
-      _evicted.settings = true;
-      Logger.info('Evicted movie collection');
-    }
-    if (_changed?.favorites?.updated_at) {
-      promises.push(TraktService.evict.favorites());
-      _evicted.watchlist = true;
-      Logger.info('Evicted favorites');
-    }
-    if (_changed?.account?.settings_at) {
-      promises.push(TraktService.evict.settings());
-      promises.push(fetchUserSettings());
-      _evicted.settings = true;
-      Logger.info('Evicted account');
-    }
-    if (_changed.movies?.rated_at || _changed.shows?.rated_at || _changed.seasons?.rated_at || _changed.episodes?.rated_at) {
-      promises.push(TraktService.evict.ratings());
-      promises.push(TraktService.evict.stats());
-      _evicted.settings = true;
-      Logger.info('Evicted ratings');
-    }
-    Promise.all(promises).catch(e => Logger.error('Failed to evict changes', e));
-    return _evicted;
-  };
+  /** Invalidate shared resources once, before a route can reload from them. */
+  async function evictChanges(previous: Activity, next: Activity, signal: AbortSignal) {
+    const changed = activityChanges(previous, next);
+    const { evict } = TraktService;
+    const pending: Promise<unknown>[] = [];
+    if (changed.showProgress && changed.movieProgress) pending.push(evict.progress.all());
+    else if (changed.showProgress) pending.push(evict.progress.show());
+    else if (changed.movieProgress) pending.push(evict.progress.movie());
+    if (changed.history) pending.push(evict.history());
+    if (changed.watchlist) pending.push(evict.watchlist());
+    if (changed.lists) pending.push(evict.lists());
+    if (changed.showCollection) pending.push(evict.collection.show());
+    else if (changed.movieCollection) pending.push(evict.collection.movie());
+    if (changed.favorites) pending.push(evict.favorites());
+    if (changed.ratings) pending.push(evict.ratings());
+    if (changed.calendar) pending.push(evict.calendar());
+    if (changed.stats) pending.push(evict.stats());
+    if (changed.account) pending.push(evict.settings());
+    await Promise.all(pending);
+    if (changed.account && !signal.aborted) fetchUserSettings().catch(() => Logger.warn('Unable to refresh the profile'));
+    return {
+      progress: changed.showProgress || changed.movieProgress,
+      history: changed.history,
+      calendar: changed.calendar,
+      watchlist: changed.watchlist || changed.lists || changed.showCollection || changed.movieCollection || changed.favorites,
+      settings: changed.account || changed.stats,
+    };
+  }
 
   const {
     init: initActivityStore,
@@ -151,18 +76,26 @@ export const useActivityStore = defineStore(ActivityStoreConstants.Store, () => 
     interval: polling,
     initialWhenDisabled: true,
     restore: restoreState,
-    read: (_account, signal) => TraktService.activity(signal),
-    apply: (data, account) => {
-      const current = activity.value[account];
+    read: async (account, signal) => {
+      const data = activitySnapshot.parse(await TraktService.activity(signal));
+      const previous = activity.value[account];
+      if (!previous || signal.aborted) return { data };
+      const routes = await evictChanges(previous, data, signal);
+      return { data, routes };
+    },
+    apply: ({ data, routes }, account) => {
       activity.value = { ...activity.value, [account]: data };
-      if (current) {
-        const changes = compareDateObject(toDateObject(current), toDateObject(data));
-        Object.assign(evicted, evictChanges(changes));
+      if (routes) {
+        if (routes.progress) evicted.progress = true;
+        if (routes.calendar) evicted.calendar = true;
+        if (routes.history) evicted.history = true;
+        if (routes.watchlist) evicted.watchlist = true;
+        if (routes.settings) evicted.settings = true;
       }
-      return saveState();
+      return saved.accept(account, data);
     },
     reset: () => Object.assign(evicted, defaultEvicted),
-    cleanup: cancelSave,
+    cleanup: saved.cancel,
   });
 
   return {
@@ -171,15 +104,15 @@ export const useActivityStore = defineStore(ActivityStoreConstants.Store, () => 
     getEvicted,
     polling: computed({
       get: () => polling.value,
-      set: (value: number = ActivityStoreConstants.DefaultPolling) => {
-        polling.value = value;
-        saveState().catch(e => Logger.error('Failed to save activity state', e));
+      set: (value: number) => {
+        polling.value = pollingInterval(value);
+        saved.setPolling(polling.value).catch(e => Logger.error('Failed to save activity state', e));
       },
     }),
     loading,
     fetchActivity,
     clearState,
-    saveState,
+    saveState: saved.schedule,
     restoreState,
     initActivityStore,
     destroyActivityStore,
