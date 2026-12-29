@@ -9,6 +9,7 @@ import { useUserSettingsStore } from './user.store';
 import type { Pinia } from 'pinia';
 
 import { TraktService } from '~/services/trakt.service';
+import { traktClientSettings } from '~/settings/trakt.api';
 import { storage } from '~/utils/browser/browser-storage.utils';
 
 const transport = vi.hoisted(() => {
@@ -73,6 +74,34 @@ describe('recovering the selected session', () => {
     vi.unstubAllGlobals();
     transport.mockReset();
     localStorage.clear();
+  });
+
+  it('#434 renews once on the OAuth host and retries a failed write without another exchange', async () => {
+    expect.assertions(10);
+    const saved = await storage.sync.get(key);
+    transport.mockResolvedValueOnce(rotate()).mockResolvedValueOnce(profile());
+    vi.spyOn(storage.sync, 'set').mockRejectedValueOnce(new DOMException('storage full', 'QuotaExceededError'));
+    const auth = useAuthSettingsStore();
+    await auth.initAuthStore();
+    await expect(auth.waitAuthReady).resolves.toBeTruthy();
+    expect(auth.recovery).toBe('retry');
+    await expect(storage.sync.get(key)).resolves.toStrictEqual(saved);
+    const [target, init] = transport.mock.calls[0];
+    const request = new Request(target, init);
+    expect(request).toMatchObject({ url: 'https://auth.trakt.tv/oauth/token', method: 'POST', redirect: 'error' });
+    expect(request.headers.has('authorization')).toBeFalsy();
+    await expect(request.json()).resolves.toStrictEqual({
+      client_id: 'fixture',
+      redirect_uri: traktClientSettings.redirect_uri,
+      grant_type: 'refresh_token',
+      refresh_token: 'first',
+    });
+    await auth.importAuth();
+    await vi.waitUntil(() => !useUserSettingsStore().userSettingLoading);
+    expect(auth.isAuthenticated).toBeTruthy();
+    expect(auth.recovery).toBeUndefined();
+    await expect(storage.sync.get(key)).resolves.toMatchObject({ trakt: { access_token: 'fresh', refresh_token: 'fresh' } });
+    expect(transport.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(1);
   });
 
   it('#186 retries offline startup without a second sign-in and restores the result after a restart', async () => {

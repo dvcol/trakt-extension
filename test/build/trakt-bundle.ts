@@ -6,12 +6,25 @@ import { vi } from 'vitest';
 
 import { traktBrowser } from '../../scripts/trakt-browser';
 
-import type { createTrakt, Trakt, TraktGrant, TraktOptions } from '@dvcol/trakt-v2';
+import type { createTrakt, refreshTraktGrant, Trakt, TraktGrant, TraktOptions } from '@dvcol/trakt-v2';
 
 const external = /['"]node:|__vite[_-]browser[_-]external|\bBuffer\./u;
 
-function isClient(value: unknown): value is { createTrakt: typeof createTrakt } {
-  return typeof value === 'object' && value !== null && 'createTrakt' in value && typeof value.createTrakt === 'function';
+interface BrowserClient {
+  createTrakt: typeof createTrakt;
+  refreshTraktGrant: typeof refreshTraktGrant;
+}
+
+/** Check the public methods after bundling without loading the Node implementation. */
+function isClient(value: unknown): value is BrowserClient {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'createTrakt' in value &&
+    typeof value.createTrakt === 'function' &&
+    'refreshTraktGrant' in value &&
+    typeof value.refreshTraktGrant === 'function'
+  );
 }
 
 // A direct import under Node would silently exercise the built-ins instead of the browser adapters.
@@ -59,7 +72,7 @@ class LegacyController extends AbortController {
 }
 
 /** Run the bundle without Node globals or dynamic code generation, as in a restricted extension page. */
-function browser(legacy: boolean, request = Request): typeof createTrakt {
+function browser(legacy: boolean, request = Request): BrowserClient {
   const source = legacy ? `${olderBrowser}\n${bundle}\n${checkHost}` : `${bundle}\n${checkEmptyHost}`;
   const globals = {
     Date,
@@ -82,8 +95,8 @@ function browser(legacy: boolean, request = Request): typeof createTrakt {
     contextCodeGeneration: { strings: false, wasm: false },
     timeout: 1000,
   });
-  if (!isClient(client)) throw new Error('Missing Trakt constructor');
-  return client.createTrakt;
+  if (!isClient(client)) throw new Error('Missing Trakt browser exports');
+  return client;
 }
 
 const redirectUri = 'https://example.invalid/trakt-extension';
@@ -98,8 +111,8 @@ const grant: TraktGrant = {
 
 function createSession(fetch: typeof globalThis.fetch, legacy = false, request = Request): { api: Trakt; save: TraktOptions['save'] } {
   const save = vi.fn<TraktOptions['save']>().mockResolvedValue();
-  const createBrowserClient = browser(legacy, request);
-  const api = createBrowserClient({
+  const client = browser(legacy, request);
+  const api = client.createTrakt({
     clientId: 'fixture',
     redirectUri,
     current: () => grant,
@@ -115,4 +128,19 @@ function limitedSession(): { api: Trakt; fetch: ReturnType<typeof vi.fn<typeof g
   return { api: createSession(fetch, true).api, fetch };
 }
 
-export { createSession, grant, LegacyController, limitedSession, redirectUri };
+/** Delay the provider so tests can cancel a browser operation after dispatch. */
+function stalledRequest(): ReturnType<typeof createSession> & {
+  started: Promise<true>;
+  response: PromiseWithResolvers<Response>;
+  fetch: ReturnType<typeof vi.fn<typeof globalThis.fetch>>;
+} {
+  const started = Promise.withResolvers<true>();
+  const response = Promise.withResolvers<Response>();
+  const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => {
+    started.resolve(true);
+    return response.promise;
+  });
+  return { started: started.promise, response, fetch, ...createSession(fetch, true) };
+}
+
+export { browser, createSession, grant, LegacyController, limitedSession, redirectUri, stalledRequest };

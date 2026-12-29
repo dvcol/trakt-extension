@@ -76,7 +76,7 @@
     "@dvcol/simkl-http-client": "1.1.8",
     "@dvcol/tmdb-http-client": "1.3.10",
     "@dvcol/trakt-http-client": "^1.7.0",
-    "@dvcol/trakt-v2": "npm:@dvcol/trakt-http-client@2.2.0",
+    "@dvcol/trakt-v2": "npm:@dvcol/trakt-http-client@2.3.0",
     "@dvcol/web-extension-utils": "3.5.3",
     "@leeoniya/ufuzzy": "1.0.19",
     "@noble/hashes": "2.5.1",

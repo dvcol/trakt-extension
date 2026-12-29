@@ -4,7 +4,7 @@ minimumReleaseAgeStrict: true
 # These two releases are built and verified in our own release workflows. Keep the 24-hour wait for all other versions.
 minimumReleaseAgeExclude:
   - '@dvcol/open-api-fetch-client@1.2.0'
-  - '@dvcol/trakt-http-client@2.2.0'
+  - '@dvcol/trakt-http-client@2.3.0'
 allowBuilds:
   # Sass uses the platform binary. The install hook only builds from source.
   '@parcel/watcher': false
@@ -17,6 +17,6 @@ allowBuilds:
 patchedDependencies:
   # The transport and Trakt patches share the same cancellation helpers until both support older browsers.
   '@dvcol/open-api-fetch-client@1.2.0': patches/@dvcol__open-api-fetch-client@1.2.0.patch
-  '@dvcol/trakt-http-client@2.2.0': patches/@dvcol__trakt-http-client@2.2.0.patch
+  '@dvcol/trakt-http-client@2.3.0': patches/@dvcol__trakt-http-client@2.3.0.patch
   # The pure build still writes to __core-js_shared__ in the embedding page. Keep one private registry.
   core-js-pure@3.52.0: patches/core-js-pure@3.52.0.patch
