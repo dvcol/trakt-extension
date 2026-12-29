@@ -1,6 +1,6 @@
 {
   "extends": "@vue/tsconfig/tsconfig.dom.json",
-  "include": ["env.d.ts", "src/*", "src/**/*", "src/*.vue", "src/**/*.vue", "src/i18n/**/*.json"],
+  "include": ["env.d.ts", "scripts/catalog.ts", "src/*", "src/**/*", "src/*.vue", "src/**/*.vue", "src/i18n/**/*.json"],
   "exclude": ["**/*.spec.ts", "**/*.test.ts"],
   "compilerOptions": {
     "composite": true,
