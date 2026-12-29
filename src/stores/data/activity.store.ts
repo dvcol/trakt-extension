@@ -1,6 +1,6 @@
 import { defineStore, storeToRefs } from 'pinia';
 
-import { computed, reactive, ref } from 'vue';
+import { computed, reactive, ref, shallowRef } from 'vue';
 
 import { ACTIVITY_KEY, activityStorage, pollingInterval, readActivity } from './activity-storage';
 
@@ -13,6 +13,7 @@ import { TraktService } from '~/services/trakt.service';
 import { useSessionPoll } from '~/stores/composable/use-session-poll';
 import { useUserSettingsStore } from '~/stores/settings/user.store';
 
+type ListChanges = Pick<ReturnType<typeof activityChanges>, 'watchlist' | 'lists' | 'favorites'> & { cleared: Promise<unknown> };
 type Evicted = Record<Route, boolean>;
 const defaultEvicted: Evicted = Object.fromEntries(Object.values(Route).map(route => [route, false])) as Evicted;
 
@@ -39,6 +40,8 @@ export const useActivityStore = defineStore(ACTIVITY_KEY, () => {
   /** A slow Calendar reload can span more than one poll while its pending flag remains true. */
   const calendarRevision = ref(0);
   const historyRevision = ref(0);
+  // A second edit can arrive before the first change has been acknowledged by Watchlist.
+  const listChanges = shallowRef<ListChanges>();
   const getEvicted = (route: Route) => computed(() => evicted[route]);
   /** Invalidate shared resources once, before a route can reload from them. */
   async function evictChanges(previous: Activity, next: Activity, signal: AbortSignal) {
@@ -59,7 +62,11 @@ export const useActivityStore = defineStore(ACTIVITY_KEY, () => {
     if (changed.calendar) pending.push(evict.calendar());
     if (changed.stats) pending.push(evict.stats());
     if (changed.account) pending.push(evict.settings());
-    await Promise.all(pending);
+    // Snapshot eviction aborts transports immediately. Notify readers before their pending entries disappear.
+    const { watchlist, lists, favorites } = changed;
+    const cleared = Promise.all(pending);
+    if (watchlist || lists || favorites) listChanges.value = { watchlist, lists, favorites, cleared };
+    await cleared;
     if (changed.account && !signal.aborted) fetchUserSettings().catch(() => Logger.warn('Unable to refresh the profile'));
     return {
       progress: changed.showProgress || changed.movieProgress,
@@ -113,6 +120,7 @@ export const useActivityStore = defineStore(ACTIVITY_KEY, () => {
     evicted,
     calendarRevision,
     historyRevision,
+    listChanges,
     getEvicted,
     polling: computed({
       get: () => polling.value,

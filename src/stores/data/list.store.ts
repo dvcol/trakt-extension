@@ -14,6 +14,8 @@ import { storage } from '~/utils/browser/browser-storage.utils';
 import { useBelowThreshold, useSearchFilter } from '~/utils/store.utils';
 
 type Membership = {
+  list: ListEntity;
+  limit?: number;
   entries: Set<string>;
   changes: Map<string, boolean>;
   complete: boolean;
@@ -53,7 +55,8 @@ export const useListStore = defineStore(ListStoreConstants.Store, () => {
     activeList,
     pageSize,
     denied: forgetMembership,
-    record({ list, rows, complete, merge }) {
+    memberships,
+    record({ list, limit, rows, complete, merge }) {
       if (!isNamedList(list) && list.type !== ListType.Watchlist && list.type !== ListType.Favorites) return;
       const id = listKey(list);
       unavailable.delete(id);
@@ -71,7 +74,7 @@ export const useListStore = defineStore(ListStoreConstants.Store, () => {
         if (row.type === 'season') observe(`season:${row.season.ids.trakt}`);
         if (row.type === 'show') observe(`show:${row.show.ids.trakt}`);
       });
-      memberships.set(id, { entries, changes, complete });
+      memberships.set(id, { list, limit, entries, changes, complete });
     },
   });
   const edits = useListEdits({
@@ -81,7 +84,7 @@ export const useListStore = defineStore(ListStoreConstants.Store, () => {
     apply({ list, itemType, remove, targets }, { status, accepted }) {
       if (list.type === ListType.History || list.type === ListType.Collection) return;
       const key = listKey(list);
-      const membership = memberships.get(key) ?? { entries: new Set<string>(), changes: new Map<string, boolean>(), complete: false };
+      const membership = memberships.get(key) ?? { list, entries: new Set<string>(), changes: new Map<string, boolean>(), complete: false };
       if (status === 'unknown') {
         membership.complete = false;
         targets.forEach(ids => {
