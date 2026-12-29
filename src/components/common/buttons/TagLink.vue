@@ -1,8 +1,10 @@
 <script lang="ts" setup>
 import { NIcon, NTag } from 'naive-ui';
-import { computed, type PropType, toRefs } from 'vue';
+import { computed, type PropType, ref, toRaw, toRefs } from 'vue';
 
 import type { TagLink } from '~/models/tag.model';
+
+import IconDownload from '~/components/icons/IconDownload.vue';
 
 const props = defineProps({
   tag: {
@@ -24,6 +26,17 @@ const label = computed(() => {
 
 const iconOnly = computed(() => tag?.value?.iconOnly && tag?.value?.icon);
 
+const hovered = ref(false);
+const focused = ref(false);
+
+/** Only the download arrow responds to interaction. Other list icons stay static. */
+const iconImgProps = computed(() => {
+  const options = tag.value.iconImgProps;
+  if (!options?.disabled || toRaw(tag.value.icon) !== IconDownload) return options;
+  if (!hovered.value && !focused.value) return options;
+  return { ...options, disabled: false };
+});
+
 const emit = defineEmits<{
   (e: 'onClick', href?: string): void;
 }>();
@@ -41,8 +54,13 @@ const onClick = (e: MouseEvent) => {
     class="anchor"
     :href="tag?.url"
     :title="tag?.title ?? tag?.url"
+    :aria-label="iconOnly ? tag.label : undefined"
     :data-tag="JSON.stringify(tag)"
     @click="onClick"
+    @focus="focused = true"
+    @blur="focused = false"
+    @pointerenter="hovered = true"
+    @pointerleave="hovered = false"
   >
     <NTag
       class="tag"
@@ -59,7 +77,7 @@ const onClick = (e: MouseEvent) => {
       <span v-if="!iconOnly" class="label">{{ label }}</span>
       <template v-if="tag?.icon" #icon>
         <NIcon class="icon" v-bind="tag.iconProps">
-          <component :is="tag.icon" v-bind="tag.iconImgProps" />
+          <component :is="tag.icon" v-bind="iconImgProps" />
         </NIcon>
       </template>
     </NTag>
