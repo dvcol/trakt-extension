@@ -3,7 +3,7 @@ import { watch } from 'vue';
 
 import { createRouter as createVueRouter, createWebHashHistory, isNavigationFailure, NavigationFailureType, START_LOCATION } from 'vue-router';
 
-import { loginDestination, resumeLogin, routeAvailable, routeKey } from './launch';
+import { loginDestination, resumeLogin, routeKey } from './launch';
 import { savedRoute, type SavedRoute } from './saved-route';
 
 import type { RouteLocationNormalized, Router } from 'vue-router';
@@ -64,7 +64,7 @@ export const createRouter = ({ baseName = '', baseUrl = import.meta.env.BASE_URL
   const keyFor = (account: string) => routeKey(account, { view, baseUrl, baseName });
   const fallback = () => {
     const target = savedRoute({ name: defaultTab.value });
-    if (target && routeAvailable(target.name) && router.hasRoute(target.name)) return target;
+    if (target && router.hasRoute(target.name)) return target;
     return { name: Route.Calendar };
   };
   const { waitAppReady, startupFailure } = useAppStateStoreRefs();
@@ -113,7 +113,7 @@ export const createRouter = ({ baseName = '', baseUrl = import.meta.env.BASE_URL
       const saved = await restoreLastRoute(signal, keyFor(owner));
       if (signal?.aborted || latest !== to) return false;
       if (!restoreRoute.value || owner !== user.value || !isAuthenticated.value) return fallback();
-      if (!saved || !routeAvailable(saved.name) || !router.hasRoute(saved.name)) return fallback();
+      if (!saved || !router.hasRoute(saved.name)) return fallback();
       const { base } = router.resolve(saved).meta;
       restored = { root: to, owner, destination: saved };
       if (typeof base !== 'string') return saved;
@@ -121,7 +121,6 @@ export const createRouter = ({ baseName = '', baseUrl = import.meta.env.BASE_URL
       return { name: base, query: saved.query };
     }
 
-    if (typeof to.name === 'string' && !routeAvailable(to.name)) return fallback();
     if (!isAuthenticated.value && to.name !== Route.Login) {
       return loginRoute(to.fullPath);
     }

@@ -1,4 +1,3 @@
-import { chromeRuntimeId } from '@dvcol/web-extension-utils/chrome/runtime';
 import { z } from 'zod';
 
 import { savedRoute } from './saved-route';
@@ -22,17 +21,13 @@ export function routeKey(account: string, { view, baseUrl, baseName }: DefineOpt
   return `${RouterStorageKey.LastRoute}.v2.${encodeURIComponent(JSON.stringify(identity))}`;
 }
 
-export function routeAvailable(name: string) {
-  return !!chromeRuntimeId || name.split('-')[0] !== Route.Progress;
-}
-
 /** Keep only destinations the current application can render. Never follow a login or catch-all redirect. */
 export function loginDestination(router: Router, path: unknown) {
   if (typeof path !== 'string' || !path.startsWith('/') || path.startsWith('//') || path.includes('\\')) return;
   try {
     const resolved = router.resolve(path);
     const destination = savedRoute(resolved);
-    if (!destination || !routeAvailable(destination.name)) return;
+    if (!destination) return;
     const query = { ...destination.query };
     const { day } = resolved.query;
     return router.resolve({

@@ -3,6 +3,8 @@ import { shallowMount } from '@vue/test-utils';
 import { createPinia, disposePinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { createRouter, createMemoryHistory } from 'vue-router';
+
 import { useAuthSettingsStore } from './auth.store';
 
 import type { Pinia } from 'pinia';
@@ -10,11 +12,13 @@ import type { RatingItem } from '~/models/rating.model';
 
 import PanelMovieStatistics from '~/components/common/panel/PanelMovieStatistics.vue';
 import PanelShowStatistics from '~/components/common/panel/PanelShowStatistics.vue';
+import ProgressComponent from '~/components/views/progress/ProgressComponent.vue';
 import { FILM, deferred } from '~/regression/fixtures';
 import { ErrorService } from '~/services/error.service';
 import { LoadingBarService } from '~/services/loading-bar.service';
 import { NotificationService } from '~/services/notification.service';
 import { TraktService } from '~/services/trakt.service';
+import { useProgressStore } from '~/stores/data/progress.store';
 import { useRatingsStore } from '~/stores/data/ratings.store';
 import { useSearchStore } from '~/stores/data/search.store';
 import { useShowStore } from '~/stores/data/show.store';
@@ -94,6 +98,180 @@ describe('personal page recovery', () => {
     transport.mockReset();
     localStorage.clear();
     ErrorService.clear();
+  });
+
+  describe('#282 Up Next with the app session', () => {
+    const next = (id: number) => ({
+      show: { title: 'North', ids: { trakt: id + 200 } },
+      progress: {
+        next_episode: {
+          ids: { trakt: id },
+          title: 'A "special" episode',
+          season: 0,
+          number: 0,
+          images: { screenshot: ['images.trakt.tv/pilot.jpg'] },
+        },
+      },
+    });
+
+    it('renews an older grant once and skips shows without an episode', async () => {
+      expect.assertions(7);
+      const renew = vi.spyOn(TraktService, 'renewGrant').mockResolvedValue(grant('renewed'));
+      transport
+        .mockResolvedValueOnce(unauthorized())
+        .mockResolvedValueOnce(
+          Response.json([next(42), { ...next(43), progress: { next_episode: null } }, { ...next(44), progress: { next_episode: 'TBA' } }]),
+        );
+      const store = useProgressStore();
+      await store.fetchProgress();
+      expect(renew).toHaveBeenCalledExactlyOnceWith(account);
+      expect(
+        transport.mock.calls.map(([url]) => {
+          const endpoint = new URL(String(url));
+          endpoint.searchParams.sort();
+          return endpoint.href;
+        }),
+      ).toStrictEqual(Array(2).fill('https://api.trakt.tv/sync/progress/up_next?extended=full&limit=100&page=1'));
+      expect(transport.mock.calls.map(([, options]) => new Headers(options?.headers).get('authorization'))).toStrictEqual([
+        'Bearer first',
+        'Bearer renewed',
+      ]);
+      expect(store.progress).toMatchObject([
+        {
+          id: 42,
+          title: 'A "special" episode',
+          content: 'North',
+          poster: 'https://images.trakt.tv/pilot.jpg',
+          meta: { number: { season: 0, episode: 0 }, ids: { show: { trakt: 242 } } },
+        },
+      ]);
+      expect(store.loading).toBeFalsy();
+      expect(useAuthSettingsStore().isAuthenticated).toBeTruthy();
+      expect(NotificationService.error).not.toHaveBeenCalled();
+    });
+
+    it('hands a repeated 401 to session recovery without a duplicate notification', async () => {
+      expect.assertions(6);
+      const renew = vi.spyOn(TraktService, 'renewGrant').mockResolvedValue(grant('renewed'));
+      transport.mockResolvedValueOnce(unauthorized()).mockResolvedValueOnce(unauthorized());
+      const store = useProgressStore();
+      await store.fetchProgress();
+      expect(renew).toHaveBeenCalledTimes(1);
+      expect(transport).toHaveBeenCalledTimes(2);
+      expect(store.progress).toStrictEqual([]);
+      expect(store.loading).toBeFalsy();
+      expect(useAuthSettingsStore().recovery).toBe('retry');
+      expect(NotificationService.error).not.toHaveBeenCalled();
+    });
+
+    it('retains the last good rows on 503 and can retry', async () => {
+      expect.assertions(6);
+      const store = useProgressStore();
+      transport
+        .mockResolvedValueOnce(Response.json([next(42)]))
+        .mockResolvedValueOnce(Response.json({}, { status: 503 }))
+        .mockResolvedValueOnce(Response.json([next(43)]));
+      await store.fetchProgress();
+      await TraktService.evict.progress.upNext();
+      await store.fetchProgress();
+      expect(store.loading).toBeFalsy();
+      expect(store.progress).toMatchObject([{ id: 42 }]);
+      expect(NotificationService.error).toHaveBeenCalledTimes(1);
+      expect(useAuthSettingsStore().isAuthenticated).toBeTruthy();
+      await store.fetchProgress();
+      expect(store.progress).toMatchObject([{ id: 43 }]);
+      expect(transport).toHaveBeenCalledTimes(3);
+    });
+
+    it('ignores a late failure after switching profiles with a pending placeholder', async () => {
+      expect.assertions(5);
+      const store = useProgressStore();
+      const old = deferred<Response>();
+      transport.mockReturnValueOnce(old.promise).mockResolvedValueOnce(Response.json([next(43)]));
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          observe = vi.fn();
+          unobserve = vi.fn();
+          disconnect = vi.fn();
+        },
+      );
+      const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: {} }] });
+      await router.push('/');
+      const view = shallowMount(ProgressComponent, { global: { plugins: [pinia, router] } });
+      try {
+        await vi.advanceTimersByTimeAsync(300);
+        expect(store.loading).toBeTruthy();
+        await useAuthSettingsStore().setCurrentUser('second');
+        expect(store.progress).toStrictEqual([]);
+        old.reject(new TypeError('Offline'));
+        await vi.advanceTimersByTimeAsync(1);
+        expect(store.loading).toBeFalsy();
+        expect(store.progress).toMatchObject([{ id: 43 }]);
+        expect(NotificationService.error).not.toHaveBeenCalled();
+      } finally {
+        view.unmount();
+      }
+    });
+
+    it.each(['0', '1'])('clears the last episode for an empty response with page count %s', async count => {
+      expect.assertions(3);
+      const store = useProgressStore();
+      transport.mockResolvedValueOnce(Response.json([next(42)])).mockResolvedValueOnce(
+        Response.json([], {
+          headers: { ...headers, 'X-Pagination-Page-Count': count, 'X-Pagination-Limit': '100' },
+        }),
+      );
+      await store.fetchProgress();
+      expect(store.progress).toHaveLength(1);
+      await TraktService.evict.progress.upNext();
+      await store.fetchProgress();
+      expect(store.progress).toStrictEqual([]);
+      expect(NotificationService.error).not.toHaveBeenCalled();
+    });
+
+    it('never pairs a shared episode ID with two different shows', async () => {
+      expect.assertions(2);
+      const conflicting = { ...next(42), show: next(43).show };
+      transport.mockResolvedValueOnce(Response.json([next(42), conflicting])).mockResolvedValueOnce(Response.json([next(43)]));
+      await expect(TraktService.progress.upNext()).rejects.toThrow('Invalid Up Next response');
+      await expect(TraktService.progress.upNext()).resolves.toMatchObject([{ episodeId: 43 }]);
+    });
+
+    const pageHeaders = (number: number) => ({
+      'X-Pagination-Page': String(number),
+      'X-Pagination-Page-Count': '2',
+      'X-Pagination-Item-Count': '101',
+      'X-Pagination-Limit': '100',
+    });
+    const firstPage = () =>
+      Response.json(
+        Array.from({ length: 100 }, (_, index) => next(index + 1)),
+        { headers: pageHeaders(1) },
+      );
+    it('caches the complete set of pages for both Progress and its badge', async () => {
+      expect.assertions(4);
+      transport.mockResolvedValueOnce(firstPage()).mockResolvedValueOnce(Response.json([next(101)], { headers: pageHeaders(2) }));
+      const rows = await TraktService.progress.upNext();
+      expect(rows).toHaveLength(101);
+      expect(rows.at(-1)?.episodeId).toBe(101);
+      await expect(TraktService.progress.upNext()).resolves.toStrictEqual(rows);
+      expect(transport.mock.calls.map(([url]) => new URL(String(url)).searchParams.get('page'))).toStrictEqual(['1', '2']);
+    });
+
+    it.each([
+      { event: 'repeated show', id: 100, page: 2 },
+      { event: 'wrong page', id: 101, page: 1 },
+    ])('discards the entire response on a $event', async ({ id, page: number }) => {
+      expect.assertions(3);
+      transport
+        .mockResolvedValueOnce(firstPage())
+        .mockResolvedValueOnce(Response.json([next(id)], { headers: pageHeaders(number) }))
+        .mockResolvedValueOnce(Response.json([next(5)]));
+      await expect(TraktService.progress.upNext()).rejects.toThrow(/Up Next/u);
+      await expect(TraktService.progress.upNext()).resolves.toMatchObject([{ episodeId: 5 }]);
+      expect(transport).toHaveBeenCalledTimes(3);
+    });
   });
 
   describe.each(routes)('$name', ({ name, read, clear }) => {

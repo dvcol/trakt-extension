@@ -13,6 +13,7 @@ import type { TraktHistoryGetQuery } from '@dvcol/trakt-http-client/models';
 import type { CalendarFeed, CalendarQuery, CalendarVariant } from '~/models/calendar.model';
 
 import { activitySnapshot } from '~/models/activity.model';
+import { upNextPage, type UpNextPage } from '~/models/progress.model';
 import { watchingSnapshot } from '~/models/watching.model';
 
 import { ErrorService } from '~/services/error.service';
@@ -24,14 +25,35 @@ import { keepActiveView } from '~/utils/active-view';
 type ReadContext = { session: ReturnType<typeof useAuthSettingsStore>; renewed: boolean };
 type ReadResult<Result> = { data: Result } | { renewed: boolean };
 
-/** Choose the adapter before dispatch. Never turn a failed v2 read into a second v1 request. */
+type ApiRequest<Result> = (client: ReturnType<typeof createTraktApi>) => Promise<Result>;
+type ReadOptions = Partial<ReadContext> & { decode?: (response: Response) => Promise<unknown> };
+
+/** Older callers choose their adapter before dispatch. A failed v2 read must never trigger a second v1 request. */
 async function read<Result>(
   owner: ProfileClients,
   signal: AbortSignal | undefined,
-  request: (client: ReturnType<typeof createTraktApi>) => Promise<Result>,
-  context?: Partial<ReadContext> & { decode?: (response: Response) => Promise<unknown> },
+  request: ApiRequest<Result>,
+  context?: ReadOptions,
 ): Promise<ReadResult<Result>> {
-  const auth = context?.session ?? useAuthSettingsStore();
+  const session = context?.session ?? useAuthSettingsStore();
+  const initial = session.auth?.trakt;
+  if (signal?.aborted || owner.signal.aborted || session.user !== owner.account || !session.isAuthenticated || !initial)
+    throw new DOMException('Session changed', 'AbortError');
+  let renewed = context?.renewed ?? false;
+  if (!providerSnapshot(initial)) return { renewed };
+  if (!renewed && expired(initial)) renewed = await renewRead(session, initial, signal, owner.signal);
+  if (!session.auth?.trakt || !projectGrant(session.auth.trakt)) return { renewed };
+  return { data: await requestApi(owner, signal, request, { ...context, session, renewed }) };
+}
+
+/** The managed transport only needs the active bearer. The host owns expiry and rotation. */
+async function requestApi<Result>(
+  owner: ProfileClients,
+  signal: AbortSignal | undefined,
+  request: ApiRequest<Result>,
+  context: ReadOptions & ReadContext,
+): Promise<Result> {
+  const auth = context.session;
   const current = keepActiveView(() => auth.sessionOwner(owner.signal));
 
   function active() {
@@ -42,32 +64,29 @@ async function read<Result>(
 
   const initial = active();
   if (signal?.aborted) throw new DOMException('Read cancelled', 'AbortError');
-  let renewed = context?.renewed ?? false;
-  if (!providerSnapshot(initial)) return { renewed };
+  let { renewed } = context;
   if (!renewed && expired(initial)) renewed = await renewRead(auth, initial, signal, owner.signal);
   const limits = await owner.trakt.limits();
-  const selected = projectGrant(active());
-  if (!selected) return { renewed };
+  const selected = active();
+  if (expired(selected)) throw new IncompleteGrant();
 
   // Keep the rejection and retry allowance local to the read. The store coordinates renewal across all callers.
   let rejected: Grant | undefined;
   const client = createTraktApi({
     clientId: traktClientSettings.client_id,
     limits,
-    decode: context?.decode,
+    decode: context.decode,
     session: {
       getSignal: () => owner.signal,
       getToken: () => {
         const grant = active();
         // The transport compares the sent token again on 401, even if it just expired.
-        if (grant.access_token === selected.access_token) return selected.access_token;
-        const next = projectGrant(grant);
-        if (!next) throw new IncompleteGrant();
-        return next.access_token;
+        if (!grant.access_token || (grant.access_token !== selected.access_token && expired(grant))) throw new IncompleteGrant();
+        return grant.access_token;
       },
       async refresh() {
         active();
-        if (!renewed && rejected) await renewRead(auth, rejected, signal, owner.signal);
+        if (!renewed && rejected) renewed = await renewRead(auth, rejected, signal, owner.signal);
       },
     },
     async fetch(input, init) {
@@ -84,7 +103,7 @@ async function read<Result>(
     const data = await request(client);
     active();
     if (signal?.aborted) throw new DOMException('Read cancelled', 'AbortError');
-    return { data };
+    return data;
   } catch (error) {
     const denied = rejected;
     if (current() && !signal?.aborted && denied && error instanceof HttpError && error.response.status === 401) {
@@ -155,6 +174,44 @@ function pagination(headers: Headers, requested: boolean) {
   return { page, pageCount, itemCount, limit };
 }
 
+function readUpNext(owner: ProfileClients, signal: AbortSignal, context: ReadContext) {
+  if (owner.trakt.isStaging) throw new Error('Up Next requires the production API');
+  return requestApi(
+    owner,
+    signal,
+    async client => {
+      const limit = 100;
+      const data: UpNextPage = [];
+      let total: number | undefined;
+      for (let page = 1; ; page += 1) {
+        // The next page is meaningful only after checking the previous page's boundaries.
+        // eslint-disable-next-line no-await-in-loop
+        const response = await client.sync.progressUpNextStandard({ extended: 'full', page, limit }, { signal, cache: 'no-store' });
+        if (response.status !== 200) throw new Error('Unexpected Trakt Up Next status');
+        const rows = upNextPage.safeParse(response.data).data;
+        if (!rows) throw new Error('Invalid Up Next response');
+        const info = pagination(response.headers, page > 1 || rows.length >= limit);
+        if (!info) return { data: rows };
+
+        total ??= info.itemCount;
+        if (
+          !Number.isSafeInteger(total) ||
+          info.itemCount !== total ||
+          info.page !== page ||
+          info.limit !== limit ||
+          (info.pageCount !== Math.ceil(total / limit) && !(total === 0 && info.pageCount === 1)) ||
+          rows.length !== Math.min(limit, total - data.length)
+        ) {
+          throw new Error('Inconsistent Up Next pagination');
+        }
+        data.push(...rows);
+        if (data.length === total) return { data };
+      }
+    },
+    { ...context, decode: readViewingBody },
+  );
+}
+
 function readHistory(owner: ProfileClients, query: TraktHistoryGetQuery, signal: AbortSignal, context: ReadContext): Promise<ReadResult<unknown>> {
   return read(
     owner,
@@ -203,4 +260,4 @@ async function postRemoval(owner: ProfileClients, token: string, id: string, sig
   return response.data;
 }
 
-export { postRemoval, readActivity, readWatching, readCalendar, readHistory, type ReadContext, type ReadResult };
+export { postRemoval, readActivity, readWatching, readCalendar, readHistory, readUpNext, type ReadContext, type ReadResult };

@@ -216,8 +216,12 @@ describe('single-viewing removal', () => {
       expect(transport).toHaveBeenCalledTimes(1);
     });
 
-    const deck = (episode: number) => new Response(`<a class="watch" data-episode-id="${episode}" data-full-title="North" data-type="episode"></a>`);
-    it.each(['eviction', 'switch'] as const)('handles intentional On Deck cancellation after %s without a failure notification', async event => {
+    const nextEpisode = (episode: number) => ({
+      show: { title: 'North', ids: { trakt: episode + 1000 } },
+      progress: { next_episode: { ids: { trakt: episode }, title: 'Pilot', season: 0, number: 0 } },
+    });
+    const upNext = (episode: number) => Response.json([nextEpisode(episode)]);
+    it.each(['eviction', 'switch'] as const)('handles intentional Up Next cancellation after %s without a failure notification', async event => {
       expect.assertions(5);
       const store = useProgressStore();
       const old = deferred<Response>();
@@ -225,39 +229,39 @@ describe('single-viewing removal', () => {
       const read = store.fetchProgress();
       await vi.advanceTimersByTimeAsync(1500);
       expect(store.loading).toBeTruthy();
-      const stop = { eviction: TraktService.evict.progress.deck, switch: interrupt.switch };
+      const stop = { eviction: TraktService.evict.progress.upNext, switch: interrupt.switch };
       await stop[event]();
       await expect(read).resolves.toBeUndefined();
-      old.resolve(deck(501));
+      old.resolve(upNext(501));
       await vi.advanceTimersByTimeAsync(100);
       expect(store.progress).toStrictEqual([]);
       expect(store.loading).toBeFalsy();
       expect(NotificationService.error).not.toHaveBeenCalled();
     });
 
-    it('never restores an older On Deck response after a removal', async () => {
+    it('never restores an older Up Next response after a removal', async () => {
       expect.assertions(5);
       const old = deferred<Response>();
       transport.mockReturnValueOnce(old.promise);
-      const first = TraktService.progress.onDeck().catch((error: unknown) => error);
+      const first = TraktService.progress.upNext().catch((error: unknown) => error);
       await vi.advanceTimersByTimeAsync(100);
       expect(transport).toHaveBeenCalledTimes(1);
       transport.mockResolvedValueOnce(success());
       await remove();
       await expect(first).resolves.toBeInstanceOf(SnapshotInvalidated);
       expect(transport.mock.calls[0][1]?.signal?.aborted).toBeTruthy();
-      old.resolve(deck(501));
+      old.resolve(upNext(501));
       await vi.advanceTimersByTimeAsync(100);
-      transport.mockResolvedValueOnce(deck(502));
-      await expect(TraktService.progress.onDeck()).resolves.toMatchObject([{ episodeId: '502' }]);
+      transport.mockResolvedValueOnce(upNext(502));
+      await expect(TraktService.progress.upNext()).resolves.toMatchObject([{ episodeId: 502 }]);
       expect(transport).toHaveBeenCalledTimes(3);
     });
 
-    it('never caches incomplete On Deck markup', async () => {
+    it('never caches incomplete Up Next responses', async () => {
       expect.assertions(3);
-      transport.mockResolvedValueOnce(new Response('<a class="watch" data-episode-id="501"></a>')).mockResolvedValueOnce(deck(502));
-      await expect(TraktService.progress.onDeck()).rejects.toThrow('Invalid On Deck response');
-      await expect(TraktService.progress.onDeck()).resolves.toMatchObject([{ episodeId: '502' }]);
+      transport.mockResolvedValueOnce(Response.json([{ progress: { next_episode: {} } }])).mockResolvedValueOnce(upNext(502));
+      await expect(TraktService.progress.upNext()).rejects.toThrow('Invalid Up Next response');
+      await expect(TraktService.progress.upNext()).resolves.toMatchObject([{ episodeId: 502 }]);
       expect(transport).toHaveBeenCalledTimes(2);
     });
 
@@ -266,17 +270,17 @@ describe('single-viewing removal', () => {
       { event: 'rotation', result: 'lost' },
       { event: 'switch', result: 'confirmed' },
       { event: 'switch', result: 'lost' },
-    ] as const)('expires saved History and On Deck across a $event during a $result removal', async ({ event, result }) => {
+    ] as const)('expires saved History and Up Next across a $event during a $result removal', async ({ event, result }) => {
       expect.assertions(7);
       const play = (id: number) => ({ id, type: 'movie', movie: MOVIE, watched_at: '2026-03-01T04:05:06Z' });
       const receiptDue = deferred<Response>();
       transport
         .mockResolvedValueOnce(Response.json([play(501), play(502)]))
-        .mockResolvedValueOnce(deck(501))
+        .mockResolvedValueOnce(upNext(501))
         .mockReturnValueOnce(receiptDue.promise);
       await TraktService.history({});
-      await TraktService.progress.onDeck();
-      await expect(TraktService.progress.onDeck()).resolves.toMatchObject([{ episodeId: '501' }]);
+      await TraktService.progress.upNext();
+      await expect(TraktService.progress.upNext()).resolves.toMatchObject([{ episodeId: 501 }]);
       expect(transport).toHaveBeenCalledTimes(2);
       const attempt = TraktService.remove.history({ ids: [501] }).catch((error: unknown) => error);
       await vi.advanceTimersByTimeAsync(100);
@@ -293,11 +297,11 @@ describe('single-viewing removal', () => {
       pinia = createPinia();
       setActivePinia(pinia);
       await useAuthSettingsStore().initAuthStore();
-      transport.mockResolvedValueOnce(Response.json([play(502)])).mockResolvedValueOnce(deck(502));
+      transport.mockResolvedValueOnce(Response.json([play(502)])).mockResolvedValueOnce(upNext(502));
       const history = await TraktService.history({});
       expect(history.data.map(row => row.id)).toStrictEqual([502]);
-      await expect(TraktService.progress.onDeck()).resolves.toMatchObject([{ episodeId: '502' }]);
-      await expect(TraktService.progress.onDeck()).resolves.toMatchObject([{ episodeId: '502' }]);
+      await expect(TraktService.progress.upNext()).resolves.toMatchObject([{ episodeId: 502 }]);
+      await expect(TraktService.progress.upNext()).resolves.toMatchObject([{ episodeId: 502 }]);
       expect(transport).toHaveBeenCalledTimes(5);
     });
 

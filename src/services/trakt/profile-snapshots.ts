@@ -38,7 +38,7 @@ type SnapshotGroup =
   | 'ratings-shows'
   | 'ratings-seasons'
   | 'ratings-episodes'
-  | 'on-deck'
+  | 'up-next'
   | 'stats';
 
 export type SnapshotSource = {

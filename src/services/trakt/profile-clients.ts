@@ -60,7 +60,7 @@ export class ProfileClients {
       ratings: new ProfileSnapshots(this, 'ratings'),
       publicRatings: new ProfileSnapshots(this, 'public-ratings'),
       stats: new ProfileSnapshots(this, 'stats'),
-      onDeck: new ProfileSnapshots(this, 'on-deck'),
+      upNext: new ProfileSnapshots(this, 'up-next'),
       watchedMovies: new ProfileSnapshots(this, 'movie-watched'),
       collectedMovies: new ProfileSnapshots(this, 'movie-collected'),
       watchedShows: new ProfileSnapshots(this, 'show-watched'),

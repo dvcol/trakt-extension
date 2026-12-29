@@ -13,7 +13,7 @@ async function invalidate(owner: ProfileClients) {
     owner.snapshots.watchedMovies.invalidateAfterEdit(),
     owner.snapshots.watchedShows.invalidateAfterEdit(),
     owner.snapshots.stats.invalidateAfterEdit(),
-    owner.snapshots.onDeck.invalidateAfterEdit(),
+    owner.snapshots.upNext.invalidateAfterEdit(),
   ]);
   if (effects.some(effect => effect.status === 'rejected')) Logger.warn('Unable to invalidate all viewing data');
 }
