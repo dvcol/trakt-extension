@@ -1,19 +1,18 @@
-export type LoginAuthResponseFailure = {
-  error: string;
-  error_description: string;
-  state: string;
-};
+type TraktCallback = { code: string; state: string };
 
-export type LoginAuthRequestSuccess = {
-  code: string;
-};
+type LoginResponse = { type: 'simkl'; code: string } | { type: 'trakt'; callback: TraktCallback } | { type: 'denied'; state: string };
 
-export type LoginAuthResponse<T extends 'success' | 'failure' | 'any' = 'any'> = T extends 'success'
-  ? LoginAuthRequestSuccess
-  : T extends 'failure'
-    ? LoginAuthResponseFailure
-    : LoginAuthRequestSuccess | LoginAuthResponseFailure;
+/** A cancelled attempt can release its own verifier but must never trigger an exchange. */
+function loginResponse(query?: Record<string, string>): LoginResponse | undefined {
+  if (!query) return;
+  if (query.error) {
+    if (query.state && !query.simkl) return { type: 'denied', state: query.state };
+    return;
+  }
+  if (!query.code) return;
+  if (query.simkl === 'true' || query.simkl === '1') return { type: 'simkl', code: query.code };
+  if (query.state && !query.simkl) return { type: 'trakt', callback: { code: query.code, state: query.state } };
+}
 
-export const isLoginAuthResponseSuccess = <T extends Record<string, unknown>>(
-  response: LoginAuthResponse | T,
-): response is LoginAuthRequestSuccess & T => 'code' in response;
+export { loginResponse };
+export type { TraktCallback, LoginResponse };

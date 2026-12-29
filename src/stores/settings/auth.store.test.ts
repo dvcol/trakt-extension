@@ -3,6 +3,7 @@ import { createPinia, disposePinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useAuthSettingsStore } from './auth.store';
+import { extensionLogin, loginCallback } from './login.mock';
 import { useUserSettingsStore } from './user.store';
 
 import type { Pinia } from 'pinia';
@@ -23,7 +24,15 @@ const account = 'first';
 const key = 'settings.auth.first';
 const grant = (token: string, lifetime = 3600000) => ({ access_token: token, refresh_token: token, expires: Date.now() + lifetime });
 const profile = () => Response.json({ user: { username: account, name: 'Viewer' } });
-const rotate = () => Response.json({ access_token: 'fresh', refresh_token: 'fresh', created_at: Date.now() / 1000, expires_in: 3600 });
+const rotate = () =>
+  Response.json({
+    access_token: 'fresh',
+    refresh_token: 'fresh',
+    created_at: Math.floor(Date.now() / 1000),
+    expires_in: 3600,
+    token_type: 'bearer',
+    scope: 'public',
+  });
 
 async function stalledRefresh() {
   const started = Promise.withResolvers<void>();
@@ -40,8 +49,10 @@ async function stalledRefresh() {
 
 describe('recovering the selected session', () => {
   let pinia: Pinia;
+  let extension: ReturnType<typeof extensionLogin>;
 
   beforeEach(async () => {
+    extension = extensionLogin();
     pinia = createPinia();
     setActivePinia(pinia);
     vi.useFakeTimers();
@@ -58,6 +69,7 @@ describe('recovering the selected session', () => {
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();
+    extension.restore();
     vi.unstubAllGlobals();
     transport.mockReset();
     localStorage.clear();
@@ -278,7 +290,7 @@ describe('recovering the selected session', () => {
     const auth = useAuthSettingsStore();
     await auth.initAuthStore();
     transport.mockResolvedValueOnce(rotate()).mockResolvedValueOnce(Response.json({}, { status: 503 }));
-    await expect(TraktService.login('test')).rejects.toThrow(HttpError);
+    await expect(TraktService.login(await loginCallback())).rejects.toThrow(HttpError);
     expect(auth.user).toBe(account);
     expect(TraktService.auth.trakt?.access_token).toBe('first');
     await expect(storage.sync.get(key)).resolves.toStrictEqual(original);
@@ -297,7 +309,7 @@ describe('recovering the selected session', () => {
       started.resolve();
       return gate.promise;
     });
-    const login = TraktService.login('test');
+    const login = TraktService.login(await loginCallback());
     await started.promise;
     expect(TraktService.auth.trakt?.access_token).toBe('first');
     await auth.setCurrentUser('second');
@@ -315,7 +327,7 @@ describe('recovering the selected session', () => {
     const auth = useAuthSettingsStore();
     await auth.initAuthStore();
     transport.mockResolvedValueOnce(rotate()).mockResolvedValueOnce(profile());
-    await TraktService.login('test');
+    await TraktService.login(await loginCallback());
     expect(auth.user).toBe('first');
     expect(useUserSettingsStore().userSetting.user?.name).toBe('Viewer');
     expect(TraktService.auth.trakt?.access_token).toBe('fresh');
@@ -381,7 +393,7 @@ describe('recovering the selected session', () => {
     const auth = useAuthSettingsStore();
     await auth.initAuthStore();
     transport.mockResolvedValueOnce(rotate()).mockResolvedValueOnce(Response.json({ user: { username } }));
-    await expect(TraktService.login('test')).rejects.toThrow('Missing Trakt profile');
+    await expect(TraktService.login(await loginCallback())).rejects.toThrow('Missing Trakt profile');
     expect(auth.user).toBe('first');
     await expect(storage.sync.getAll('settings.auth.')).resolves.toStrictEqual({ [key]: original });
   });
@@ -421,7 +433,7 @@ describe('recovering the selected session', () => {
     });
     transport.mockResolvedValueOnce(rotate()).mockResolvedValueOnce(Response.json({ user: { username: account, name: null, about: null } }));
     const controller = new AbortController();
-    const login = TraktService.login('test', controller.signal);
+    const login = TraktService.login(await loginCallback(), controller.signal);
     await started.promise;
     controller.abort();
     await (replace ? write(key, latest) : Promise.resolve());

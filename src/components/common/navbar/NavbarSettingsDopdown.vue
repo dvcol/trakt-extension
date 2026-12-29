@@ -21,6 +21,7 @@ import IconLogOut from '~/components/icons/IconLogOut.vue';
 import { getRouteIcon, Route } from '~/models/router.model';
 import { Logger } from '~/services/logger.service';
 import { NavbarService } from '~/services/navbar.service';
+import { NotificationService } from '~/services/notification.service';
 import { TraktService } from '~/services/trakt.service';
 import { ExternaLinks } from '~/settings/external.links';
 import { useAppStateStoreRefs } from '~/stores/app-state.store';
@@ -32,6 +33,7 @@ import { defaultUser, useUserSettingsStoreRefs } from '~/stores/settings/user.st
 import { useI18n } from '~/utils/i18n.utils';
 
 const i18n = useI18n('navbar', 'settings');
+const loginMessage = useI18n('login');
 const router = useRouter();
 
 const { auths, user } = useAuthSettingsStoreRefs();
@@ -142,7 +144,12 @@ const onSelect: DropdownProps['onSelect'] = async (key: string) => {
         url: ExternaLinks.trakt[TraktService.isStaging ? 'staging' : 'production'],
       });
     case 'login':
-      return TraktService.approve({ prompt: true });
+      try {
+        await TraktService.approve({ prompt: true });
+      } catch {
+        NotificationService.message.error(loginMessage('redirect_failed'));
+      }
+      return;
     case 'logout':
       return logout();
     default:

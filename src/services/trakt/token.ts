@@ -19,14 +19,30 @@ function parseGrant(body: TraktAuthentication | TraktGrant) {
   return grant;
 }
 
-async function exchangeToken(input: { code: string } | { refresh_token: string }) {
+/** Stage the SDK grant in memory until the account store can verify and save it. */
+function loginOptions() {
+  let candidate: TraktGrant | undefined;
+  return {
+    clientId: traktClientSettings.client_id,
+    redirectUri: traktClientSettings.redirect_uri,
+    current: () => candidate,
+    async save(grant: TraktGrant) {
+      candidate = grant;
+    },
+    async clear() {
+      candidate = undefined;
+    },
+    approved() {
+      if (!candidate) throw new Error('Missing Trakt approval');
+      return parseGrant(candidate);
+    },
+  };
+}
+
+async function renewToken(refresh_token: string) {
   const { client_id, client_secret, redirect_uri } = traktClientSettings;
-  const credentials = { client_id, client_secret, redirect_uri };
   const { token } = new TraktClient({ ...traktClientSettings }).authentication.oAuth;
-  const request =
-    'code' in input
-      ? token.code({ ...credentials, ...input, grant_type: 'authorization_code' })
-      : token.refresh({ ...credentials, ...input, grant_type: 'refresh_token' });
+  const request = token.refresh({ client_id, client_secret, redirect_uri, refresh_token, grant_type: 'refresh_token' });
 
   const response = Promise.resolve(request)
     .then(async result => parseGrant(await result.json()))
@@ -40,4 +56,4 @@ async function exchangeToken(input: { code: string } | { refresh_token: string }
   return withSessionTimeout(response, () => request.cancel());
 }
 
-export { exchangeToken, parseGrant };
+export { loginOptions, renewToken };

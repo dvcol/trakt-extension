@@ -7,6 +7,10 @@
     "message": "Waiting for you to approve this code on Trakt.",
     "description": "Login polling title"
   },
+  "login__redirect_failed": {
+    "message": "Couldn’t open Trakt sign-in. Try again or use a device code.",
+    "description": "Browser storage or navigation prevented sign-in from starting"
+  },
   "login__device_request": {
     "message": "Requesting a code from Trakt…",
     "description": "Waiting for the first device sign-in response"

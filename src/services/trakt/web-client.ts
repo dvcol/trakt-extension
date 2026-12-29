@@ -7,12 +7,13 @@ const exchanges = new Map<string, AbortController>();
 const invalidated = new Set<string>();
 const commits = new Map<string, Promise<void>>();
 const randomValue = z.string().regex(/^[A-Za-z0-9_-]{43}$/u);
-const authorization = z.object({
+export const authorization = z.object({
   clientId: z.string().min(1),
   redirectUri: z.string().min(1),
   createdAt: z.number().int().nonnegative(),
   state: randomValue,
   verifier: randomValue,
+  owner: z.string().optional(),
 });
 
 type WebOptions = Omit<TraktOptions, 'attempts'>;
@@ -65,7 +66,7 @@ function ownExchange(key: string, caller?: AbortSignal) {
 }
 
 /** Keep the verifier for one same-tab redirect, separate from saved grants and cross-device sync. */
-function redirectAttempts(key: string): OAuthAttemptStore {
+function redirectAttempts(key: string, owner?: string): OAuthAttemptStore {
   const forget = () => {
     invalidated.add(key);
     try {
@@ -84,7 +85,7 @@ function redirectAttempts(key: string): OAuthAttemptStore {
       forget();
     },
     save(attempt) {
-      sessionStorage.setItem(key, JSON.stringify(attempt));
+      sessionStorage.setItem(key, JSON.stringify({ ...attempt, owner }));
     },
     consume(state) {
       if (invalidated.has(key)) {
@@ -105,18 +106,29 @@ function redirectAttempts(key: string): OAuthAttemptStore {
       if (result.success && result.data.state !== state) return;
       // The SDK validates the app, redirect and lifetime before using the consumed verifier.
       forget();
+      if (owner && result.data?.owner !== owner) return;
       return result.data;
     },
   };
 }
 
-export function createWebTrakt(options: WebOptions): WebClient {
+/** Key attempts by the exact callback and client registered for this page. */
+export function attemptKey({ clientId, redirectUri }: Pick<WebOptions, 'clientId' | 'redirectUri'>) {
+  return `trakt-extension.oauth.attempt.v1.${JSON.stringify([clientId, redirectUri])}`;
+}
+
+/** Provider denial ends only the matching sign-in attempt. */
+export function discardWebAttempt(options: WebOptions, state: string) {
+  redirectAttempts(attemptKey(options)).consume(state);
+}
+
+export function createWebTrakt(options: WebOptions, loginOwner?: string): WebClient {
   const redirect = new URL(options.redirectUri);
   if (redirect.protocol !== 'https:' || redirect.username || redirect.password || options.redirectUri.includes('#')) {
     throw new TypeError('Expected an HTTPS redirect');
   }
-  const key = `trakt-extension.oauth.attempt.v1.${JSON.stringify([options.clientId, options.redirectUri])}`;
-  const attempts = redirectAttempts(key);
+  const key = attemptKey(options);
+  const attempts = redirectAttempts(key, loginOwner);
   let exchanging: AbortSignal | undefined;
   let revoking = false;
 

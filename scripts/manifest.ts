@@ -1,6 +1,5 @@
 import { Config as SimklConfig } from '@dvcol/simkl-http-client/config';
 import { Config as TmdbConfig } from '@dvcol/tmdb-http-client/config';
-import { Config as TraktConfig } from '@dvcol/trakt-http-client/config';
 
 // oxlint-disable-next-line import/no-relative-parent-imports -- The package manifest supplies the published title and version.
 import pkg from '../package.json';
@@ -11,11 +10,12 @@ import type { Manifest } from 'webextension-polyfill';
 
 const Endpoints = {
   Trakt: {
-    Domain: TraktConfig.Website.Production,
-    StagingDomain: TraktConfig.Website.Staging,
+    Domain: 'https://trakt.tv',
+    Authorization: 'https://auth.trakt.tv',
+    StagingDomain: 'https://staging.trakt.tv',
     SubDomain: 'https://*.trakt.tv',
-    Api: TraktConfig.Endpoint.Production,
-    StagingApi: TraktConfig.Endpoint.Staging,
+    Api: 'https://api.trakt.tv',
+    StagingApi: 'https://api-staging.trakt.tv',
   },
   Tmdb: {
     Api: TmdbConfig.Endpoint,
@@ -86,6 +86,7 @@ const manifest: WebManifest = {
     {
       resources: ['/views/options/index.html'],
       matches: [
+        `${Endpoints.Trakt.Authorization}/*`,
         `${Endpoints.Trakt.Api}/*`,
         `${Endpoints.Trakt.StagingApi}/*`,
         `${Endpoints.Trakt.Domain}/*`,
