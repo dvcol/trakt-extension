@@ -19,25 +19,19 @@ import { TraktApiExtended, TraktApiResponseError, TraktExpiredTokenError } from 
 
 import { createTab } from '@dvcol/web-extension-utils/chrome/tabs';
 
-import type { JsonWriterOptions } from '@dvcol/common-utils/common/save';
-
 import type { CancellablePromise } from '@dvcol/common-utils/http/fetch';
 import type { SimklUserSettings } from '@dvcol/simkl-http-client/models';
 import type {
   TraktAuthenticationApprove,
-  TraktCollectionGetQuery,
   TraktDeviceAuthentication,
   TraktEpisodeExtended,
   TraktEpisodeShort,
-  TraktFavoriteGetQuery,
   TraktHistoryGetQuery,
-  TraktListItemsGetQuery,
   TraktMovieExtended,
   TraktPersonExtended,
   TraktRatingTypes,
   TraktSeasonExtended,
   TraktShowExtended,
-  TraktWatchlistGetQuery,
 } from '@dvcol/trakt-http-client/models';
 
 import type { ZodType } from 'zod';
@@ -60,6 +54,7 @@ import { matchesViewing, type Cancellation, type CheckinPayload, type PlaybackCo
 import { ErrorService } from '~/services/error.service';
 import { LoadingBarService } from '~/services/loading-bar.service';
 import { Logger } from '~/services/logger.service';
+import { exportList, type ExportOptions, type ExportSource } from '~/services/trakt/export';
 import { expired, validToken, withSessionTimeout } from '~/services/trakt/grant-store';
 import { removeViewing } from '~/services/trakt/history-removal';
 import {
@@ -93,7 +88,6 @@ import { useExtensionSettingsStore } from '~/stores/settings/extension.store';
 import { useUserSettingsStore } from '~/stores/settings/user.store';
 import { CachePrefix, TraktChromeCacheStore } from '~/utils/cache.utils';
 import { readWithDeadline } from '~/utils/read-deadline';
-import { cancellablePaginatedWriteJson } from '~/utils/trakt-service.utils';
 
 type SnapshotLoader = (signal: AbortSignal, context: ReadContext) => Promise<unknown>;
 
@@ -185,7 +179,6 @@ async function invalidatePlayback(owner: ProfileClients, includeHistory: boolean
   const changes = [upNext.invalidateAfterEdit(), watchedMovies.invalidateAfterEdit(), watchedShows.invalidateAfterEdit()];
   if (includeHistory) changes.push(owner.history.invalidateAfterEdit());
   const results = await Promise.allSettled(changes);
-  if (includeHistory) owner.trakt.sync.history.get.cached.evict().catch(() => Logger.warn('Unable to evict legacy history'));
   if (results.some(result => result.status === 'rejected')) Logger.warn('Unable to invalidate all playback data');
 }
 
@@ -943,7 +936,7 @@ export class TraktService {
         TraktService.tmdbClient.v3.providers.regions.cached.evict(),
         TraktService.profile.snapshots.movieLookup.clear(),
       ]),
-    history: () => Promise.all([TraktService.profile.history.clear(), TraktService.traktClient.sync.history.get.cached.evict()]),
+    history: () => TraktService.profile.history.clear(),
     watchlist: () => TraktService.profile.snapshots.watchlist.clear(),
     favorites: () => TraktService.profile.snapshots.favorites.clear(),
     movies: () => TraktService.traktClient.movies.summary.cached.evict(),
@@ -991,16 +984,7 @@ export class TraktService {
       ]),
   };
 
-  static export = {
-    history: ({ payload, writer }: { payload?: TraktHistoryGetQuery; writer?: JsonWriterOptions } = {}) =>
-      cancellablePaginatedWriteJson(TraktService.traktClient.sync.history.get, payload, writer),
-    watchlist: ({ payload, writer }: { payload?: TraktWatchlistGetQuery; writer?: JsonWriterOptions } = {}) =>
-      cancellablePaginatedWriteJson(TraktService.traktClient.sync.watchlist.get, payload, writer),
-    collection: ({ payload, writer }: { payload?: TraktCollectionGetQuery; writer?: JsonWriterOptions } = {}) =>
-      cancellablePaginatedWriteJson(TraktService.traktClient.sync.collection.get, payload, writer),
-    favorites: ({ payload, writer }: { payload?: TraktFavoriteGetQuery; writer?: JsonWriterOptions } = {}) =>
-      cancellablePaginatedWriteJson(TraktService.traktClient.sync.favorites.get, payload, writer),
-    list: ({ payload, writer }: { payload: TraktListItemsGetQuery; writer?: JsonWriterOptions }) =>
-      cancellablePaginatedWriteJson(TraktService.traktClient.users.list.items.get, payload, writer),
-  };
+  static export(list: ExportSource, options: ExportOptions) {
+    return exportList(this.profile, readContext(), snapshotRequest(list), options);
+  }
 }

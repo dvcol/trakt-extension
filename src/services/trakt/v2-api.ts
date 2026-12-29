@@ -3,7 +3,7 @@ import { createTraktApi, HttpError } from '@dvcol/trakt-v2';
 import { expired, type Grant } from './grant-store';
 import { isPrivateUserDenial, renewRead } from './session-read';
 import { IncompleteGrant } from './v2-session';
-import { readLibraryBody, readViewingBody } from './viewing-body';
+import { parseLibraryBody, readLibraryBody, readViewingBody } from './viewing-body';
 
 import { readWriteReceipt } from './write-receipt';
 
@@ -16,6 +16,7 @@ import type { CalendarFeed, CalendarQuery, CalendarVariant } from '~/models/cale
 import type { useAuthSettingsStore } from '~/stores/settings/auth.store';
 
 import { activitySnapshot } from '~/models/activity.model';
+import { matchesBatch } from '~/models/pagination.model';
 import { upNextPage } from '~/models/progress.model';
 import { searchType, type SearchQuery } from '~/models/search-result.model';
 import { watchingSnapshot } from '~/models/watching.model';
@@ -301,21 +302,11 @@ async function readAllPages(load: (cursor?: Cursor) => Promise<LibraryResponse>,
     const fullPage = limit !== undefined && Array.isArray(rows) && rows.length >= limit;
     const info = pagination(headers, page > 1 || fullPage);
     if (!info) return { data: rows };
-    total ??= info.itemCount;
-    limit ??= info.limit;
-    if (
-      !Array.isArray(rows) ||
-      !Number.isSafeInteger(total) ||
-      !Number.isSafeInteger(limit) ||
-      limit < 1 ||
-      info.itemCount !== total ||
-      info.page !== page ||
-      info.limit !== limit ||
-      (info.pageCount !== Math.ceil(total / limit) && !(total === 0 && info.pageCount === 1)) ||
-      rows.length !== Math.min(limit, total - data.length)
-    ) {
+    if (!Array.isArray(rows) || !matchesBatch(info, { page, limit, total, received: rows.length })) {
       throw new Error(options.error);
     }
+    total ??= info.itemCount;
+    limit ??= info.limit;
     rows.forEach(row => data.push(row));
     if (data.length === total) return { data };
     cursor = { page: page + 1, limit };
@@ -342,6 +333,20 @@ async function readLibrary(owner: ProfileClients, signal: AbortSignal, context: 
       return cursor ? { data, pagination: cursor } : { data };
     },
     { ...context, decode: readLibraryBody, fetch: fetchTrakt },
+  );
+}
+
+/** Keep the original JSON for file output, including fields outside the UI models and exact integer tokens. */
+function readExportPage(owner: ProfileClients, signal: AbortSignal, context: ReadContext, request: LibraryRequest) {
+  return requestApi(
+    owner,
+    signal,
+    async client => {
+      const response = await request(client, { signal, cache: 'no-store' });
+      if (response.status !== 200 || typeof response.data !== 'string') throw new Error('Incomplete export response');
+      return { body: response.data.trim(), data: parseLibraryBody(response.data), pagination: pagination(response.headers, false) };
+    },
+    { ...context, decode: response => response.text(), fetch: fetchTrakt },
   );
 }
 
@@ -436,6 +441,7 @@ export {
   readCalendar,
   readHistory,
   readLibrary,
+  readExportPage,
   readPublic,
   readMovieLookup,
   readSearch,
