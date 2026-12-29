@@ -63,12 +63,14 @@ const { isItemListLoading, addToOrRemoveFromList, isItemInList, refreshList } =
 
 const isLoading = computed(() => {
   if (loading.value) return true;
-  if (!item.value?.id) return;
   if (!isListItemType(item.value.type)) return;
+  const itemId = item.value.meta?.ids?.[item.value.type]?.trakt;
+  if (!itemId) return;
   return isItemListLoading({
     listType: list.value.type,
+    listId: list.value.id,
     itemType: item.value.type,
-    itemId: item.value?.id,
+    itemId,
   });
 });
 
@@ -86,6 +88,7 @@ const label = computed(() => {
 });
 
 const onClick = () => {
+  if (disabled.value || isLoading.value) return;
   if (!isListItemType(item.value.type)) return;
   const trakt = item.value?.meta?.ids?.[item.value.type]?.trakt;
   if (!trakt) return;

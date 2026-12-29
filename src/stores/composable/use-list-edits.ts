@@ -1,0 +1,126 @@
+import { shallowReactive, type Ref } from 'vue';
+
+import { prepareListEdit, listResult, type ListEdit, type ListResult } from '~/models/list-edit.model';
+import { ListType, type ListTypes, type ListEntity, type ListItemTypes, type AddOrRemoveListQuery } from '~/models/list.model';
+import { Logger } from '~/services/logger.service';
+import { NotificationService } from '~/services/notification.service';
+import { TraktService } from '~/services/trakt.service';
+import { useI18n } from '~/utils/i18n.utils';
+
+type Source = {
+  isAuthenticated: Ref<boolean>;
+  apply: (edit: ListEdit, result: ListResult) => void;
+  reconcile: (list: ListEntity, required: boolean) => Promise<void>;
+};
+
+function submit({ list, itemType, targets, remove, timestamp }: ListEdit) {
+  const service = remove ? TraktService.remove : TraktService.add;
+  const group = `${itemType}s`;
+  const entries = targets.map(ids => ({ ids }));
+  const request = { [group]: entries };
+  switch (list.type) {
+    case ListType.Watchlist:
+      return service.watchlist(request);
+    case ListType.Favorites:
+      return service.favorites(request);
+    case ListType.List:
+    case ListType.Collaboration:
+      if (!list.owner) throw new Error('Missing list owner');
+      return service.list({ id: list.owner.username, list_id: String(list.id), ...request });
+    case ListType.History:
+      if (remove) return TraktService.remove.history(request);
+      return TraktService.add.history({ [group]: entries.map(entry => ({ ...entry, watched_at: timestamp })) });
+    case ListType.Collection:
+      if (remove) return TraktService.remove.collection(request);
+      return TraktService.add.collection({ [group]: entries.map(entry => ({ ...entry, collected_at: timestamp })) });
+    default:
+      throw new Error('Unsupported list type');
+  }
+}
+
+/** A reset detaches all in-flight results, even if the same account signs back in. */
+export function useListEdits({ isAuthenticated, apply, reconcile }: Source) {
+  const pending = shallowReactive(new Set<ListEdit>());
+  const i18n = useI18n('common', 'notification');
+  const pendingEdit = ({
+    listType,
+    listId,
+    itemType,
+    itemId,
+  }: {
+    listType: ListTypes;
+    listId?: ListEntity['id'];
+    itemType: ListItemTypes;
+    itemId: string | number;
+  }) =>
+    Array.from(pending).find(
+      edit =>
+        edit.list.type === listType &&
+        (listId === undefined || String(edit.list.id) === String(listId)) &&
+        edit.itemType === itemType &&
+        edit.targets.some(ids => String(ids.trakt) === String(itemId)),
+    );
+  const isItemListLoading = (query: Parameters<typeof pendingEdit>[0]) => Boolean(pendingEdit(query));
+  const writingType = (type: ListTypes) => Array.from(pending).some(edit => edit.list.type === type);
+  let disposed = false;
+
+  function announce({ list, remove, itemType }: ListEdit, { status }: ListResult) {
+    if (status === 'present') return NotificationService.message.info(i18n('list_present'));
+    if (status !== 'confirmed') return NotificationService.message.warning(i18n(`list_${status}`));
+    const media = i18n(itemType, 'common', 'media', 'type');
+    const verb = i18n(remove ? 'removed_from' : 'added_to');
+    const name = i18n(list.type, 'common', 'list').toLowerCase();
+    const title = list.type === ListType.List || list.type === ListType.Collaboration ? list.name : undefined;
+    return NotificationService.message.success([media, verb, name, title].filter(Boolean).join(' '));
+  }
+
+  async function addToOrRemoveFromList(query: AddOrRemoveListQuery) {
+    if (disposed || !isAuthenticated.value) return;
+    let edit: ListEdit;
+    try {
+      edit = prepareListEdit(query);
+    } catch {
+      NotificationService.message.warning(i18n('list_invalid'));
+      return;
+    }
+    const { list, itemType, targets } = edit;
+    let conflict = false;
+    edit.targets = targets.filter(ids => {
+      const current = pendingEdit({ listType: list.type, listId: list.id, itemType, itemId: ids.trakt });
+      if (current && current.remove !== edit.remove) conflict = true;
+      return !current;
+    });
+    if (!edit.targets.length) {
+      if (conflict) NotificationService.message.warning(i18n('list_busy'));
+      return;
+    }
+    const skipped = edit.targets.length !== targets.length;
+    pending.add(edit);
+    try {
+      let body: unknown;
+      try {
+        body = await submit(edit);
+      } catch {
+        if (pending.has(edit)) Logger.warn('Trakt did not confirm the list change');
+      }
+      if (!pending.has(edit)) return;
+      const result = listResult(edit, body);
+      apply(edit, result);
+      const confirmed = result.status === 'confirmed' || result.status === 'present';
+      if (skipped) NotificationService.message.warning(i18n('list_busy'));
+      if (!skipped || !confirmed) announce(edit, result);
+      if (list.type !== ListType.History) await reconcile(list, !confirmed);
+      if (pending.has(edit)) return skipped && confirmed ? 'partial' : result.status;
+    } finally {
+      pending.delete(edit);
+    }
+  }
+  function reset() {
+    pending.clear();
+  }
+  function dispose() {
+    disposed = true;
+    reset();
+  }
+  return { reset, dispose, isItemListLoading, writingType, addToOrRemoveFromList };
+}

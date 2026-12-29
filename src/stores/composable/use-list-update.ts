@@ -2,12 +2,10 @@ import type { HistoryPlay } from '~/models/history-page.model';
 
 import { type AddOrRemoveIds, DefaultListId, DefaultLists, type ListItemTypes, ListType } from '~/models/list.model';
 import { Logger } from '~/services/logger.service';
-import { NotificationService } from '~/services/notification.service';
 import { useHistoryStore } from '~/stores/data/history.store';
 import { useListStore } from '~/stores/data/list.store';
 import { useMovieStore } from '~/stores/data/movie.store';
 import { useShowStore } from '~/stores/data/show.store';
-import { useI18n } from '~/utils/i18n.utils';
 
 export type AddOrRemoveQuery = {
   itemIds: AddOrRemoveIds;
@@ -19,8 +17,6 @@ export type AddOrRemoveQuery = {
 };
 
 export const useWatchedUpdates = () => {
-  const i18n = useI18n('common');
-
   const { addToOrRemoveFromList } = useListStore();
   const { fetchMovieWatched, refreshMovieWatched, fetchMovieCollected } = useMovieStore();
   const { fetchShowProgress, refreshShowProgress, fetchShowCollectionProgress } = useShowStore();
@@ -38,30 +34,20 @@ export const useWatchedUpdates = () => {
       if (!remove || !play) return;
       return removeViewing(play, () => (play.type === 'movie' ? refreshMovieWatched() : refreshShowProgress(String(play.show.ids.trakt))));
     }
-    const ids = Array.isArray(itemIds) ? itemIds.map(({ trakt }) => trakt) : itemIds.trakt;
-    if (!ids) {
-      const error = new Error('Trakt ID is required');
-      Logger.error('Failed to update watched status', error);
-      NotificationService.error(i18n(`history_${remove ? 'remove' : 'add'}_failed`, 'common', 'error'), error);
-    }
-    try {
-      await addToOrRemoveFromList({
-        list: {
-          id: DefaultListId.History,
-          type: ListType.History,
-          name: 'list_type__history',
-        },
-        itemType,
-        itemIds,
-        date,
-        remove,
-      });
-      await fetchWatched({ itemType, showId }, true);
-      await fetchHistory();
-    } catch (error) {
-      Logger.error('Failed to update watched status', error);
-      NotificationService.error(i18n(`history_${remove ? 'remove' : 'add'}_failed`, 'common', 'error'), error);
-    }
+    const outcome = await addToOrRemoveFromList({
+      list: {
+        id: DefaultListId.History,
+        type: ListType.History,
+        name: 'list_type__history',
+      },
+      itemType,
+      itemIds,
+      date,
+      remove,
+    });
+    if (!outcome) return;
+    const reads = await Promise.allSettled([fetchWatched({ itemType, showId }, true), fetchHistory({ force: true })]);
+    if (reads.some(read => read.status === 'rejected')) Logger.warn('Unable to refresh progress or History after editing History');
   };
 
   const fetchCollection = async ({ itemType, showId }: Pick<AddOrRemoveQuery, 'itemType' | 'showId'>, force?: boolean) => {
@@ -70,24 +56,18 @@ export const useWatchedUpdates = () => {
   };
 
   const addOrRemoveCollected = async ({ itemIds, itemType, remove, showId, date = new Date() }: AddOrRemoveQuery) => {
-    const ids = Array.isArray(itemIds) ? itemIds.map(({ trakt }) => trakt) : itemIds.trakt;
-    if (!ids) {
-      const error = new Error('Trakt ID is required');
-      Logger.error('Failed to update collection status', error);
-      NotificationService.error(i18n(`collection_${remove ? 'remove' : 'add'}_failed`, 'common', 'error'), error);
-    }
+    const outcome = await addToOrRemoveFromList({
+      list: itemType === 'movie' ? DefaultLists.MovieCollection : DefaultLists.ShowCollection,
+      itemType,
+      itemIds,
+      date,
+      remove,
+    });
+    if (!outcome) return;
     try {
-      await addToOrRemoveFromList({
-        list: DefaultLists.ShowCollection,
-        itemType,
-        itemIds,
-        date,
-        remove,
-      });
       await fetchCollection({ itemType, showId }, true);
-    } catch (error) {
-      Logger.error('Failed to update collection', error);
-      NotificationService.error(i18n(`collection_${remove ? 'remove' : 'add'}_failed`, 'common', 'error'), error);
+    } catch {
+      Logger.warn('Unable to refresh progress after editing the collection');
     }
   };
 

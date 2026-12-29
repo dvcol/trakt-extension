@@ -10,17 +10,18 @@ import { DefaultLists, ListType } from '~/models/list.model';
 import { useListStore } from '~/stores/data/list.store';
 import { useSearchStore } from '~/stores/data/search.store';
 
-const { watchlist, list, add, search, success } = vi.hoisted(() => ({
+const { watchlist, list, add, search, success, warning } = vi.hoisted(() => ({
   watchlist: vi.fn(),
   list: vi.fn(),
   add: vi.fn(),
   search: vi.fn(),
   success: vi.fn(),
+  warning: vi.fn(),
 }));
 vi.mock('~/services/trakt.service', () => ({ TraktService: { watchlist, list, add: { watchlist: add }, search } }));
 vi.mock('~/services/logger.service', () => ({ Logger: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('~/services/error.service', () => ({ ErrorService: { registerDictionary: vi.fn() } }));
-vi.mock('~/services/notification.service', () => ({ NotificationService: { error: vi.fn(), message: { success } } }));
+vi.mock('~/services/notification.service', () => ({ NotificationService: { error: vi.fn(), message: { success, warning } } }));
 vi.mock('~/stores/settings/auth.store', () => ({ useAuthSettingsStoreRefs: () => ({ user: ref('viewer'), isAuthenticated: ref(true) }) }));
 vi.mock('~/stores/data/lists.store', () => ({ useListsStoreRefs: () => ({ activeList: ref(DefaultLists.Watchlist) }) }));
 vi.mock('~/stores/data/activity.store', () => ({ useActivityStore: () => ({ evicted: {} }) }));
@@ -97,8 +98,9 @@ describe('lists and search', () => {
   });
 
   it.each([true, false])('#200 reports per-movie success with Trakt acceptance set to %s', async accepted => {
-    expect.assertions(2);
+    expect.assertions(4);
     const store = useListStore();
+    watchlist.mockResolvedValueOnce({ ...PAGE, data: [] });
     add.mockResolvedValueOnce({
       added: { movies: Number(accepted) },
       existing: { movies: 0 },
@@ -106,12 +108,9 @@ describe('lists and search', () => {
     });
     await store.addToOrRemoveFromList({ list: DefaultLists.Watchlist, itemType: 'movie', itemIds: { trakt: 42 } });
     expect(add).toHaveBeenCalledTimes(1);
-    expect({ notices: success.mock.calls.length, member: Boolean(store.isItemInList('watchlist', 'movie', 42)) }).toStrictEqual(
-      expectedOutcome({
-        baseline: { notices: 1, member: true },
-        target: { notices: Number(accepted), member: accepted },
-      }),
-    );
+    expect(success).toHaveBeenCalledTimes(Number(accepted));
+    expect(warning).toHaveBeenCalledTimes(Number(!accepted));
+    expect({ member: store.isItemInList('watchlist', 'movie', 42) }).toStrictEqual({ member: accepted });
   });
 
   it('#201 addresses a collaborative list by its owner', async () => {
