@@ -3,7 +3,9 @@ import { TraktClient } from '@dvcol/trakt-http-client';
 import { TraktApiResponseError } from '@dvcol/trakt-http-client/models';
 import { getActivePinia, type Pinia } from 'pinia';
 
-import type { SubmitOnce } from './history-removal';
+import { readWriteReceipt } from './write-receipt';
+
+import type { ListPost, SubmitOnce } from './profile-write';
 import type { BaseInit, BaseTemplate, BaseTemplateOptions } from '@dvcol/base-http-client';
 import type { RecursiveRecord } from '@dvcol/common-utils';
 import type { TraktApiParams, TraktApiRequest, TraktApiTemplate } from '@dvcol/trakt-http-client/models';
@@ -12,8 +14,6 @@ import type { RateLimit } from '@dvcol/trakt-v2';
 import type { CheckinPayload } from '~/models/watching.model';
 
 import { historyId, type HistoryId } from '~/models/history-page.model';
-
-import { readRemovalBody } from '~/models/history-removal.model';
 
 export const MANAGED_CHECKIN = Symbol('check-in');
 
@@ -69,6 +69,25 @@ export class ProfileTraktClient extends TraktClient {
     return enabled && !this.isStaging;
   }
 
+  /** Reserve before the final profile check and keep cancellation active until the receipt is parsed. */
+  async postList({ resource, operation, payload }: ListPost, signal: AbortSignal, submit: SubmitOnce) {
+    if (this.sharedQuota) await (await this.limits()).reserve(false, signal);
+    const endpoint = resource === 'list' ? this.users.list.items : this.sync[resource];
+    const { method, url, opts, body } = endpoint[operation];
+    return submit(async () => {
+      const request = super._call({ method, url, opts, body }, payload, { cache: 'no-store', redirect: 'error' });
+      const cancel = () => request.cancel();
+      signal.addEventListener('abort', cancel, { once: true });
+      try {
+        const response = await request;
+        if (response.status !== 200 && !(operation === 'add' && response.status === 201)) throw new Error('Unexpected Trakt list status');
+        return await readWriteReceipt(response);
+      } finally {
+        signal.removeEventListener('abort', cancel);
+      }
+    });
+  }
+
   /** The v1 SDK accepts only number[]. Use its authenticated route and serialize one validated integer without rounding it. */
   async removeViewing(id: HistoryId, signal: AbortSignal, submit: SubmitOnce): Promise<unknown> {
     const body = `{"ids":[${historyId.parse(id)}]}`;
@@ -81,7 +100,7 @@ export class ProfileTraktClient extends TraktClient {
       try {
         const response = await request;
         if (response.status !== 200) throw new Error('Unexpected Trakt removal status');
-        return await readRemovalBody(response);
+        return await readWriteReceipt(response);
       } finally {
         signal.removeEventListener('abort', cancel);
       }

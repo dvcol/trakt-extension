@@ -24,7 +24,11 @@ import {
 } from '~/stores/data/list.store';
 import { useListsStoreRefs } from '~/stores/data/lists.store';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
-import { useExtensionSettingsStore } from '~/stores/settings/extension.store';
+import {
+  QuickAction,
+  useExtensionSettingsStore,
+  type QuickActions,
+} from '~/stores/settings/extension.store';
 import { useI18n } from '~/utils/i18n.utils';
 import { useActiveAndDocumentVisible } from '~/utils/store.utils';
 import { useWatchActivated } from '~/utils/vue.utils';
@@ -82,9 +86,19 @@ const { onScroll, onUpdated, onLoadMore } = useListScrollEvents(refreshList, {
 const { getImageSettings } = useExtensionSettingsStore();
 const imageSettings = getImageSettings(Route.Watchlist);
 
-const onButtonClick = async ({ request }: { request: Promise<unknown> }) => {
+const onButtonClick = async ({
+  button,
+  request,
+}: {
+  button: QuickActions;
+  request: Promise<unknown>;
+}) => {
+  if (button === QuickAction.List) return;
+  const owner = user.value;
   await request;
-  await refreshList(undefined, { force: true });
+  if (owner === user.value && isAuthenticated.value) {
+    await refreshList(undefined, { force: true });
+  }
 };
 
 const { getEvicted } = useActivityStore();

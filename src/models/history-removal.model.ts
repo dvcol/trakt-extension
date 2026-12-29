@@ -1,4 +1,3 @@
-import parse from 'core-js-pure/es/json/parse.js';
 import { z } from 'zod';
 
 import { historyId, type HistoryPlay } from '~/models/history-page.model';
@@ -25,13 +24,4 @@ export function removalOutcome(play: HistoryPlay, response: unknown) {
   }
   if (not_found.ids?.length || deleted.movies + deleted.episodes !== 1) return 'unknown';
   return (play.type === 'movie' ? deleted.movies : deleted.episodes) === 1 ? 'confirmed' : 'unknown';
-}
-
-/** Preserve rejected IDs and leave noncanonical counts as strings so they cannot round to a false confirmation. */
-export async function readRemovalBody(response: Pick<Response, 'text'>) {
-  return parse(await response.text(), (_key, value, context) => {
-    if (typeof value !== 'number') return value;
-    if (Number.isSafeInteger(value) && context?.source === String(value)) return value;
-    return context?.source ?? null;
-  });
 }

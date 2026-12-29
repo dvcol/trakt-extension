@@ -18,5 +18,29 @@
   "common__notification__viewing_unconfirmed": {
     "message": "Check History and progress before trying again. The removal couldn’t be verified.",
     "description": "The result of removing one viewing is unclear."
+  },
+  "common__notification__list_rejected": {
+    "message": "Trakt couldn’t find the selected items. Check the list before trying again.",
+    "description": "No requested IDs were accepted."
+  },
+  "common__notification__list_busy": {
+    "message": "Skipped items that already have a pending change. Check them once it finishes.",
+    "description": "An overlapping list edit could not submit all selected items."
+  },
+  "common__notification__list_partial": {
+    "message": "Trakt confirmed only some items. Check the list before trying again.",
+    "description": "The provider rejected specific items in the selection."
+  },
+  "common__notification__list_unknown": {
+    "message": "Trakt didn’t confirm the result. Check the list before trying again.",
+    "description": "The server may have applied the change."
+  },
+  "common__notification__list_invalid": {
+    "message": "Check the selected list and items before trying again.",
+    "description": "The selection could not be submitted."
+  },
+  "common__notification__list_present": {
+    "message": "Trakt confirmed the selected items are on the list.",
+    "description": "Selection includes existing or updated entries."
   }
 }

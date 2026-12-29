@@ -1,16 +1,10 @@
-import { expired, sameGrant } from './grant-store';
-import { checkProfile, ProfileChanged } from './profile-cache';
-import { renewRead } from './session-read';
+import { writeOnce } from './profile-write';
 import { projectGrant } from './v2-session';
 
 import type { ProfileClients } from './profile-clients';
 
 import { singleViewing } from '~/models/history-page.model';
 import { Logger } from '~/services/logger.service';
-import { useAuthSettingsStore } from '~/stores/settings/auth.store';
-import { readWithDeadline } from '~/utils/read-deadline';
-
-export type SubmitOnce = <T>(send: () => Promise<T>) => Promise<T>;
 
 /** An ID carries no media type. An interrupted POST may already have changed any of these snapshots. */
 async function invalidate(owner: ProfileClients) {
@@ -29,41 +23,15 @@ export async function removeViewing(owner: ProfileClients, payload: unknown, ena
   const {
     ids: [id],
   } = singleViewing.parse(payload);
-  const session = useAuthSettingsStore();
-  const current = session.sessionOwner(owner.signal);
-  function active() {
-    const grant = session.auth?.trakt;
-    if (!current() || !session.isAuthenticated || session.user !== owner.account || !grant || !sameGrant(owner.auth.trakt, grant)) {
-      throw new ProfileChanged();
-    }
-    return grant;
-  }
-
-  let sent = false;
-  try {
-    return await readWithDeadline(
-      async signal => {
-        const initial = active();
-        if (expired(initial)) await renewRead(session, initial, signal, owner.signal);
-        const selected = { ...active() };
-        const submit: SubmitOnce = async send => {
-          // Both adapters call this after the quota wait, immediately before sending.
-          await checkProfile(owner, { requireSaved: true });
-          if (sent || signal.aborted || expired(selected) || !sameGrant(active(), selected)) throw new ProfileChanged();
-          sent = true;
-          return send();
-        };
-        const grant = enabled && projectGrant(selected);
-        if (grant) {
-          const { postRemoval } = await import('./v2-api');
-          return postRemoval(owner, grant.access_token, String(id), signal, submit);
-        }
-        return owner.trakt.removeViewing(id, signal, submit);
-      },
-      owner.signal,
-      15000,
-    );
-  } finally {
-    if (sent) await invalidate(owner);
-  }
+  return writeOnce(owner, {
+    invalidate,
+    async dispatch({ selected, signal, submit }) {
+      const grant = enabled && projectGrant(selected);
+      if (grant) {
+        const { postRemoval } = await import('./v2-api');
+        return postRemoval(owner, grant.access_token, String(id), signal, submit);
+      }
+      return owner.trakt.removeViewing(id, signal, submit);
+    },
+  });
 }

@@ -5,13 +5,14 @@ import { renewRead } from './session-read';
 import { IncompleteGrant, projectGrant, providerSnapshot } from './v2-session';
 import { readViewingBody } from './viewing-body';
 
-import type { SubmitOnce } from './history-removal';
+import { readWriteReceipt } from './write-receipt';
+
 import type { ProfileClients } from './profile-clients';
+import type { SubmitOnce } from './profile-write';
 import type { TraktHistoryGetQuery } from '@dvcol/trakt-http-client/models';
 import type { CalendarFeed, CalendarQuery, CalendarVariant } from '~/models/calendar.model';
 
 import { activitySnapshot } from '~/models/activity.model';
-import { readRemovalBody } from '~/models/history-removal.model';
 import { watchingSnapshot } from '~/models/watching.model';
 
 import { ErrorService } from '~/services/error.service';
@@ -187,7 +188,7 @@ async function postRemoval(owner: ProfileClients, token: string, id: string, sig
   const client = createTraktApi({
     clientId: traktClientSettings.client_id,
     limits: await owner.trakt.limits(),
-    decode: readRemovalBody,
+    decode: readWriteReceipt,
     session: {
       getSignal: () => owner.signal,
       getToken: () => token,

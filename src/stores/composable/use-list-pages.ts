@@ -209,12 +209,13 @@ export function useListPages({ activeList, pageSize, record }: ListSource) {
     return next;
   }
 
+  const listIdentity = (list: ListEntity) => JSON.stringify([user.value, list.type, String(list.id), list.owner?.username, list.scope]);
   async function fetchListItems(
     { page = 1, limit = pageSize.value, list = activeList.value }: ListQuery = {},
     { updateState = true, force = false, signal }: ReadOptions = {},
   ): Promise<boolean> {
     if (disposed || !isAuthenticated.value || signal?.aborted) return false;
-    const identity = JSON.stringify([user.value, list.type, String(list.id), list.owner?.username, list.scope]);
+    const identity = listIdentity(list);
     const replacing = updateState && (selection?.identity !== identity || selection.limit !== limit);
     const requested = replacing ? 1 : page || 1;
     const key = JSON.stringify([identity, limit, requested]);
@@ -261,6 +262,21 @@ export function useListPages({ activeList, pageSize, record }: ListSource) {
     }
   }
 
+  /** A read that started before the POST cannot reconcile its receipt, even if it was already forced. */
+  async function reconcileEdit(list: ListEntity, required: boolean) {
+    const identity = listIdentity(list);
+    pending.forEach(({ request }) => {
+      if (request.identity !== identity) return;
+      request.controller.abort();
+      if (foreground.value?.request === request) detach();
+    });
+    if (selection?.identity === identity) {
+      await refreshList({ list, limit: selection.limit }, { force: true });
+    } else if (required && list.type !== ListType.Collection) {
+      await refreshList({ list }, { force: true, updateState: false });
+    }
+  }
+
   const busy = (match: (list: ListEntity) => boolean) => Array.from(pending.values()).some(entry => match(entry.request.list));
   const isListLoading = (id: ListEntity['id']) => computed(() => busy(list => String(list.id) === String(id)));
   const readingType = (type: ListTypes) => busy(list => list.type === type);
@@ -277,6 +293,7 @@ export function useListPages({ activeList, pageSize, record }: ListSource) {
     fetchListItems,
     fetchAll,
     refreshList,
+    reconcileEdit,
     reset,
     dispose,
   };
