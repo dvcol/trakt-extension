@@ -9,8 +9,10 @@ export class NavbarService {
   static readonly isFocus = ref(false);
 
   static hideDrawer() {
-    NavbarService.ref.value?.blur();
-    NavbarService.ref.value?.dispatchEvent(new Event('mouseleave'));
+    NavbarService.ref.value?.querySelector<HTMLElement>(':focus')?.blur();
+    NavbarService.isHover.value = false;
+    NavbarService.isFocus.value = false;
+    NavbarService.dropdown.value = false;
   }
 
   static destroy() {

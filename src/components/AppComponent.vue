@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { NDialogProvider, NDrawer } from 'naive-ui';
-import { ref, Transition, watch } from 'vue';
+import { onBeforeUnmount, ref, Transition, watch, watchEffect } from 'vue';
 import { RouterView, useRouter } from 'vue-router';
 
 import GridBackground from '~/components/common/background/GridBackground.vue';
@@ -13,6 +13,8 @@ import { NavbarService } from '~/services/navbar.service';
 import { useAppStateStoreRefs } from '~/stores/app-state.store';
 import { useWatchingStoreRefs } from '~/stores/data/watching.store';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
+
+import { focusStaysWithin } from '~/utils/window.utils';
 
 const { isAuthenticated } = useAuthSettingsStoreRefs();
 const { currentRoute, push, back } = useRouter();
@@ -27,7 +29,30 @@ const {
   floating,
   reverse,
 } = useAppStateStoreRefs();
-const { isWatching } = useWatchingStoreRefs();
+const { isWatching, stale } = useWatchingStoreRefs();
+
+const footerHovered = ref(false);
+const footerFocused = ref(false);
+
+watchEffect(() => {
+  footerOpen.value = footerHovered.value || footerFocused.value;
+});
+
+/** Removed buttons need not emit blur or pointerleave. */
+watch(
+  [isAuthenticated, isWatching, stale],
+  () => {
+    footerFocused.value = footerRef.value?.matches(':focus-within') ?? false;
+    if (!isAuthenticated.value || !(isWatching.value || stale.value)) {
+      footerHovered.value = false;
+    }
+  },
+  { flush: 'post' },
+);
+
+onBeforeUnmount(() => {
+  footerOpen.value = false;
+});
 
 const base = ref();
 
@@ -65,7 +90,7 @@ const onBack = () => {
   <div
     ref="appRef"
     class="app-container"
-    :class="{ reverse, floating, watching: isWatching }"
+    :class="{ reverse: reverse, floating: floating, watching: isWatching }"
   >
     <NDialogProvider :to="appRef">
       <header :class="{ open: panelOpen }">
@@ -133,8 +158,10 @@ const onBack = () => {
         </aside>
         <footer
           ref="footerRef"
-          @mouseenter="footerOpen = true"
-          @mouseleave="footerOpen = false"
+          @pointerenter="footerHovered = true"
+          @pointerleave="footerHovered = false"
+          @focusin="footerFocused = true"
+          @focusout="footerFocused = focusStaysWithin($event)"
         >
           <CheckinComponent
             v-if="isAuthenticated"

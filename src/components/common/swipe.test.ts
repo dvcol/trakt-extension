@@ -16,7 +16,10 @@ vi.mock('~/stores/settings/extension.store', () => ({
   useExtensionSettingsStoreRefs: () => ({ enabledRoutes: ref(['history', 'calendar', 'search']), iconOnly: ref(false) }),
 }));
 vi.mock('~/services/logger.service', () => ({ Logger: { warn: vi.fn() } }));
-vi.mock('~/utils/window.utils', () => ({ watchMedia: () => ref(false) }));
+vi.mock('~/utils/window.utils', async importOriginal => ({
+  ...(await importOriginal<typeof import('~/utils/window.utils')>()),
+  watchMedia: () => ref(false),
+}));
 vi.mock('~/utils/i18n.utils', () => ({ useI18n: () => (key: string) => key }));
 
 /** Send the two halves of a gesture through the component's real DOM listeners. */
@@ -45,6 +48,28 @@ describe('touch navigation', () => {
     await nextTick();
     expect(push.mock.calls).toStrictEqual([[{ name: 'search' }], [{ name: 'history' }]]);
     expect(navbar.classes()).toContain('drawer');
+  });
+
+  it('dismisses the focused drawer control on an outside touch and resets on unmount', async () => {
+    expect.assertions(6);
+    const navbar = shallowMount(NavbarComponent, { attachTo: document.body, slots: { drawer: '<button>Filter</button>' } });
+    try {
+      const control = navbar.get('button').element;
+      control.focus();
+      await navbar.trigger('pointerenter', { pointerType: 'mouse' });
+      expect(navbar.classes()).toContain('drawer');
+      NavbarService.hideDrawer();
+      await nextTick();
+      expect(control.matches(':focus')).toBeFalsy();
+      expect(navbar.classes()).not.toContain('drawer');
+      await navbar.trigger('pointerenter', { pointerType: 'touch' });
+      expect(navbar.classes()).not.toContain('drawer');
+      await navbar.trigger('pointerenter', { pointerType: 'pen' });
+      expect(NavbarService.open.value).toBeTruthy();
+    } finally {
+      navbar.unmount();
+    }
+    expect(NavbarService.open.value).toBeFalsy();
   });
 
   it('only closes the details panel on a long rightward swipe without vertical scrolling', () => {

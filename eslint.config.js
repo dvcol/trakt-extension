@@ -254,10 +254,9 @@ export default defineConfig(
   // The legacy preset registered accessibility without any active rules.
   // Only warn for existing findings in these components. New components use the recommended errors.
   {
-    files: ['src/components/AppComponent.vue', 'src/components/icons/IconDownload.vue'],
+    files: ['src/components/icons/IconDownload.vue'],
     rules: { 'vuejs-accessibility/mouse-events-have-key-events': 'warn', 'vuejs-accessibility/no-static-element-interactions': 'warn' },
   },
-  { files: ['src/components/common/navbar/NavbarComponent.vue'], rules: { 'vuejs-accessibility/no-static-element-interactions': 'warn' } },
   { files: ['src/components/views/settings/SettingsLinks.vue'], rules: { 'vuejs-accessibility/no-autofocus': 'warn' } },
   {
     // This consumer is copied out of the repo and imports the installed tarball.
