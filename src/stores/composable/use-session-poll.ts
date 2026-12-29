@@ -58,7 +58,7 @@ export function useSessionPoll<T>(options: PollOptions<T>) {
       return readWithDeadline(
         async request => {
           const assertCurrent = () => {
-            request.throwIfAborted();
+            if (request.aborted) throw new DOMException('Read cancelled', 'AbortError');
             if (pastDeadline()) throw new DOMException('Poll expired', 'TimeoutError');
           };
           const result = await options.read({ account: owner, signal: request, assertCurrent });
