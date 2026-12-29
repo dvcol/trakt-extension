@@ -15,23 +15,11 @@ import {
 } from '@dvcol/tmdb-http-client/models';
 import { TraktClient } from '@dvcol/trakt-http-client';
 
-import { TraktApiExtended } from '@dvcol/trakt-http-client/models';
-
 import { createTab } from '@dvcol/web-extension-utils/chrome/tabs';
 
 import type { CancellablePromise } from '@dvcol/common-utils/http/fetch';
 import type { SimklUserSettings } from '@dvcol/simkl-http-client/models';
-import type {
-  TraktAuthenticationApprove,
-  TraktDeviceAuthentication,
-  TraktEpisodeExtended,
-  TraktEpisodeShort,
-  TraktHistoryGetQuery,
-  TraktMovieExtended,
-  TraktPersonExtended,
-  TraktSeasonExtended,
-  TraktShowExtended,
-} from '@dvcol/trakt-http-client/models';
+import type { TraktAuthenticationApprove, TraktDeviceAuthentication, TraktHistoryGetQuery } from '@dvcol/trakt-http-client/models';
 
 import type { ZodType } from 'zod';
 import type { CalendarQuery, CalendarFeed, CalendarVariant } from '~/models/calendar.model';
@@ -69,6 +57,7 @@ import {
   type ListItemsQuery,
   type RatingsQuery,
 } from '~/services/trakt/library';
+import { media } from '~/services/trakt/media';
 import { clearProfileCache, ProfileChanged, removeLegacyCaches } from '~/services/trakt/profile-cache';
 import { ProfileClients } from '~/services/trakt/profile-clients';
 import { SnapshotInvalidated } from '~/services/trakt/profile-snapshots';
@@ -584,47 +573,20 @@ export class TraktService {
   };
 
   static show = {
-    async summary(id: string | number, force?: boolean) {
-      const response = await TraktService.traktClient.shows.summary.cached({ id, extended: TraktApiExtended.Full }, undefined, { force });
-      const data = await response.json();
-      if (shouldEvict(response?.cache, data?.first_aired)) response.cache?.evict?.();
-      return data as TraktShowExtended;
-    },
-
-    async season(id: string | number, season: number, force?: boolean) {
-      const response = await TraktService.traktClient.seasons.season.cached({ id, season }, undefined, { force });
-      const data = await response.json();
-      if (data.some(e => shouldEvict(response?.cache, e?.first_aired))) response.cache?.evict?.();
-      return data as TraktEpisodeShort[];
-    },
-
-    async seasons(id: string | number, force?: boolean) {
-      const response = await TraktService.traktClient.seasons.summary.cached({ id, extended: TraktApiExtended.Full }, undefined, { force });
-      const data = await response.json();
-      if (data.some(s => shouldEvict(response?.cache, s?.first_aired))) response.cache?.evict?.();
-      return data as TraktSeasonExtended[];
-    },
-
-    async episode({ id, season, episode }: { id: string | number; season: number; episode: number }, force?: boolean) {
-      const response = await TraktService.traktClient.episodes.summary.cached({ id, season, episode, extended: TraktApiExtended.Full }, undefined, {
-        force,
-      });
-      const data = await response.json();
-      if (shouldEvict(response?.cache, data?.first_aired)) response.cache?.evict?.();
-      return data as TraktEpisodeExtended;
-    },
+    summary: (id: string | number, force?: boolean, signal?: AbortSignal) => media.show(TraktService.profile, id, force, signal),
+    season: (id: string | number, season: number, force?: boolean, signal?: AbortSignal) =>
+      media.season(TraktService.profile, { id, season }, force, signal),
+    seasons: (id: string | number, force?: boolean, signal?: AbortSignal) => media.seasons(TraktService.profile, id, force, signal),
+    episode: (query: { id: string | number; season: number; episode: number }, force?: boolean, signal?: AbortSignal) =>
+      media.episode(TraktService.profile, query, force, signal),
   };
 
-  static async movie(id: string | number, force?: boolean) {
-    const response = await this.traktClient.movies.summary.cached({ id, extended: TraktApiExtended.Full }, undefined, { force });
-    const data = await response.json();
-    if (shouldEvict(response?.cache, data?.released)) response.cache?.evict?.();
-    return data as TraktMovieExtended;
+  static movie(id: string | number, force?: boolean, signal?: AbortSignal) {
+    return media.movie(this.profile, id, force, signal);
   }
 
-  static async person(id: string | number, force?: boolean) {
-    const response = await this.traktClient.people.summary.cached({ id, extended: TraktApiExtended.Full }, undefined, { force });
-    return response.json() as Promise<TraktPersonExtended>;
+  static person(id: string | number, force?: boolean, signal?: AbortSignal) {
+    return media.person(this.profile, id, force, signal);
   }
 
   static async activity(signal?: AbortSignal) {
@@ -857,11 +819,11 @@ export class TraktService {
     history: () => TraktService.profile.history.clear(),
     watchlist: () => TraktService.profile.snapshots.watchlist.clear(),
     favorites: () => TraktService.profile.snapshots.favorites.clear(),
-    movies: () => TraktService.traktClient.movies.summary.cached.evict(),
-    people: () => TraktService.traktClient.people.summary.cached.evict(),
-    shows: () => TraktService.traktClient.shows.summary.cached.evict(),
-    seasons: () => Promise.all([TraktService.traktClient.seasons.summary.cached.evict(), TraktService.traktClient.seasons.season.cached.evict()]),
-    episodes: () => TraktService.traktClient.episodes.summary.cached.evict(),
+    movies: () => TraktService.profile.snapshots.movies.clear(),
+    people: () => TraktService.profile.snapshots.people.clear(),
+    shows: () => TraktService.profile.snapshots.shows.clear(),
+    seasons: () => TraktService.profile.snapshots.seasons.clear(),
+    episodes: () => TraktService.profile.snapshots.episodes.clear(),
     search: () => TraktService.profile.snapshots.search.clear(),
     list: () => TraktService.profile.snapshots.listItems.clear(),
     lists: () =>

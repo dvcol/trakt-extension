@@ -9,9 +9,9 @@ import { readWithDeadline } from '~/utils/read-deadline';
 import { ErrorCount, type ErrorDictionary } from '~/utils/retry.utils';
 import { clearProxy } from '~/utils/vue.utils';
 
-const PROGRESS_TIMEOUT = 15_000;
+const READ_TIMEOUT = 15_000;
 
-type ProgressRead = {
+type PendingRead = {
   controller: AbortController;
   task?: Promise<true | undefined>;
   refresh?: BaseCacheOption;
@@ -20,18 +20,35 @@ type ProgressRead = {
   joined?: boolean;
 };
 
-type ProgressSource<Snapshot> = {
+type ResourceKey = string | readonly [string, ...number[]];
+
+/** Tuple positions keep a show's seasons and episodes independent, including zero. */
+function resourceKey(address: ResourceKey) {
+  return typeof address === 'string' ? address : JSON.stringify(address);
+}
+
+type ResourceSource<Snapshot, Address> = {
   label: string;
-  read: (id: string, options: BaseCacheOption, signal: AbortSignal) => Promise<Snapshot>;
-  notify?: (error: unknown) => void;
+  /** A progress edit needs a replacement read. Manual detail eviction cancels every queued reader. */
+  retryAfterEdit?: boolean;
+  read: (address: Address, options: BaseCacheOption, signal: AbortSignal) => Promise<Snapshot>;
+  notify?: (error: unknown, address: Address) => void;
+  published?: (value: Snapshot, options: BaseCacheOption) => void;
 };
 
-/** One source holds full snapshots for a single profile, independently for each show or the whole movie library. */
-export function useProgressSnapshots<Snapshot>({ label, read, notify }: ProgressSource<Snapshot>) {
+/** Share in-flight reads and skip stale completions across view resets, profile switches and reconnects. */
+export function useResourceSnapshots<Snapshot, Address extends ResourceKey = string>({
+  label,
+  retryAfterEdit = false,
+  read,
+  notify,
+  published,
+}: ResourceSource<Snapshot, Address>) {
   const { user, isAuthenticated } = useAuthSettingsStoreRefs();
   const snapshots = shallowReactive(new Map<string, Snapshot>());
-  const pending = shallowReactive(new Map<string, ProgressRead>());
+  const pending = shallowReactive(new Map<string, PendingRead>());
   const errors = reactive<ErrorDictionary>({});
+  const failed = new Map<string, Address>();
   let disposed = false;
   let lifetime: AbortSignal | undefined;
 
@@ -39,14 +56,16 @@ export function useProgressSnapshots<Snapshot>({ label, read, notify }: Progress
     const previous = [...pending.values()];
     pending.clear();
     snapshots.clear();
+    failed.clear();
     clearProxy(errors);
     previous.forEach(request => request.controller.abort());
   }
 
   watch([user, isAuthenticated], clear, { flush: 'sync' });
 
-  async function requestSnapshot(id: string, options: BaseCacheOption = {}) {
+  async function requestSnapshot(address: Address, options: BaseCacheOption = {}) {
     if (disposed || !isAuthenticated.value) return;
+    const id = resourceKey(address);
     const active = pending.get(id);
     if (active) {
       // A mutation can finish while the previous read is still in flight. Fetch again once its cache write drains.
@@ -64,7 +83,7 @@ export function useProgressSnapshots<Snapshot>({ label, read, notify }: Progress
       return active.task;
     }
 
-    const request: ProgressRead = { controller: new AbortController() };
+    const request: PendingRead = { controller: new AbortController() };
     const { signal } = request.controller;
     const current = () => !signal.aborted && pending.get(id) === request;
 
@@ -76,26 +95,32 @@ export function useProgressSnapshots<Snapshot>({ label, read, notify }: Progress
         request.input = input;
         request.joined = false;
         try {
-          const next = await readWithDeadline(readSignal => read(id, input, readSignal), signal, PROGRESS_TIMEOUT);
+          const next = await readWithDeadline(readSignal => read(address, input, readSignal), signal, READ_TIMEOUT);
           if (!current()) return;
           if (!request.refresh) {
             snapshots.set(id, next);
-            if (current()) delete errors[id];
-            if (current() && !request.refresh) return true;
+            if (!current()) return;
+            failed.delete(id);
+            delete errors[id];
+            if (current() && !request.refresh) {
+              published?.(next, input);
+              return true;
+            }
           }
         } catch (error) {
           if (!current()) return;
-          if (error instanceof SnapshotInvalidated && !request.refresh) {
-            if (!request.joined) return;
-            request.refresh = { ...input, force: true };
+          if (error instanceof SnapshotInvalidated) {
+            if (!retryAfterEdit || !request.joined) return;
+            request.refresh ??= { ...input, force: true };
           }
           // An offline request may settle after the browser is already online again.
           if (request.reconnected) request.refresh ??= { ...input, force: true };
           if (!request.refresh) {
             Logger.error(`Failed to fetch ${label}`, id);
+            failed.set(id, address);
             errors[id] = ErrorCount.fromDictionary(errors, id, error);
             if (!current()) return;
-            notify?.(error);
+            notify?.(error, address);
             if (!request.refresh) throw error;
           }
         }
@@ -110,17 +135,17 @@ export function useProgressSnapshots<Snapshot>({ label, read, notify }: Progress
     };
 
     pending.set(id, request);
-    const input = errors[id] ? { ...options, force: true } : { ...options };
+    const input = failed.has(id) ? { ...options, force: true } : { ...options };
     request.task = run(input);
     return request.task;
   }
 
-  async function load(id: string, options?: BaseCacheOption) {
+  async function load(id: Address, options?: BaseCacheOption) {
     await requestSnapshot(id, options);
   }
 
   /** A cancelled load settles quietly. A write needs positive confirmation that its replacement was published. */
-  async function refresh(id: string) {
+  async function refresh(id: Address) {
     return (await requestSnapshot(id, { force: true })) === true;
   }
 
@@ -128,8 +153,8 @@ export function useProgressSnapshots<Snapshot>({ label, read, notify }: Progress
     pending.forEach(request => {
       request.reconnected = true;
     });
-    Object.keys(errors).forEach(id => {
-      if (!pending.has(id)) load(id).catch(() => Logger.warn(`Unable to refresh ${label}`));
+    failed.forEach((address, id) => {
+      if (!pending.has(id)) load(address).catch(() => Logger.warn(`Unable to refresh ${label}`));
     });
   }
 
@@ -151,8 +176,8 @@ export function useProgressSnapshots<Snapshot>({ label, read, notify }: Progress
 
   onScopeDispose(dispose);
   return {
-    get: (id: string) => snapshots.get(id),
-    loading: (id: string) => pending.has(id),
+    get: (id: Address) => snapshots.get(resourceKey(id)),
+    loading: (id: Address) => pending.has(resourceKey(id)),
     errors,
     clear,
     load,

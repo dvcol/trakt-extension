@@ -1,17 +1,7 @@
-import { episodes } from '@dvcol/trakt-http-client/api/episodes';
 import { minimalTraktApi } from '@dvcol/trakt-http-client/api/minimal';
-import { movies } from '@dvcol/trakt-http-client/api/movies';
-import { people } from '@dvcol/trakt-http-client/api/people';
-import { seasons } from '@dvcol/trakt-http-client/api/seasons';
-import { shows } from '@dvcol/trakt-http-client/api/shows';
 import { users } from '@dvcol/trakt-http-client/api/users';
 
 export const traktUsedApi = {
   ...minimalTraktApi,
   users,
-  shows,
-  seasons,
-  episodes,
-  movies,
-  people,
 };
