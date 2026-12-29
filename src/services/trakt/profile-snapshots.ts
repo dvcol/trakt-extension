@@ -60,6 +60,9 @@ type SnapshotRead<Value extends object> = SnapshotSource & {
 
 export class SnapshotInvalidated extends Error {}
 
+/** An unusable response can invalidate page boundaries even when the network read succeeded. */
+export class SnapshotValidationError extends Error {}
+
 /** Validate the original body before publishing a reusable snapshot. */
 export class ProfileSnapshots {
   private readonly owner: ProfileClients;
@@ -241,7 +244,7 @@ export class ProfileSnapshots {
         const response = await this.request(load, signal);
         check();
         const parsed = parse(response);
-        if (!parsed) throw new Error(error);
+        if (!parsed) throw new SnapshotValidationError(error);
         snapshot = parsed;
       } catch (cause) {
         check();

@@ -9,6 +9,7 @@ import { matchesListPage } from '~/models/personal-page.model';
 import { ErrorService } from '~/services/error.service';
 import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
+import { SnapshotInvalidated, SnapshotValidationError } from '~/services/trakt/profile-snapshots';
 import { isPrivateUserDenial } from '~/services/trakt/session-read';
 import { TraktService } from '~/services/trakt.service';
 import { useActivityStore } from '~/stores/data/activity.store';
@@ -65,7 +66,7 @@ export function useListPages({ activeList, pageSize, record, denied }: ListSourc
   const placeholders = useLoadingPlaceholder<AnyList>(pageSize);
   const showingPlaceholders = ref(false);
   const visible = computed(() => (showingPlaceholders.value ? [...rows.value, ...placeholders.value] : rows.value));
-  const failed = ref(false);
+  const failure = shallowRef<{ page: number; changed: boolean }>();
   const errors = reactive<Partial<Record<ListTypes, ErrorDictionary>>>({});
   ErrorService.registerDictionary('list', errors);
   const pending = shallowReactive(new Map<string, Pending>());
@@ -91,7 +92,7 @@ export function useListPages({ activeList, pageSize, record, denied }: ListSourc
     selection = undefined;
     rows.value = [];
     pagination.value = {};
-    failed.value = false;
+    failure.value = undefined;
     clearProxy(errors);
   }
 
@@ -135,19 +136,19 @@ export function useListPages({ activeList, pageSize, record, denied }: ListSourc
     try {
       const response = await readWithDeadline(signal => fetchPage(request, signal), controller.signal, READ_TIMEOUT);
       if (controller.signal.aborted) return request.replacement ?? false;
-      if (!matchesListPage({ page, limit })(response)) throw new Error('Unexpected list page');
+      if (!matchesListPage({ page, limit })(response)) throw new SnapshotValidationError('Unexpected list page');
       const append = current() && page > 1;
       const { pageCount = 1, itemCount } = response.pagination ?? {};
       if (append) {
         const previous = pagination.value;
-        if (previous.pageCount !== pageCount || previous.itemCount !== itemCount) throw new Error('List changed between pages');
+        if (previous.pageCount !== pageCount || previous.itemCount !== itemCount) throw new SnapshotValidationError('List changed between pages');
         const confirmed = new Set(rows.value.map(item => `${item.type}:${item.id}`));
-        if (response.data.some(item => confirmed.has(`${item.type}:${item.id}`))) throw new Error('Overlapping list pages');
+        if (response.data.some(item => confirmed.has(`${item.type}:${item.id}`))) throw new SnapshotValidationError('Overlapping list pages');
       }
       const confirmedRows = append ? [...rows.value, ...response.data] : response.data;
       /** Only the foreground has a contiguous prefix. A standalone last page cannot prove absence. */
       const complete = (page === 1 || append) && page >= pageCount;
-      if (append && complete && itemCount !== undefined && confirmedRows.length !== itemCount) throw new Error('Incomplete list');
+      if (append && complete && itemCount !== undefined && confirmedRows.length !== itemCount) throw new SnapshotValidationError('Incomplete list');
       delete errors[list.type]?.[key];
       const selected = selection?.identity === request.identity;
       /** An older complete response can render the requested view, but cannot disprove newer positive evidence. */
@@ -162,7 +163,7 @@ export function useListPages({ activeList, pageSize, record, denied }: ListSourc
       if (current() || (selected && authoritative)) {
         rows.value = confirmedRows;
         pagination.value = response.pagination ?? {};
-        failed.value = false;
+        failure.value = undefined;
         evicted.watchlist = false;
       }
       return true;
@@ -174,7 +175,12 @@ export function useListPages({ activeList, pageSize, record, denied }: ListSourc
         forget(list);
         denied(list);
       }
-      if (current()) failed.value = true;
+      // A stale prefix cannot be joined to a new page. Network failures can resume where they stopped.
+      if (current()) {
+        const restart = error instanceof SnapshotInvalidated || error instanceof SnapshotValidationError;
+        if (restart) cancelReads(request.identity, request);
+        failure.value = { page, changed: restart && page > 1 };
+      }
       const dictionary = errors[list.type] ?? {};
       dictionary[key] = ErrorCount.fromDictionary(dictionary, key, error);
       errors[list.type] = dictionary;
@@ -218,17 +224,24 @@ export function useListPages({ activeList, pageSize, record, denied }: ListSourc
 
   const listIdentity = (list: ListEntity) => JSON.stringify([user.value, listKey(list), list.scope]);
 
+  /** A pending membership read may already be forced but still predate an edit or a page conflict. */
+  function cancelReads(identity: string, except?: PageRequest) {
+    pending.forEach(({ request }) => {
+      if (request === except || request.identity !== identity) return;
+      request.controller.abort();
+      if (foreground.value?.request === request) detach();
+    });
+  }
+
   function forget(list: ListEntity) {
     const identity = listIdentity(list);
-    pending.forEach(({ request }) => {
-      if (request.identity === identity) request.controller.abort();
-    });
+    cancelReads(identity);
     refreshes.delete(identity);
     if (selection?.identity !== identity) return;
     detach();
     rows.value = [];
     pagination.value = {};
-    failed.value = true;
+    failure.value = { page: 1, changed: false };
   }
 
   async function fetchListItems(
@@ -243,7 +256,8 @@ export function useListPages({ activeList, pageSize, record, denied }: ListSourc
     /** A refresh can leave stale cache entries for other page sizes and later pages. */
     const refresh = refreshes.get(identity);
     const fresh = refresh !== undefined && (requested > 1 || refresh.limit !== limit);
-    const reload = list.type === ListType.Collaboration || force || fresh || (updateState && !replacing && failed.value);
+    const recovering = selection?.identity === identity && !!failure.value;
+    const reload = list.type === ListType.Collaboration || force || fresh || recovering;
     const query = { key, identity, list, page: requested, limit, force: reload };
     if (!updateState) return subscribe(requestPage(query), signal);
     const current = foreground.value;
@@ -252,14 +266,14 @@ export function useListPages({ activeList, pageSize, record, denied }: ListSourc
 
     detach();
     if (replacing) {
-      failed.value = false;
+      failure.value = undefined;
       selection = { identity, limit };
       rows.value = [];
       pagination.value = {};
     }
     const request = requestPage(query);
     foreground.value = request;
-    if (requested > 1 || !rows.value.length) {
+    if (!failure.value && (requested > 1 || !rows.value.length)) {
       timer = setTimeout(() => {
         showingPlaceholders.value = true;
       }, PLACEHOLDER_DELAY);
@@ -283,14 +297,17 @@ export function useListPages({ activeList, pageSize, record, denied }: ListSourc
     }
   }
 
+  /** A retry belongs to the current selection and must bypass the page that failed validation. */
+  async function retryList() {
+    if (!failure.value || foreground.value || selection?.identity !== listIdentity(activeList.value)) return false;
+    const page = failure.value.changed || evicted.watchlist ? 1 : failure.value.page;
+    return refreshList({ page, limit: selection.limit }, { force: true });
+  }
+
   /** A read that started before the POST cannot reconcile its receipt, even if it was already forced. */
   async function reconcileEdit(list: ListEntity, required: boolean) {
     const identity = listIdentity(list);
-    pending.forEach(({ request }) => {
-      if (request.identity !== identity) return;
-      request.controller.abort();
-      if (foreground.value?.request === request) detach();
-    });
+    cancelReads(identity);
     if (selection?.identity === identity) {
       await refreshList({ list, limit: selection.limit }, { force: true });
     } else if (required && list.type !== ListType.Collection) {
@@ -307,13 +324,14 @@ export function useListPages({ activeList, pageSize, record, denied }: ListSourc
     rows,
     pagination,
     placeholders,
-    failed,
+    failure,
     loading,
     isListLoading,
     readingType,
     fetchListItems,
     fetchAll,
     refreshList,
+    retryList,
     reconcileEdit,
     forget,
     reset,
