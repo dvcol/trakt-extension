@@ -17,6 +17,7 @@ import { useSearchStore } from '~/stores/data/search.store';
 import { useRouterStore } from '~/stores/router.store';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { useExtensionSettingsStore, useExtensionSettingsStoreRefs } from '~/stores/settings/extension.store';
+import { missingChunk } from '~/web/load-shell';
 
 /** An unmounted element can leave its readiness promise pending forever. */
 async function waitForGate(ready: Promise<boolean>, signal?: AbortSignal): Promise<boolean> {
@@ -39,7 +40,8 @@ export const createRouter = ({ baseName = '', baseUrl = import.meta.env.BASE_URL
   const { restoreRoute, restorePanel, defaultTab } = useExtensionSettingsStoreRefs();
   const { initExtensionSettingsStore } = useExtensionSettingsStore();
 
-  const { setBaseName, setBaseUrl, routeParam, restoreLastRoute, setLastRoute } = useRouterStore();
+  const navigation = useRouterStore();
+  const { setBaseName, setBaseUrl, routeParam, restoreLastRoute, setLastRoute } = navigation;
 
   setBaseName(baseName);
   setBaseUrl(baseUrl);
@@ -85,7 +87,38 @@ export const createRouter = ({ baseName = '', baseUrl = import.meta.env.BASE_URL
   let restoringPath: string | undefined;
   const owners = new WeakMap<RouteLocationNormalized, string>();
 
+  if (view?.web) {
+    // Retry only navigation. Reloading the document could interrupt an edit or replay a provider callback.
+    const clearRetry = () => {
+      navigation.retryRoute = undefined;
+    };
+    const stop = watch([user, isAuthenticated], clearRetry, { flush: 'sync' });
+    const unregister = router.onError((error, to) => {
+      if (!missingChunk(error)) {
+        console.error(error);
+        return;
+      }
+      if (signal?.aborted || latest !== to || owners.get(to) !== user.value) return;
+      if (to.name === Route.Login) {
+        const redirect = loginDestination(router, to.query.redirect);
+        navigation.retryRoute = router.resolve({ name: Route.Login, query: { redirect } }).fullPath;
+        return;
+      }
+      navigation.retryRoute = loginDestination(router, to.fullPath) ?? router.resolve(fallback()).fullPath;
+    });
+    signal?.addEventListener(
+      'abort',
+      () => {
+        stop();
+        unregister();
+        clearRetry();
+      },
+      { once: true },
+    );
+  }
+
   router.beforeEach(async (to, from) => {
+    navigation.retryRoute = undefined;
     latest = to;
     if (to.name === 'root' && from === START_LOCATION) pendingRoot = true;
     if (signal?.aborted) return false;

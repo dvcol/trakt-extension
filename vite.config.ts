@@ -131,7 +131,8 @@ const getPlugins = (_isDev: boolean, _isWeb: boolean): PluginOption[] => {
       }),
       VitePWA({
         scope: '/trakt-extension/',
-        registerType: 'autoUpdate',
+        // Open tabs still import their own chunk URLs. Activate only after the previous worker has no clients.
+        registerType: 'prompt',
         manifest: {
           name: pkg.title || pkg.name,
           short_name: 'Side Trakt',
@@ -148,6 +149,8 @@ const getPlugins = (_isDev: boolean, _isWeb: boolean): PluginOption[] => {
           ],
         },
         workbox: {
+          clientsClaim: true,
+          skipWaiting: false,
           // Worker maps include absolute paths and random build directories. Match the app's opt-in maps.
           sourcemap,
           // Public files are already copied into dist. Include each URL only once.

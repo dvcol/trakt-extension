@@ -52,7 +52,8 @@ async function loadWorker(): Promise<WorkerRun> {
     register(workbox);
   };
   const worker = await readFile('dist/sw.js', 'utf8');
-  runInNewContext(worker, { self: { define, skipWaiting }, define }, { timeout: 1000 });
+  const self = Object.assign(new EventTarget(), { define, skipWaiting });
+  runInNewContext(worker, { self, define }, { timeout: 1000 });
   const call = workbox.precacheAndRoute.mock.calls.at(0);
   if (!call) throw new Error('The generated worker did not precache the application');
   // Compare data in the test realm, independent of the worker's object prototypes.
@@ -81,11 +82,11 @@ describe('built PWA', () => {
     expect(register).toHaveBeenCalledWith(`${scope}sw.js`, { scope });
   });
 
-  it('claims open clients and falls back to the cached entry point', async () => {
+  it('#252 waits for existing clients to close before activating and claiming the cached shell', async () => {
     expect.assertions(4);
     const worker = await loadWorker();
-    expect(worker.skipWaiting).toHaveBeenCalledOnce();
-    expect(worker.clientsClaim).toHaveBeenCalledOnce();
+    expect(worker.skipWaiting).not.toHaveBeenCalled();
+    expect(worker.clientsClaim).toHaveBeenCalledExactlyOnceWith();
     expect(worker.createHandlerBoundToURL).toHaveBeenCalledWith('index.html');
     expect(worker.registerRoute).toHaveBeenCalledWith(new NavigationRoute(shellHandler));
   });
