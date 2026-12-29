@@ -12,7 +12,9 @@ import ReleasesComponent from '~/components/views/releases/ReleasesComponent.vue
 import labels from '~/i18n/en/common/calendar.json';
 import { dayKey } from '~/models/calendar-day.model';
 
-const { calendar, releases, regions, notify, save, restore } = vi.hoisted(() => ({
+const { calendar, releases, lookupMovie, onItemClick, regions, notify, save, restore } = vi.hoisted(() => ({
+  lookupMovie: vi.fn(),
+  onItemClick: vi.fn(),
   calendar: vi.fn(),
   releases: vi.fn(),
   regions: vi.fn(),
@@ -24,7 +26,7 @@ const user = ref('viewer');
 const isAuthenticated = ref(true);
 const evicted = reactive({ calendar: false });
 const activity = reactive({ evicted, calendarRevision: 0 });
-vi.mock('~/services/trakt.service', () => ({ TraktService: { calendar, releases: { movie: releases }, providers: { regions } } }));
+vi.mock('~/services/trakt.service', () => ({ TraktService: { calendar, lookupMovie, releases: { movie: releases }, providers: { regions } } }));
 vi.mock('~/services/logger.service', () => ({ Logger: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('~/services/error.service', () => ({ ErrorService: { registerDictionary: vi.fn() } }));
 vi.mock('~/services/notification.service', () => ({ NotificationService: { error: notify } }));
@@ -52,7 +54,8 @@ vi.mock('~/components/common/list/ListScroll.vue', () => ({
 }));
 vi.mock('~/components/common/list/ListButtons.vue', () => ({ default: { render: () => null } }));
 vi.mock('~/components/common/buttons/FloatingButton.vue', () => ({ default: { name: 'CenterControl', render: () => null } }));
-vi.mock('~/components/common/panel/use-panel-item', () => ({ usePanelItem: () => ({ onItemClick: vi.fn() }) }));
+const currentRoute = ref({ name: 'releases' });
+vi.mock('~/components/common/panel/use-panel-item', () => ({ usePanelItem: () => ({ onItemClick, currentRoute }) }));
 vi.mock('~/stores/app-state.store', () => ({ useAppStateStoreRefs: () => ({ footerOpen: ref(false) }) }));
 vi.mock('~/stores/settings/extension.store', () => ({ useExtensionSettingsStore: () => ({ getImageSettings: () => ({}) }) }));
 vi.mock('~/settings/external.links', () => ({ ResolveExternalLinks: { search: () => '' } }));
@@ -84,6 +87,7 @@ describe('calendar windows', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(2026, 11, 27, 12));
     user.value = 'viewer';
+    currentRoute.value = { name: 'releases' };
     viewport.scrollTop = 0;
     viewport.isConnected = true;
     attached.value = true;
@@ -212,6 +216,33 @@ describe('calendar windows', () => {
       await vi.advanceTimersByTimeAsync(1);
       expect(offsets()).toStrictEqual([10.5 * 145]);
       expect(wrapper.find('[role="status"]').exists()).toBeFalsy();
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('only opens the last selected release while its route is active', async () => {
+    expect.assertions(5);
+    const first = Promise.withResolvers<number>();
+    const last = Promise.withResolvers<number>();
+    lookupMovie.mockReturnValueOnce(first.promise).mockResolvedValueOnce(52).mockReturnValueOnce(last.promise);
+    const wrapper = mount(ReleasesComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      const surface = wrapper.getComponent({ name: 'ListSurface' });
+      surface.vm.$emit('on-item-click', { item: { id: 1 } });
+      surface.vm.$emit('on-item-click', { item: { id: 2 }, force: true });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(lookupMovie.mock.calls[0][2].aborted).toBeTruthy();
+      expect(onItemClick).toHaveBeenCalledExactlyOnceWith({ item: { id: 2 }, id: 52, force: true });
+      first.resolve(51);
+      surface.vm.$emit('on-item-click', { item: { id: 3 } });
+      currentRoute.value = { name: 'calendar' };
+      last.resolve(53);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(lookupMovie.mock.calls[2][2].aborted).toBeTruthy();
+      expect(onItemClick).toHaveBeenCalledTimes(1);
+      expect(notify).not.toHaveBeenCalled();
     } finally {
       wrapper.unmount();
     }

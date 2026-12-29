@@ -51,6 +51,7 @@ export class ProfileClients {
     };
     this.snapshots = {
       search: new ProfileSnapshots(this, 'search'),
+      movieLookup: new ProfileSnapshots(this, 'movie-lookup'),
       watchlist: new ProfileSnapshots(this, 'watchlist'),
       favorites: new ProfileSnapshots(this, 'favorites'),
       collection: new ProfileSnapshots(this, 'collection'),

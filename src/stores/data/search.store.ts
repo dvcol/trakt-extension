@@ -2,14 +2,12 @@ import { defineStore, storeToRefs } from 'pinia';
 
 import { computed, onScopeDispose, reactive, ref, shallowRef, watch } from 'vue';
 
-import type { TraktSearch, TraktSearchType } from '@dvcol/trakt-http-client/models';
-
 import type { ListScrollSourceItem } from '~/models/list-scroll.model';
 import type { StorePagination } from '~/models/pagination.model';
 import type { ErrorDictionary } from '~/utils/retry.utils';
 
 import { PageSize } from '~/models/page-size.model';
-import { searchRows } from '~/models/search-result.model';
+import { searchRows, searchType, type SearchQuery, type SearchType } from '~/models/search-result.model';
 import { ErrorService } from '~/services/error.service';
 
 import { Logger } from '~/services/logger.service';
@@ -35,8 +33,8 @@ import { clearProxy } from '~/utils/vue.utils';
 
 export type SearchResult = ListScrollSourceItem;
 
-export const SupportedSearchType: TraktSearchType[] = ['episode', 'show', 'movie', 'person'];
-export const DefaultSearchType: TraktSearchType[] = ['show', 'movie'];
+export const SupportedSearchType = searchType.options;
+export const DefaultSearchType: SearchType[] = ['show', 'movie'];
 export { minSearchLength };
 
 const SearchStoreConstants = {
@@ -44,7 +42,7 @@ const SearchStoreConstants = {
   LocalLast: 'data.search.last',
 } as const;
 
-type SearchPreferences = { types?: TraktSearchType[]; query?: boolean; pageSize?: number };
+type SearchPreferences = { types?: SearchType[]; query?: boolean; pageSize?: number };
 
 // Bound both waiting for the lock and the storage read holding it. Writes must still finish in order.
 function readPreference<T>(key: string, signal?: AbortSignal) {
@@ -56,7 +54,7 @@ function readPreference<T>(key: string, signal?: AbortSignal) {
 }
 
 export const useSearchStore = defineStore(SearchStoreConstants.Store, () => {
-  const types = ref<TraktSearchType[]>([...DefaultSearchType]);
+  const types = ref<SearchType[]>([...DefaultSearchType]);
   const query = ref(false);
   const search = ref('');
 
@@ -257,7 +255,7 @@ export const useSearchStore = defineStore(SearchStoreConstants.Store, () => {
       if (loading.value || current?.owner !== owner || !cursor?.page || !cursor.pageCount || page !== cursor.page + 1 || page > cursor.pageCount)
         return false;
     }
-    const request: TraktSearch = { type: [...types.value], escape: !query.value, query: text, pagination: { page, limit } };
+    const request: SearchQuery = { type: [...types.value], escape: !query.value, query: text, pagination: { page, limit } };
     const key = JSON.stringify(request);
     if (active.value?.key === key) return false;
 

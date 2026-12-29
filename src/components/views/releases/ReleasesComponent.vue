@@ -1,5 +1,6 @@
 <script lang="ts" setup>
-import type { TraktSearchResult } from '@dvcol/trakt-http-client/models';
+import { onDeactivated, onScopeDispose, watch } from 'vue';
+
 import type { ListScrollItem } from '~/models/list-scroll.model';
 
 import FloatingButton from '~/components/common/buttons/FloatingButton.vue';
@@ -9,6 +10,7 @@ import { useListScroll } from '~/components/common/list/use-list-scroll';
 
 import { usePanelItem } from '~/components/common/panel/use-panel-item';
 import { Route } from '~/models/router.model';
+import { NotificationService } from '~/services/notification.service';
 import { TraktService } from '~/services/trakt.service';
 import { useAppStateStoreRefs } from '~/stores/app-state.store';
 import { useCalendar, useCenterButton } from '~/stores/composable/use-calendar';
@@ -16,6 +18,7 @@ import { useCalendarRoute } from '~/stores/composable/use-calendar-route';
 import { useReleasesStore, useReleasesStoreRefs } from '~/stores/data/releases.store';
 import { useExtensionSettingsStore } from '~/stores/settings/extension.store';
 import { useI18n } from '~/utils/i18n.utils';
+import { readWithDeadline } from '~/utils/read-deadline';
 
 const i18n = useI18n('releases');
 
@@ -53,7 +56,18 @@ const { run, onPendingScroll } = useCalendarRoute({
   refresh,
 });
 
-const { onItemClick } = usePanelItem();
+const { onItemClick, currentRoute } = usePanelItem();
+let selection: AbortController | undefined;
+
+/** A delayed match must never open a panel for an obsolete click or route. */
+function cancelLookup() {
+  selection?.abort();
+  selection = undefined;
+}
+
+watch(currentRoute, cancelLookup, { flush: 'sync' });
+onDeactivated(cancelLookup);
+onScopeDispose(cancelLookup);
 
 const onMovieClick = async ({
   item,
@@ -62,15 +76,23 @@ const onMovieClick = async ({
   item: ListScrollItem;
   force?: boolean;
 }) => {
-  const lookup: TraktSearchResult[] = await TraktService.lookup({
-    id: item.id.toString(),
-    id_type: 'tmdb',
-    type: 'movie',
-  });
-  onItemClick({
-    item,
-    id: lookup.pop()?.movie?.ids?.trakt,
-  });
+  cancelLookup();
+  const controller = new AbortController();
+  selection = controller;
+  try {
+    const id = await readWithDeadline(
+      signal => TraktService.lookupMovie(item.id, force, signal),
+      controller.signal,
+      15000,
+    );
+    if (selection !== controller || id === undefined) return;
+    await onItemClick({ item, id, force });
+  } catch (error) {
+    if (selection !== controller) return;
+    NotificationService.error('Failed to find the movie on Trakt', error);
+  } finally {
+    if (selection === controller) selection = undefined;
+  }
 };
 </script>
 

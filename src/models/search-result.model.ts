@@ -6,6 +6,22 @@ import { optionalPagination, matchesPage } from './pagination.model';
 
 import type { ListScrollSourceItem } from './list-scroll.model';
 
+export const searchType = z.enum(['episode', 'show', 'movie', 'person']);
+export type SearchType = z.infer<typeof searchType>;
+export type SearchQuery = {
+  type: SearchType[];
+  escape: boolean;
+  query: string;
+  pagination: { page?: number; limit: number };
+};
+
+/** A TMDB release can only open a panel when the matches agree on a single Trakt movie. */
+export function movieLookup(tmdb: number) {
+  const ids = z.object({ trakt: z.int().positive(), tmdb: z.literal(tmdb).nullish() });
+  const hit = z.object({ type: z.literal('movie'), movie: z.object({ ids }) });
+  return z.object({ data: z.array(hit).refine(rows => rows.every(row => row.movie.ids.trakt === rows[0].movie.ids.trakt)) });
+}
+
 const searchHit = z.discriminatedUnion('type', [
   z.object({ type: z.literal('movie'), movie: movieSummary }),
   z.object({ type: z.literal('show'), show: showSummary }),
