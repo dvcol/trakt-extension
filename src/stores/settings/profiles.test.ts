@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAuthSettingsStore } from './auth.store';
 import { defaultUser, useUserSettingsStore } from './user.store';
 
-import type { TraktUserSettings } from '@dvcol/trakt-http-client/models';
+import type { AccountProfile } from '~/models/account.model';
 
 import { TraktService } from '~/services/trakt.service';
 import { storage } from '~/utils/browser/browser-storage.utils';
@@ -20,7 +20,7 @@ const firstKey = 'settings.user.first';
 const secondKey = 'settings.user.second';
 const session = (username: string) => ({ trakt: { access_token: username, refresh_token: username, expires: Date.now() + 3600000 } });
 
-function profile(username: string, name = 'Viewer'): TraktUserSettings {
+function profile(username: string, name = 'Viewer'): AccountProfile {
   return {
     user: {
       username,
@@ -314,7 +314,7 @@ describe('durable account selection and profile settings', () => {
     expect(auth.user).toBe(second);
     expect(profiles.userSetting).toBeUndefined();
     expect(profiles.userSettings[first]).toBeUndefined();
-    expect(TraktService.getUserSettings).toHaveBeenCalledExactlyOnceWith();
+    expect(TraktService.getUserSettings).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal));
   });
 
   it('#211 keeps a cancelled sign-in out of a second view opened during the final write', async () => {
@@ -343,5 +343,27 @@ describe('durable account selection and profile settings', () => {
       disposePinia(otherPinia);
       setActivePinia(pinia);
     }
+  });
+
+  it('lets a second account open while a stalled profile write holds up a new login', async () => {
+    expect.assertions(4);
+    const auth = useAuthSettingsStore();
+    const profiles = useUserSettingsStore();
+    const wait = holdWrite(firstKey);
+    const saving = profiles.setUserSetting(profile(first));
+    await wait.started;
+    const signIn = Promise.allSettled([auth.beginLogin()(session('updated').trakt, profile(first, 'Changed'))]);
+    await vi.advanceTimersByTimeAsync(1);
+    const switching = auth.setCurrentUser(second);
+    try {
+      await vi.advanceTimersByTimeAsync(15001);
+      expect(auth.user).toBe(second);
+      await expect(storage.sync.get(selected)).resolves.toBe(second);
+      await expect(signIn).resolves.toMatchObject([{ status: 'rejected', reason: { name: 'AbortError' } }]);
+    } finally {
+      wait.release();
+      await Promise.all([saving, signIn, switching]);
+    }
+    await expect(storage.sync.get(firstKey)).resolves.toStrictEqual(profile(first));
   });
 });

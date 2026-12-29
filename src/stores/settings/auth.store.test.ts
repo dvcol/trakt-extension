@@ -1,4 +1,5 @@
-import { TraktApiResponseError, TraktPollingCancelledError } from '@dvcol/trakt-http-client/models';
+import { TraktPollingCancelledError } from '@dvcol/trakt-http-client/models';
+import { HttpError } from '@dvcol/trakt-v2';
 import { createPinia, disposePinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -65,7 +66,14 @@ describe('recovering the selected session', () => {
 
   it('#186 retries offline startup without a second sign-in and restores the result after a restart', async () => {
     expect.assertions(7);
-    transport.mockRejectedValueOnce(new TypeError('offline')).mockResolvedValueOnce(rotate()).mockResolvedValueOnce(profile());
+    const requested = Promise.withResolvers<void>();
+    transport
+      .mockRejectedValueOnce(new TypeError('offline'))
+      .mockResolvedValueOnce(rotate())
+      .mockImplementationOnce(async () => {
+        requested.resolve();
+        return profile();
+      });
     const auth = useAuthSettingsStore();
     await auth.initAuthStore();
     expect(auth.recovery).toBe('retry');
@@ -73,6 +81,7 @@ describe('recovering the selected session', () => {
     await auth.importAuth();
     expect(auth.recovery).toBeUndefined();
     expect(auth.isAuthenticated).toBeTruthy();
+    await requested.promise;
     auth.destroyAuthStore();
     disposePinia(pinia);
     pinia = createPinia();
@@ -270,7 +279,7 @@ describe('recovering the selected session', () => {
     const auth = useAuthSettingsStore();
     await auth.initAuthStore();
     transport.mockResolvedValueOnce(rotate()).mockResolvedValueOnce(Response.json({}, { status: 503 }));
-    await expect(TraktService.login('test')).rejects.toThrow(TraktApiResponseError);
+    await expect(TraktService.login('test')).rejects.toThrow(HttpError);
     expect(auth.user).toBe(account);
     expect(TraktService.auth.trakt?.access_token).toBe('first');
     await expect(storage.sync.get(key)).resolves.toStrictEqual(original);
@@ -381,7 +390,7 @@ describe('recovering the selected session', () => {
     { situation: 'the previous account', replace: false },
     { situation: 'a newer grant from another tab', replace: true },
   ])('#211 restores $situation if sign-in is cancelled during persistence', async ({ replace }) => {
-    expect.assertions(3);
+    expect.assertions(4);
     const original = { trakt: grant('first') };
     const latest = { trakt: grant('latest') };
     await storage.sync.set(key, original);
@@ -396,7 +405,7 @@ describe('recovering the selected session', () => {
       started.resolve();
       await gate.promise;
     });
-    transport.mockResolvedValueOnce(rotate()).mockResolvedValueOnce(profile());
+    transport.mockResolvedValueOnce(rotate()).mockResolvedValueOnce(Response.json({ user: { username: account, name: null, about: null } }));
     const controller = new AbortController();
     const login = TraktService.login('test', controller.signal);
     await started.promise;
@@ -407,6 +416,7 @@ describe('recovering the selected session', () => {
     gate.resolve();
     await expect(login).rejects.toMatchObject({ name: 'AbortError' });
     await restoring;
+    await expect(storage.sync.get('settings.user.first')).resolves.toBeUndefined();
     expect(TraktService.auth.trakt?.access_token).toBe(replace ? 'latest' : 'first');
     await expect(storage.sync.get(key)).resolves.toStrictEqual(replace ? latest : original);
   });

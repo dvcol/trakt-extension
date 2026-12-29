@@ -13,7 +13,6 @@ import {
   type TmdbPaginatedData,
   type TmdbParamPagination,
 } from '@dvcol/tmdb-http-client/models';
-import { TraktClient } from '@dvcol/trakt-http-client';
 
 import { createTab } from '@dvcol/web-extension-utils/chrome/tabs';
 
@@ -42,7 +41,7 @@ import { LoadingBarService } from '~/services/loading-bar.service';
 import { Logger } from '~/services/logger.service';
 import { cancelViewing, startViewing } from '~/services/trakt/checkin';
 import { exportList, type ExportOptions, type ExportSource } from '~/services/trakt/export';
-import { expired, validToken, withSessionTimeout } from '~/services/trakt/grant-store';
+import { expired, validToken } from '~/services/trakt/grant-store';
 import { removeViewing } from '~/services/trakt/history-removal';
 import {
   collection,
@@ -67,7 +66,6 @@ import { renewRead } from '~/services/trakt/session-read';
 import { DeviceClient, exchangeToken } from '~/services/trakt/token';
 import { tmdbClientSettings } from '~/settings/tmdb.api';
 import { tmdbUsedApi } from '~/settings/tmdb.used.api';
-import { traktUsedApi } from '~/settings/trakt-used.api';
 import { traktClientSettings } from '~/settings/trakt.api';
 import { useAppStateStore } from '~/stores/app-state.store';
 import { useSimklStore } from '~/stores/data/simkl.store';
@@ -221,12 +219,11 @@ export class TraktService {
     );
   }
 
-  static async getUserSettings(client: TraktClient = this.traktClient) {
-    const request = client.users.settings();
-    return withSessionTimeout(
-      Promise.resolve(request).then(response => response.json()),
-      () => request.cancel(),
-    );
+  static async getUserSettings(signal: AbortSignal) {
+    const owner = this.profile;
+    const context = readContext();
+    const { readAccount } = await import('./trakt/v2-api');
+    return readAccount(owner, context, signal);
   }
 
   static changeRetention({ trakt, tmdb, simkl }: Retention) {
@@ -255,17 +252,24 @@ export class TraktService {
     window.location.href = url;
   }
 
-  private static async finishLogin(trakt: NonNullable<SettingsAuth['trakt']>, save: SaveLogin) {
+  private static async finishLogin(trakt: NonNullable<SettingsAuth['trakt']>, save: SaveLogin, signal?: AbortSignal) {
     if (expired(trakt) || !validToken(trakt.refresh_token)) throw new Error('Invalid sign-in response');
-    const candidate = new TraktClient({ ...traktClientSettings }, trakt, traktUsedApi);
-    const profile = await this.getUserSettings(candidate);
-    await save(trakt, { ...profile, isStaging: candidate.isStaging });
+    const profile = await readWithDeadline(
+      async active => {
+        const { identifyAccount } = await import('./trakt/v2-api');
+        if (active.aborted) throw new DOMException('Sign-in cancelled', 'AbortError');
+        return identifyAccount(trakt, active);
+      },
+      signal ?? this.profile.signal,
+      15_000,
+    );
+    await save(trakt, { ...profile, isStaging: false });
   }
 
   static async login(code: string, signal?: AbortSignal) {
     const save = useAuthSettingsStore().beginLogin(signal);
     const trakt = await exchangeToken({ code });
-    return this.finishLogin(trakt, save);
+    return this.finishLogin(trakt, save, signal);
   }
 
   static async loginDevice(signal: AbortSignal, showCode: (code: TraktDeviceAuthentication) => void) {
@@ -278,7 +282,7 @@ export class TraktService {
     signal.addEventListener('abort', pending.cancel, { once: true });
     try {
       await pending;
-      if (!signal.aborted) await this.finishLogin(client.auth, save);
+      if (!signal.aborted) await this.finishLogin(client.auth, save, signal);
     } finally {
       signal.removeEventListener('abort', pending.cancel);
     }
@@ -794,6 +798,7 @@ export class TraktService {
     trakt: async () => {
       const owner = TraktService.profile;
       return Promise.all([
+        TraktService.evict.settings(),
         owner.calendar.clear(),
         owner.history.clear(async () => owner.trakt.clearCache()),
         ...Object.values(owner.snapshots).map(snapshot => snapshot.clear()),
@@ -854,7 +859,8 @@ export class TraktService {
     scores: () => Promise.all(ratingSnapshots(TraktService.profile).map(snapshot => snapshot.clear())),
     ratings: () => Promise.all([TraktService.evict.scores(), TraktService.profile.snapshots.publicRatings.clear()]),
     stats: () => TraktService.profile.snapshots.stats.clear(),
-    settings: () => TraktService.traktClient.users.settings.cached.evict(),
+    // Profiles bypass the HTTP cache. Invalidate the in-flight read without deleting the saved identity.
+    settings: async () => useUserSettingsStore().cancelProfileRead(),
     clean: () =>
       Promise.all([
         removeLegacyCaches(),

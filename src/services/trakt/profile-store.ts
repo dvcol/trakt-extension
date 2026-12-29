@@ -1,5 +1,7 @@
 import { authKey, authPrefix, changeAuth } from './grant-store';
 
+import { checkProfile } from './profile-cache';
+
 import type { SettingsAuth, UserSetting } from '~/models/trakt-service.model';
 
 import { storage } from '~/utils/browser/browser-storage.utils';
@@ -48,27 +50,59 @@ function selectProfile(account: string | undefined, current: Current) {
   return withStorageLock(selectionLock, () => commitSelection(account, current));
 }
 
-type ProfileWrite = { account: string; profile: UserSetting; current?: Current };
+type ProfileWrite = {
+  account: string;
+  profile: UserSetting;
+  current?: Current;
+  refresh?: { signal: AbortSignal; auth: SettingsAuth };
+};
+
+/** Bound only the wait for the profile lock. A commit must hold selection until it finishes or rolls back. */
+function withLoginProfileLock<Result>(key: string, write: () => Promise<Result>) {
+  const waiter = new AbortController();
+  let timer: ReturnType<typeof setTimeout>;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      waiter.abort();
+      reject(new DOMException('Profile is still busy', 'AbortError'));
+    }, 15_000);
+  });
+  const task = withStorageLock(
+    profileLock(key),
+    () => {
+      clearTimeout(timer);
+      return write();
+    },
+    waiter.signal,
+  );
+  return Promise.race([task, timeout]).finally(() => clearTimeout(timer));
+}
 
 /** A cancelled operation must leave the previous profile intact, including after a restart. */
-function writeProfile({ account, profile, current }: ProfileWrite, commit?: () => Promise<SettingsAuth | undefined>) {
+function writeProfile({ account, profile, current, refresh }: ProfileWrite, commit?: () => Promise<SettingsAuth | undefined>) {
   const key = profileKey(account);
-  return withStorageLock(profileLock(key), async () => {
+  const save = async () => {
     const previous = await storage.sync.get<UserSetting>(key);
+    if (refresh) await checkProfile({ account, ...refresh }, { requireSaved: true });
     checkCurrent(current);
     await storage.sync.set(key, profile);
     try {
+      if (refresh) await checkProfile({ account, ...refresh }, { requireSaved: true });
       checkCurrent(current);
       return await commit?.();
     } catch (error) {
       const latest = await storage.sync.get<UserSetting>(key);
-      if (equalJson(latest, profile)) {
+      // PWA storage omits optional fields normalized to undefined, including a null display name.
+      const serialized: unknown = JSON.parse(JSON.stringify(profile));
+      if (equalJson(latest, serialized)) {
         if (previous) await storage.sync.set(key, previous);
         else await storage.sync.remove(key);
       }
       throw error;
     }
-  });
+  };
+  if (commit) return withLoginProfileLock(key, save);
+  return withStorageLock(profileLock(key), save, refresh?.signal);
 }
 
 /** Lock selection, profile and grant in that order. Write the marker last and undo earlier writes on failure. */

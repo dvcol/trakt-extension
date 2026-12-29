@@ -1,17 +1,19 @@
 import { defineStore, storeToRefs } from 'pinia';
 
-import { computed, reactive, watch } from 'vue';
+import { computed, reactive, watch, onScopeDispose } from 'vue';
 
 import type { PersonalStats } from '~/models/personal-page.model';
 
 import type { UserSetting } from '~/models/trakt-service.model';
 
+import { defaultUser, isAccount } from '~/models/account.model';
 import { Logger } from '~/services/logger.service';
 import { clearProfile, profilePrefix, profileKey, readProfiles, writeProfile } from '~/services/trakt/profile-store';
 import { TraktService } from '~/services/trakt.service';
 import { useAuthSettingsStore, useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 
 import { readAccountKey } from '~/utils/browser/browser-storage.utils';
+import { readWithDeadline } from '~/utils/read-deadline';
 
 type UserSettings = Record<string, UserSetting>;
 type UserStats = Record<string, PersonalStats>;
@@ -22,7 +24,7 @@ type LoadingDictionaries = {
   stats?: LoadingDictionary;
 };
 
-export const defaultUser = 'default';
+export { defaultUser };
 
 const UserStoreConstants = {
   Store: 'settings.user',
@@ -42,7 +44,7 @@ export const useUserSettingsStore = defineStore(UserStoreConstants.Store, () => 
   const userSettingLoading = computed(() => loading.settings);
 
   const setUserSetting = async (settings: UserSetting = {}, account: string = settings.user?.username, current?: () => boolean) => {
-    if (!account || account === defaultUser || account in Object.prototype) throw new Error('Account is not set');
+    if (!isAccount(account)) throw new Error('Account is not set');
     if (!Object.keys(settings).length) {
       await clearProfile(account, () => {
         delete userSettings[account];
@@ -56,23 +58,45 @@ export const useUserSettingsStore = defineStore(UserStoreConstants.Store, () => 
     return settings;
   };
 
+  let pending: AbortController | undefined;
+  const cancelProfileRead = () => {
+    pending?.abort();
+    pending = undefined;
+    loading.settings = false;
+  };
+  watch([user, isAuthenticated], cancelProfileRead, { flush: 'sync' });
+  onScopeDispose(cancelProfileRead);
+
+  /** A delayed profile response or save must never block the session or replace a newer read. */
   const fetchUserSettings = async (isStaging: boolean = TraktService.isStaging, current = useAuthSettingsStore().sessionOwner()) => {
+    if (!isAuthenticated.value || !current()) return;
     const owner = user.value;
-    if (loading.settings) {
-      Logger.warn('User settings are already loading', { user: user.value });
-    }
-
-    Logger.debug('Fetching user settings', { user: user.value });
-
+    pending?.abort();
+    const request = new AbortController();
+    pending = request;
     loading.settings = true;
     try {
-      const _settings = await TraktService.getUserSettings();
-      if (!current() || !_settings?.user?.username) return;
-      return await setUserSetting({ ..._settings, isStaging }, owner, current);
+      return await readWithDeadline(
+        async signal => {
+          const profile = await TraktService.getUserSettings(signal);
+          const active = () => !signal.aborted && pending === request && current();
+          if (!active()) return;
+          const next = { ...profile, isStaging };
+          const refresh = { signal, auth: { trakt: auths.value[owner]?.trakt } };
+          await writeProfile({ account: owner, profile: next, current: active, refresh });
+          if (active()) userSettings[owner] = next;
+          return next;
+        },
+        request.signal,
+        15_000,
+      );
     } catch {
-      Logger.error('Failed to refresh user settings');
+      if (!request.signal.aborted && current()) Logger.warn('Unable to refresh user settings');
     } finally {
-      loading.settings = false;
+      if (pending === request) {
+        pending = undefined;
+        loading.settings = false;
+      }
     }
   };
 
@@ -109,7 +133,7 @@ export const useUserSettingsStore = defineStore(UserStoreConstants.Store, () => 
       const slot = readAccountKey(key, profilePrefix);
       const username = settings?.user?.username;
       if (!slot || slot === defaultUser || !settings) return;
-      if (typeof username !== 'string' || !username || username === defaultUser || username in Object.prototype) return;
+      if (!isAccount(username)) return;
       if (username !== slot) {
         if (settings.user?.name !== slot || !auths.value?.[username]) return;
         if (restored[profileKey(username)]?.user?.username === username) return;
@@ -117,7 +141,7 @@ export const useUserSettingsStore = defineStore(UserStoreConstants.Store, () => 
       if (!userSettings[username]) userSettings[username] = settings;
     });
     // Old releases also keyed some grants by display name. Resolve that identity from Trakt.
-    if (isAuthenticated.value && !userSetting.value && restored[profileKey(user.value)]) {
+    if (isAuthenticated.value && !pending && !userSetting.value && restored[profileKey(user.value)]) {
       fetchUserSettings(TraktService.isStaging, useAuthSettingsStore().sessionOwner(signal)).catch(() =>
         Logger.error('Unable to resolve the saved profile'),
       );
@@ -130,7 +154,7 @@ export const useUserSettingsStore = defineStore(UserStoreConstants.Store, () => 
 
     // Propagate user change to http service
     watch([user, isAuthenticated], async ([_user, _isAuthenticated]) => {
-      if (_user === defaultUser || !_isAuthenticated) return;
+      if (_user === defaultUser || !_isAuthenticated || pending) return;
       await fetchUserSettings();
     });
   };
@@ -144,6 +168,7 @@ export const useUserSettingsStore = defineStore(UserStoreConstants.Store, () => 
     userSettingLoading,
     setUserSetting,
     fetchUserSettings,
+    cancelProfileRead,
     fetchUserStats,
     initUserStore,
   };
