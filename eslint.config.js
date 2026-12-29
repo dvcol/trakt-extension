@@ -262,7 +262,6 @@ export default defineConfig(
     rules: { 'vuejs-accessibility/mouse-events-have-key-events': 'warn' },
   },
   { files: ['src/components/common/navbar/NavbarComponent.vue'], rules: { 'vuejs-accessibility/no-static-element-interactions': 'warn' } },
-  { files: ['src/components/common/buttons/ColorPicker.vue'], rules: { 'vuejs-accessibility/form-control-has-label': 'warn' } },
   { files: ['src/components/views/settings/SettingsLinks.vue'], rules: { 'vuejs-accessibility/no-autofocus': 'warn' } },
   {
     // This consumer is copied out of the repo and imports the installed tarball.
