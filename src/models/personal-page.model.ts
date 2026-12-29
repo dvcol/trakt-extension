@@ -50,6 +50,17 @@ function matchesMedia(filter?: string | string[]) {
     !requested?.length || requested.includes('all') || data.every(item => requested.includes(item.type === 'person' ? 'person' : `${item.type}s`));
 }
 
+/** Reject repeated entry keys and mismatched cursors before a personal page becomes reusable. */
+export function matchesListPage({ page = 1, limit }: { page?: number; limit?: number } = {}) {
+  const validPage = matchesPage(page);
+  return (response: { pagination?: z.infer<typeof pagination>; data: { type: string; id: string | number }[] }) => {
+    if (!validPage(response)) return false;
+    const received = response.pagination?.limit;
+    if (limit && received !== undefined && received !== limit) return false;
+    return new Set(response.data.map(item => `${item.type}:${item.id}`)).size === response.data.length;
+  };
+}
+
 const listPage = z.object({ data: z.array(listRow), pagination });
 const collectionPage = z.object({ data: z.array(z.union([collectedMovie, collectedShow])), pagination });
 const lists = z.object({ data: z.array(list) });
