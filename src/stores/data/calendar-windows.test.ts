@@ -500,7 +500,8 @@ describe('calendar windows', () => {
         route === 'calendar'
           ? calendar.mock.calls.filter(([, type]) => type === 'movies').map(([q]) => q.start_date)
           : releases.mock.calls.map(([q]) => dayKey(q.from));
-      return { store, view, rows, reads };
+      const provider = route === 'calendar' ? calendar : releases;
+      return { store, view, rows, reads, provider };
     };
 
     it.each(['midnight', 'resume', 'restore', 'activate'] as const)('advances once on %s and stops listening on unmount', async reason => {
@@ -534,6 +535,110 @@ describe('calendar windows', () => {
       window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
       await vi.advanceTimersByTimeAsync(86400000);
       expect(reads()).toHaveLength(2);
+    });
+
+    /** Reconnect while the previous request is still in flight. */
+    const reconnect = () => {
+      window.dispatchEvent(new Event('offline'));
+      window.dispatchEvent(new Event('online'));
+    };
+
+    it('recovers the failed day once after a visible reconnect', async () => {
+      expect.assertions(6);
+      const { store, view, rows, reads, provider } = await setup();
+      const wrapper = mount(view);
+      try {
+        await vi.advanceTimersByTimeAsync(1);
+        visibility(true);
+        window.dispatchEvent(new Event('offline'));
+        vi.setSystemTime(new Date(2026, 11, 28, 8));
+        provider.mockRejectedValueOnce(new Error('offline'));
+        visibility(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(store.failed).toBe('reload');
+        expect(dates(rows())).toStrictEqual(sequence('2026-12-20', 14));
+
+        window.dispatchEvent(new Event('online'));
+        await vi.advanceTimersByTimeAsync(1);
+        expect(store.failed).toBeUndefined();
+        expect(dates(rows())).toStrictEqual(sequence('2026-12-21', 14));
+        window.dispatchEvent(new Event('online'));
+        await vi.advanceTimersByTimeAsync(1);
+        expect(reads()).toStrictEqual(['2026-12-20', '2026-12-21', '2026-12-21']);
+        expect(store.loading).toBeFalsy();
+      } finally {
+        wrapper.unmount();
+        vi.restoreAllMocks();
+      }
+    });
+
+    it('retries an interrupted window once and leaves manual retry available on a second failure', async () => {
+      expect.assertions(5);
+      const { store, view, reads, provider } = await setup();
+      const held = Promise.withResolvers<never>();
+      provider.mockReturnValueOnce(held.promise);
+      const wrapper = mount(view);
+      try {
+        await vi.advanceTimersByTimeAsync(1);
+        reconnect();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(reads()).toHaveLength(1);
+        provider.mockRejectedValueOnce(new Error('still unavailable'));
+        held.reject(new Error('disconnected'));
+        await vi.advanceTimersByTimeAsync(1);
+        expect(reads()).toStrictEqual(['2026-12-20', '2026-12-20']);
+        expect(store.failed).toBe('reload');
+        expect(store.loading).toBeFalsy();
+        expect(wrapper.get('[role=alert] button').text()).toBe('Try again');
+      } finally {
+        wrapper.unmount();
+      }
+    });
+
+    it('does not carry a reconnect into a later selection', async () => {
+      expect.assertions(4);
+      const { store, view, reads, provider } = await setup();
+      const held = Promise.withResolvers<never>();
+      provider.mockReturnValueOnce(held.promise);
+      const wrapper = mount(view);
+      try {
+        await vi.advanceTimersByTimeAsync(1);
+        reconnect();
+        await nextTick();
+        provider.mockRejectedValueOnce(new Error('different date failed'));
+        store.clearState(new Date(2026, 11, 14), false);
+        await vi.advanceTimersByTimeAsync(1);
+        held.reject(new Error('obsolete'));
+        await vi.advanceTimersByTimeAsync(1);
+        expect(reads()).toStrictEqual(['2026-12-20', '2026-12-07']);
+        expect(store.failed).toBe('reload');
+        await wrapper.get('[role=alert] button').trigger('click');
+        await vi.advanceTimersByTimeAsync(1);
+        expect(reads()).toStrictEqual(['2026-12-20', '2026-12-07', '2026-12-07']);
+        expect(store.failed).toBeUndefined();
+      } finally {
+        wrapper.unmount();
+      }
+    });
+
+    it('accepts a successful pending window without fetching it again', async () => {
+      expect.assertions(3);
+      const { store, view, reads, provider } = await setup();
+      const held = Promise.withResolvers<unknown>();
+      provider.mockReturnValueOnce(held.promise);
+      const wrapper = mount(view);
+      try {
+        await vi.advanceTimersByTimeAsync(1);
+        reconnect();
+        await nextTick();
+        held.resolve(route === 'calendar' ? [] : page());
+        await vi.advanceTimersByTimeAsync(1);
+        expect(reads()).toStrictEqual(['2026-12-20']);
+        expect(store.loading).toBeFalsy();
+        expect(store.failed).toBeUndefined();
+      } finally {
+        wrapper.unmount();
+      }
     });
 
     it('keeps an explicit local day across midnight until returning to Today', async () => {

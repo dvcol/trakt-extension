@@ -52,6 +52,7 @@ const { run, onPendingScroll } = useCalendarRoute({
   replacing,
   rows: releases,
   loading,
+  failed,
   reload,
   refresh,
 });
