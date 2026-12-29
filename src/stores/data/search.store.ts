@@ -66,7 +66,10 @@ export const useSearchStore = defineStore(SearchStoreConstants.Store, () => {
   const confirmed = shallowRef<{ owner: string; pagination: StorePagination; rows: SearchResult[] }>();
   const pagination = computed(() => confirmed.value?.pagination ?? {});
   const active = shallowRef<{ key: string; controller: AbortController }>();
+  const failedRequest = shallowRef<{ key: string; request: SearchQuery }>();
+  const failed = computed(() => !!failedRequest.value);
   const loading = computed(() => !!active.value);
+  const idle = computed(() => !confirmed.value && !loading.value && !failed.value);
   const loadingPlaceholder = useLoadingPlaceholder<SearchResult>(pageSize);
   const showPlaceholder = ref(false);
   const searchResults = computed(() => {
@@ -89,6 +92,7 @@ export const useSearchStore = defineStore(SearchStoreConstants.Store, () => {
   function resetResults() {
     revision += 1;
     stopRequest();
+    failedRequest.value = undefined;
     confirmed.value = undefined;
   }
 
@@ -261,17 +265,20 @@ export const useSearchStore = defineStore(SearchStoreConstants.Store, () => {
 
     stopRequest();
     if (current?.owner !== owner) confirmed.value = undefined;
+    if (failedRequest.value?.key !== key) failedRequest.value = undefined;
     const controller = new AbortController();
     active.value = { key, controller };
-    if (append || !confirmed.value)
+    if (!failed.value && (append || !confirmed.value)) {
       timer = setTimeout(() => {
         showPlaceholder.value = true;
       }, defaultDebounceLoadingDelay);
+    }
 
     try {
       const response = await readWithDeadline(signal => TraktService.search(request, signal), controller.signal, 15000);
       if (controller.signal.aborted) return false;
       const data = searchRows(response.data);
+      failedRequest.value = undefined;
       delete searchErrors[key];
       confirmed.value = {
         owner,
@@ -281,6 +288,7 @@ export const useSearchStore = defineStore(SearchStoreConstants.Store, () => {
       return true;
     } catch (error) {
       if (controller.signal.aborted) return false;
+      failedRequest.value = { key, request };
       Logger.error('Failed to fetch search query');
       NotificationService.error('Failed to fetch search query', error);
       searchErrors[key] = ErrorCount.fromDictionary(searchErrors, key, error);
@@ -289,6 +297,13 @@ export const useSearchStore = defineStore(SearchStoreConstants.Store, () => {
       if (active.value?.controller === controller) stopRequest();
     }
   };
+
+  /** Resume the failed page on retry, Enter or reactivation. Keep a pending page in flight. */
+  async function refreshSearch() {
+    if (loading.value) return false;
+    const previous = failedRequest.value?.request;
+    return fetchSearchResults(previous?.pagination, previous?.query).catch(() => false);
+  }
 
   /** A context-menu selection goes to recents without changing the last typed search for the next launch. */
   function selectText(value: string) {
@@ -363,6 +378,9 @@ export const useSearchStore = defineStore(SearchStoreConstants.Store, () => {
     clearState,
     initSearchStore,
     fetchSearchResults,
+    refreshSearch,
+    idle,
+    failed,
     searchResults,
     loading,
     pageSize,

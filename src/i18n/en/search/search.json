@@ -1,0 +1,22 @@
+{
+  "search__hint": {
+    "message": "Search for a title or a person.",
+    "description": "Prompt before Search has a result"
+  },
+  "search__load": {
+    "message": "Couldn’t load search results.",
+    "description": "A search failed before any matches were available"
+  },
+  "search__incomplete": {
+    "message": "Search results may be incomplete.",
+    "description": "A refresh or another page failed while showing earlier matches"
+  },
+  "search__retry": {
+    "message": "Try again",
+    "description": "Retry the failed search page"
+  },
+  "search__retrying": {
+    "message": "Retrying search…",
+    "description": "Waiting for the failed search page to load"
+  }
+}
