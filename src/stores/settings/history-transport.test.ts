@@ -514,24 +514,27 @@ describe('history transport and cache', () => {
     const paths = () => transport.mock.calls.map(([url]) => new URL(String(url)).pathname);
     const rejected = () => Response.json({}, { status: 401 });
 
-    it('sends the captured full feed with exact bounds, page and detail level only once', async () => {
-      expect.assertions(7);
-      const bounds = { start_at: '2026-03-01T04:05:06.789Z', end_at: '2026-03-31T23:59:59.999Z' };
-      const input = { ...bounds, pagination: { page: 2, limit: 100 }, extended: 'full' as const };
-      transport.mockResolvedValueOnce(exactPage(['9007199254740993'], 2));
-      const pending = TraktService.history(input);
-      input.start_at = bounds.end_at;
-      input.pagination.page = 3;
-      const result = await pending;
-      expect(paths()).toStrictEqual([path]);
-      const [url, options] = transport.mock.calls[0];
-      expect(new URL(String(url)).origin).toBe('https://api.trakt.tv');
-      expect(Object.fromEntries(new URL(String(url)).searchParams)).toStrictEqual({ ...bounds, page: '2', limit: '100', extended: 'full' });
-      expect(new Headers(options?.headers).get('authorization')).toBe('Bearer first');
-      expect(options?.redirect).toBe('error');
-      expect(result.pagination).toStrictEqual({ page: 2, pageCount: 3, limit: 100, itemCount: 234 });
-      expect(result.data[0].id).toBe('9007199254740993');
-    });
+    it.each([{ extended: 'full' as const }, { extended: ['full' as const] }])(
+      'sends the captured full feed with $extended only once',
+      async ({ extended }) => {
+        expect.assertions(7);
+        const bounds = { start_at: '2026-03-01T04:05:06.789Z', end_at: '2026-03-31T23:59:59.999Z' };
+        const input = { ...bounds, pagination: { page: 2, limit: 100 }, extended };
+        transport.mockResolvedValueOnce(exactPage(['9007199254740993'], 2));
+        const pending = TraktService.history(input);
+        input.start_at = bounds.end_at;
+        input.pagination.page = 3;
+        const result = await pending;
+        expect(paths()).toStrictEqual([path]);
+        const [url, options] = transport.mock.calls[0];
+        expect(new URL(String(url)).origin).toBe('https://api.trakt.tv');
+        expect(Object.fromEntries(new URL(String(url)).searchParams)).toStrictEqual({ ...bounds, page: '2', limit: '100', extended: 'full' });
+        expect(new Headers(options?.headers).get('authorization')).toBe('Bearer first');
+        expect(options?.redirect).toBe('error');
+        expect(result.pagination).toStrictEqual({ page: 2, pageCount: 3, limit: 100, itemCount: 234 });
+        expect(result.data[0].id).toBe('9007199254740993');
+      },
+    );
 
     it.each([
       { filter: { type: 'movies', id: '42' }, suffix: 'movies/42' },

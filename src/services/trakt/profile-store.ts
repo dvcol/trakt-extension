@@ -1,10 +1,10 @@
-import { isDeepStrictEqual } from './browser-runtime';
 import { authKey, authPrefix, changeAuth } from './grant-store';
 
 import type { SettingsAuth, UserSetting } from '~/models/trakt-service.model';
 
 import { storage } from '~/utils/browser/browser-storage.utils';
 import { withStorageLock } from '~/utils/browser/storage-lock.utils';
+import { equalJson } from '~/utils/json-equal';
 
 const marker = 'settings.last-user';
 const selectionLock = 'trakt-extension.selection';
@@ -62,7 +62,7 @@ function writeProfile({ account, profile, current }: ProfileWrite, commit?: () =
       return await commit?.();
     } catch (error) {
       const latest = await storage.sync.get<UserSetting>(key);
-      if (isDeepStrictEqual(latest, profile)) {
+      if (equalJson(latest, profile)) {
         if (previous) await storage.sync.set(key, previous);
         else await storage.sync.remove(key);
       }
