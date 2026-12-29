@@ -20,9 +20,43 @@ export type ListEntity = {
   type: ListTypes;
   id: number | string | DefaultListIds;
   name: string;
-  owner?: { username: string };
+  owner?: { username: string; ids?: { slug: string } };
   scope?: 'movies' | 'shows';
 };
+
+export const isNamedList = (list: ListEntity) => list.type === ListType.List || list.type === ListType.Collaboration;
+
+/** Older preferences and snapshots may only contain a username. */
+const ownerId = (list: ListEntity) => list.owner?.ids?.slug ?? list.owner?.username;
+
+/** The signed-in viewer authorizes the request. The list owner supplies the API address. */
+export function listAddress(list: ListEntity) {
+  const id = ownerId(list);
+  const listId = String(list.id ?? '');
+  if (!isNamedList(list) || !id?.trim() || !listId.trim()) throw new Error('Missing list address');
+  return { id, list_id: listId };
+}
+
+export function listKey(list: ListEntity) {
+  if (!isNamedList(list)) return String(list.id);
+  return JSON.stringify([list.type, ownerId(list), String(list.id)]);
+}
+
+/** Older personal-list preferences were saved before the catalog retained owner slugs. */
+export function matchesListPreference(preference: ListEntity, list: ListEntity) {
+  if (listKey(preference) === listKey(list)) return true;
+  return (
+    !preference.owner?.ids &&
+    preference.owner?.username === list.owner?.username &&
+    preference.type === list.type &&
+    String(preference.id) === String(list.id)
+  );
+}
+
+export function listLabel(list: ListEntity) {
+  if (list.type === ListType.Collaboration) return `${list.name} (@${list.owner?.username})`;
+  if (list.type === ListType.List) return list.name;
+}
 
 export type AnyListDateTypes = 'listed_at' | 'last_collected_at' | 'collected_at';
 

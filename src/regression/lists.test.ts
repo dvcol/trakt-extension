@@ -2,7 +2,7 @@ import { createPinia, disposePinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { nextTick, ref } from 'vue';
 
-import { deferred, expectedOutcome, MOVIE } from './fixtures';
+import { deferred, MOVIE } from './fixtures';
 
 import type { Pinia } from 'pinia';
 
@@ -117,7 +117,7 @@ describe('lists and search', () => {
     expect.assertions(2);
     await useListStore().fetchListItems({ list: SHARED });
     expect(list).toHaveBeenCalledTimes(1);
-    expect(list.mock.calls[0][0]).toMatchObject({ id: expectedOutcome({ baseline: 'viewer', target: 'owner' }), list_id: '1234' });
+    expect(list.mock.calls[0][0]).toMatchObject({ id: 'owner', list_id: '1234' });
   });
 
   it('#202 removes completed results when the search input is cleared', async () => {

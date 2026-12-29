@@ -3,7 +3,7 @@ import { computed, onScopeDispose, reactive, ref, watch } from 'vue';
 
 import type { AnyList, AnyListDateTypes, ListEntity, ListItemTypes, ListTypes } from '~/models/list.model';
 
-import { ListType } from '~/models/list.model';
+import { ListType, isNamedList, listKey } from '~/models/list.model';
 import { PageSize } from '~/models/page-size.model';
 import { Logger } from '~/services/logger.service';
 import { useListEdits } from '~/stores/composable/use-list-edits';
@@ -36,6 +36,8 @@ export const useListStore = defineStore(ListStoreConstants.Store, () => {
   const searchList = ref('');
   const threshold = ref(4);
 
+  const unavailable = reactive(new Set<string>());
+  const isListUnavailable = (list: ListEntity) => unavailable.has(listKey(list));
   const memberships = reactive(new Map<string, Membership>());
   const saveState = async () => storage.local.set(ListStoreConstants.LocalPageSize, pageSize.value);
   const restoreState = async () => {
@@ -44,15 +46,17 @@ export const useListStore = defineStore(ListStoreConstants.Store, () => {
     if (restored !== undefined) pageSize.value = restored;
   };
 
-  const { activeList } = useListsStoreRefs();
+  const { activeList, lists } = useListsStoreRefs();
 
   const { user, isAuthenticated } = useAuthSettingsStoreRefs();
   const pages = useListPages({
     activeList,
     pageSize,
+    denied: forgetMembership,
     record({ list, rows, complete, merge }) {
-      if (list.type !== ListType.List && list.type !== ListType.Watchlist && list.type !== ListType.Favorites) return;
-      const id = String(list.id);
+      if (!isNamedList(list) && list.type !== ListType.Watchlist && list.type !== ListType.Favorites) return;
+      const id = listKey(list);
+      unavailable.delete(id);
       const previous = memberships.get(id);
       const entries = merge && previous ? previous.entries : new Set<string>();
       /** A page may omit a confirmed change. An observed row or a complete read supersedes it. */
@@ -73,9 +77,10 @@ export const useListStore = defineStore(ListStoreConstants.Store, () => {
   const edits = useListEdits({
     isAuthenticated,
     reconcile: pages.reconcileEdit,
+    isListUnavailable,
     apply({ list, itemType, remove, targets }, { status, accepted }) {
-      if (list.type === ListType.History || list.type === ListType.Collection || list.type === ListType.Collaboration) return;
-      const key = String(list.id);
+      if (list.type === ListType.History || list.type === ListType.Collection) return;
+      const key = listKey(list);
       const membership = memberships.get(key) ?? { entries: new Set<string>(), changes: new Map<string, boolean>(), complete: false };
       if (status === 'unknown') {
         membership.complete = false;
@@ -93,6 +98,30 @@ export const useListStore = defineStore(ListStoreConstants.Store, () => {
       memberships.set(key, membership);
     },
   });
+  function forgetMembership(list: ListEntity) {
+    unavailable.add(listKey(list));
+    memberships.delete(listKey(list));
+    edits.forget(list);
+  }
+
+  watch(
+    () => lists?.value,
+    (current, previous) => {
+      if (!current || !previous) return;
+      const available = new Set(current.map(listKey));
+      const prior = new Set(previous.map(listKey));
+      available.forEach(key => {
+        if (!prior.has(key)) unavailable.delete(key);
+      });
+      previous.forEach(list => {
+        if (!isNamedList(list) || available.has(listKey(list))) return;
+        pages.forget(list);
+        forgetMembership(list);
+      });
+    },
+    { flush: 'sync' },
+  );
+
   const canLoad = useBelowThreshold(threshold, pages.pagination);
   const belowThreshold = computed(() => !pages.failed.value && canLoad.value);
   const filteredListItems = useSearchFilter<AnyListDateTypes, AnyList>(pages.visible, searchList, anyListDateGetter);
@@ -102,6 +131,7 @@ export const useListStore = defineStore(ListStoreConstants.Store, () => {
     searchList.value = '';
     edits.reset();
     memberships.clear();
+    unavailable.clear();
   };
 
   watch([user, isAuthenticated], clearState, { flush: 'sync' });
@@ -165,6 +195,7 @@ export const useListStore = defineStore(ListStoreConstants.Store, () => {
     initListStore,
     isListLoading: pages.isListLoading,
     isItemInList,
+    isListUnavailable,
     isListTypeLoading,
     isItemListLoading: edits.isItemListLoading,
     addToOrRemoveFromList: edits.addToOrRemoveFromList,

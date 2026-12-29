@@ -12,12 +12,13 @@ import { readWithDeadline } from '~/utils/read-deadline';
 
 export type SubmitOnce = <Value>(send: () => Promise<Value>) => Promise<Value>;
 type ProfileWrite = {
+  currentEdit?: () => boolean;
   dispatch: (context: { selected: Grant; signal: AbortSignal; submit: SubmitOnce }) => Promise<unknown>;
   invalidate: (owner: ProfileClients) => Promise<void>;
 };
 
 /** Renew only before dispatch. A timeout after sending can mean the server already applied the write. */
-export async function writeOnce(owner: ProfileClients, { dispatch, invalidate }: ProfileWrite) {
+export async function writeOnce(owner: ProfileClients, { dispatch, invalidate, currentEdit }: ProfileWrite) {
   const session = useAuthSettingsStore();
   const current = session.sessionOwner(owner.signal);
   function active() {
@@ -38,7 +39,9 @@ export async function writeOnce(owner: ProfileClients, { dispatch, invalidate }:
         const submit: SubmitOnce = async send => {
           // Both adapters call this after the quota wait, immediately before sending.
           await checkProfile(owner, { requireSaved: true });
-          if (sent || signal.aborted || expired(selected) || !sameGrant(active(), selected)) throw new ProfileChanged();
+          if (sent || signal.aborted || expired(selected) || !sameGrant(active(), selected) || currentEdit?.() === false) {
+            throw new ProfileChanged();
+          }
           sent = true;
           return send();
         };
@@ -73,9 +76,10 @@ function affectedPages({ history, snapshots }: ProfileClients, { resource, paylo
   return [snapshots[resource]];
 }
 
-export function postList(owner: ProfileClients, input: ListPost) {
+export function postList(owner: ProfileClients, input: ListPost, currentEdit?: () => boolean) {
   const change = snapshotRequest(input);
   return writeOnce(owner, {
+    currentEdit,
     dispatch: ({ signal, submit }) => owner.trakt.postList(change, signal, submit),
     async invalidate(profile) {
       const results = await Promise.allSettled(affectedPages(profile, change).map(page => page.invalidateAfterEdit()));

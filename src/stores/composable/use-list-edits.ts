@@ -1,7 +1,16 @@
 import { shallowReactive, type Ref } from 'vue';
 
 import { prepareListEdit, listResult, type ListEdit, type ListResult } from '~/models/list-edit.model';
-import { ListType, type ListTypes, type ListEntity, type ListItemTypes, type AddOrRemoveListQuery } from '~/models/list.model';
+import {
+  listKey,
+  listLabel,
+  listAddress,
+  ListType,
+  type ListTypes,
+  type ListEntity,
+  type ListItemTypes,
+  type AddOrRemoveListQuery,
+} from '~/models/list.model';
 import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
 import { TraktService } from '~/services/trakt.service';
@@ -9,11 +18,12 @@ import { useI18n } from '~/utils/i18n.utils';
 
 type Source = {
   isAuthenticated: Ref<boolean>;
+  isListUnavailable: (list: ListEntity) => boolean;
   apply: (edit: ListEdit, result: ListResult) => void;
   reconcile: (list: ListEntity, required: boolean) => Promise<void>;
 };
 
-function submit({ list, itemType, targets, remove, timestamp }: ListEdit) {
+function submit({ list, itemType, targets, remove, timestamp }: ListEdit, current: () => boolean) {
   const service = remove ? TraktService.remove : TraktService.add;
   const group = `${itemType}s`;
   const entries = targets.map(ids => ({ ids }));
@@ -25,8 +35,7 @@ function submit({ list, itemType, targets, remove, timestamp }: ListEdit) {
       return service.favorites(request);
     case ListType.List:
     case ListType.Collaboration:
-      if (!list.owner) throw new Error('Missing list owner');
-      return service.list({ id: list.owner.username, list_id: String(list.id), ...request });
+      return service.list({ ...listAddress(list), ...request }, current);
     case ListType.History:
       if (remove) return TraktService.remove.history(request);
       return TraktService.add.history({ [group]: entries.map(entry => ({ ...entry, watched_at: timestamp })) });
@@ -39,7 +48,7 @@ function submit({ list, itemType, targets, remove, timestamp }: ListEdit) {
 }
 
 /** A reset detaches all in-flight results, even if the same account signs back in. */
-export function useListEdits({ isAuthenticated, apply, reconcile }: Source) {
+export function useListEdits({ isAuthenticated, isListUnavailable, apply, reconcile }: Source) {
   const pending = shallowReactive(new Set<ListEdit>());
   const i18n = useI18n('common', 'notification');
   const pendingEdit = ({
@@ -56,7 +65,7 @@ export function useListEdits({ isAuthenticated, apply, reconcile }: Source) {
     Array.from(pending).find(
       edit =>
         edit.list.type === listType &&
-        (listId === undefined || String(edit.list.id) === String(listId)) &&
+        (listId === undefined || listKey(edit.list) === String(listId)) &&
         edit.itemType === itemType &&
         edit.targets.some(ids => String(ids.trakt) === String(itemId)),
     );
@@ -70,12 +79,12 @@ export function useListEdits({ isAuthenticated, apply, reconcile }: Source) {
     const media = i18n(itemType, 'common', 'media', 'type');
     const verb = i18n(remove ? 'removed_from' : 'added_to');
     const name = i18n(list.type, 'common', 'list').toLowerCase();
-    const title = list.type === ListType.List || list.type === ListType.Collaboration ? list.name : undefined;
+    const title = listLabel(list);
     return NotificationService.message.success([media, verb, name, title].filter(Boolean).join(' '));
   }
 
   async function addToOrRemoveFromList(query: AddOrRemoveListQuery) {
-    if (disposed || !isAuthenticated.value) return;
+    if (disposed || !isAuthenticated.value || isListUnavailable(query.list)) return;
     let edit: ListEdit;
     try {
       edit = prepareListEdit(query);
@@ -86,7 +95,7 @@ export function useListEdits({ isAuthenticated, apply, reconcile }: Source) {
     const { list, itemType, targets } = edit;
     let conflict = false;
     edit.targets = targets.filter(ids => {
-      const current = pendingEdit({ listType: list.type, listId: list.id, itemType, itemId: ids.trakt });
+      const current = pendingEdit({ listType: list.type, listId: listKey(list), itemType, itemId: ids.trakt });
       if (current && current.remove !== edit.remove) conflict = true;
       return !current;
     });
@@ -99,7 +108,7 @@ export function useListEdits({ isAuthenticated, apply, reconcile }: Source) {
     try {
       let body: unknown;
       try {
-        body = await submit(edit);
+        body = await submit(edit, () => pending.has(edit));
       } catch {
         if (pending.has(edit)) Logger.warn('Trakt did not confirm the list change');
       }
@@ -115,6 +124,11 @@ export function useListEdits({ isAuthenticated, apply, reconcile }: Source) {
       pending.delete(edit);
     }
   }
+  function forget(list: ListEntity) {
+    pending.forEach(edit => {
+      if (listKey(edit.list) === listKey(list)) pending.delete(edit);
+    });
+  }
   function reset() {
     pending.clear();
   }
@@ -122,5 +136,5 @@ export function useListEdits({ isAuthenticated, apply, reconcile }: Source) {
     disposed = true;
     reset();
   }
-  return { reset, dispose, isItemListLoading, writingType, addToOrRemoveFromList };
+  return { reset, dispose, forget, isItemListLoading, writingType, addToOrRemoveFromList };
 }

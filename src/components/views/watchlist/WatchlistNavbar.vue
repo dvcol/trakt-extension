@@ -7,7 +7,13 @@ import ButtonLinkExternal from '~/components/common/buttons/ButtonLinkExternal.v
 import NavbarPageSizeSelect from '~/components/common/navbar/NavbarPageSizeSelect.vue';
 import IconLoop from '~/components/icons/IconLoop.vue';
 
-import { type ListEntity, ListType } from '~/models/list.model';
+import {
+  type ListEntity,
+  ListType,
+  listKey,
+  listAddress,
+  listLabel,
+} from '~/models/list.model';
 import { ResolveExternalLinks } from '~/settings/external.links';
 import { useListStoreRefs } from '~/stores/data/list.store';
 import { useListsStore, useListsStoreRefs } from '~/stores/data/lists.store';
@@ -37,7 +43,13 @@ const external = computed(() => {
     case ListType.Collection:
       return ResolveExternalLinks.trakt.collection(user.value, activeList.value.scope);
     case ListType.List:
-      return ResolveExternalLinks.trakt.list(user.value, activeList.value.name);
+    case ListType.Collaboration: {
+      const address = listAddress(activeList.value);
+      return ResolveExternalLinks.trakt.list(
+        encodeURIComponent(address.id),
+        encodeURIComponent(address.list_id),
+      );
+    }
     default:
       return '';
   }
@@ -45,26 +57,23 @@ const external = computed(() => {
 
 type ListOption = SelectOption & { source: ListEntity; icon: Component };
 const listOptions = computed<ListOption[]>(() =>
-  lists.value.map((list, i) => ({
-    label: [ListType.Collection, ListType.Watchlist, ListType.Favorites]
-      .map(String)
-      .includes(list.type)
-      ? i18n(list.name, 'list')
-      : list.name,
-    value: list.id,
+  lists.value.map(list => ({
+    label: listLabel(list) ?? i18n(list.name, 'list'),
+    value: listKey(list),
     source: list,
     icon: getIcon(list),
   })),
 );
 
 const selectedIcon = computed(
-  () => listOptions.value.find(o => o.value === activeList.value.id)?.icon,
+  () => listOptions.value.find(o => o.value === listKey(activeList.value))?.icon,
 );
 
 const selectValue = computed({
-  get: () => activeList.value.id,
+  get: () => listKey(activeList.value),
   set: selected => {
-    activeList.value = lists.value.find(l => l.id === selected)!;
+    const list = lists.value.find(entry => listKey(entry) === selected);
+    if (list) activeList.value = list;
   },
 });
 
