@@ -370,12 +370,65 @@ describe('personal page recovery', () => {
     }
   });
 
-  it.each(['page', 'limit', 'duplicate'])('rejects a mismatched list %s before it reaches the cache', async mismatch => {
+  it.each(['same view', 'profile switch', 'reopen'] as const)('#199 expires older page sizes after a confirmed refresh and %s', async phase => {
+    expect.assertions(7);
+    const session = useAuthSettingsStore();
+    const previous = version('watchlist', 17);
+    const refreshed = () => Response.json([], { headers: { ...headers, 'X-Pagination-Limit': '500' } });
+    transport.mockResolvedValueOnce(previous).mockResolvedValueOnce(refreshed()).mockResolvedValueOnce(page());
+    const route = () => TraktService.watchlist({ pagination: { page: 1, limit: 10 } });
+    const panel = (force = false) => TraktService.watchlist({ pagination: { page: 1, limit: 500 } }, force);
+    await expect(route()).resolves.toMatchObject({ data: [{ id: 17 }] });
+    await expect(panel(true)).resolves.toMatchObject({ data: [] });
+    const transition = {
+      'same view': () => Promise.resolve(),
+      'profile switch': async () => {
+        await session.setCurrentUser('second');
+        await session.setCurrentUser(account);
+      },
+      reopen: async () => {
+        TraktService.changeUser(account);
+        await TraktService.importAuthentication(session.auth);
+      },
+    };
+    await transition[phase];
+    await expect(panel()).resolves.toMatchObject({ data: [] });
+    expect(transport).toHaveBeenCalledTimes(2);
+    await expect(route()).resolves.toMatchObject({ data: [] });
+    await expect(route()).resolves.toMatchObject({ data: [] });
+    expect(transport).toHaveBeenCalledTimes(3);
+  });
+
+  it('#199 keeps the verified list cached after an unsuccessful refresh with a different limit', async () => {
+    expect.assertions(4);
+    transport
+      .mockResolvedValueOnce(version('watchlist', 17))
+      .mockResolvedValueOnce(Response.json([], { headers: { ...headers, 'X-Pagination-Limit': '500', 'X-Pagination-Item-Count': '2' } }));
+    const route = () => TraktService.watchlist({ pagination: { page: 1, limit: 10 } });
+    await expect(route()).resolves.toMatchObject({ data: [{ id: 17 }] });
+    await expect(TraktService.watchlist({ pagination: { page: 1, limit: 500 } }, true)).rejects.toThrow('Invalid watchlist response');
+    await expect(route()).resolves.toMatchObject({ data: [{ id: 17 }] });
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
+  it('#199 keeps an omitted item count distinct from a confirmed zero', async () => {
+    expect.assertions(3);
+    const item = { id: 42, type: 'movie', movie: { title: 'Moon', ids: { trakt: 1 } } };
+    const partialHeaders = { 'X-Pagination-Page': '1', 'X-Pagination-Page-Count': '1' };
+    transport.mockResolvedValueOnce(Response.json([item], { headers })).mockResolvedValueOnce(Response.json([item], { headers: partialHeaders }));
+    await expect(TraktService.watchlist({})).rejects.toThrow('Invalid');
+    const result = await TraktService.watchlist({});
+    expect(result.pagination?.itemCount).toBeUndefined();
+    expect(result.data).toMatchObject([item]);
+  });
+
+  it.each(['page', 'limit', 'duplicate', 'count'])('rejects a mismatched list %s before it reaches the cache', async mismatch => {
     expect.assertions(3);
     const item = { id: 42, type: 'movie', movie: { title: 'Moon', ids: { trakt: 1 } } };
     const pagination = {
       ...headers,
-      'X-Pagination-Page-Count': '2',
+      'X-Pagination-Page-Count': mismatch === 'count' ? '1' : '2',
+      'X-Pagination-Item-Count': '2',
       'X-Pagination-Page': mismatch === 'page' ? '2' : '1',
       'X-Pagination-Limit': mismatch === 'limit' ? '5' : '10',
     };

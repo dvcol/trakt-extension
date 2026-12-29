@@ -22,7 +22,7 @@ type ReadOptions = { force?: boolean } & ({ updateState?: true; signal?: never }
 type ListSource = {
   activeList: Ref<ListEntity>;
   pageSize: Ref<number>;
-  record: (list: ListEntity, rows: PersonalListItem[]) => void;
+  record: (snapshot: { list: ListEntity; rows: PersonalListItem[]; complete: boolean; merge: boolean }) => void;
 };
 type PageQuery = {
   list: ListEntity;
@@ -31,8 +31,9 @@ type PageQuery = {
   limit: number;
   force: boolean;
   key: string;
+  identity: string;
 };
-type PageRequest = PageQuery & { controller: AbortController; replacement?: Promise<boolean> };
+type PageRequest = PageQuery & { order: number; partial?: number; controller: AbortController; replacement?: Promise<boolean> };
 type Pending = {
   request: PageRequest;
   panels: number;
@@ -57,7 +58,8 @@ function fetchPage({ list, user, page, limit, force }: PageRequest, signal: Abor
 export function useListPages({ activeList, pageSize, record }: ListSource) {
   const { user, isAuthenticated } = useAuthSettingsStoreRefs();
   const { evicted } = useActivityStore();
-  const rows = ref<AnyList[]>([]);
+  const rows = ref<PersonalListItem[]>([]);
+  let sequence = 0;
   const pagination = ref<StorePagination>({});
   const placeholders = useLoadingPlaceholder<AnyList>(pageSize);
   const showingPlaceholders = ref(false);
@@ -67,7 +69,8 @@ export function useListPages({ activeList, pageSize, record }: ListSource) {
   ErrorService.registerDictionary('list', errors);
   const pending = shallowReactive(new Map<string, Pending>());
   const foreground = shallowRef<Pending>();
-  let selection: string | undefined;
+  let selection: { identity: string; limit: number } | undefined;
+  const refreshes = new Map<string, { order: number; limit?: number }>();
   let disposed = false;
 
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -83,6 +86,7 @@ export function useListPages({ activeList, pageSize, record }: ListSource) {
     detach();
     pending.forEach(entry => entry.request.controller.abort());
     pending.clear();
+    refreshes.clear();
     selection = undefined;
     rows.value = [];
     pagination.value = {};
@@ -109,6 +113,21 @@ export function useListPages({ activeList, pageSize, record }: ListSource) {
     });
   }
 
+  /** Reconcile concurrent page sizes for one list. A complete snapshot retires older reads and any obsolete continuation. */
+  function reconcile(request: PageRequest, complete: boolean) {
+    pending.forEach(({ request: other }) => {
+      if (other === request || other.identity !== request.identity) return;
+      if (!complete) {
+        other.partial = Math.max(other.partial ?? 0, request.order);
+        return;
+      }
+      if (other.order > request.order && other.page === 1) return;
+      other.replacement = Promise.resolve(true);
+      other.controller.abort();
+      if (foreground.value?.request === other) detach();
+    });
+  }
+
   async function load(request: PageRequest) {
     const { list, key, page, limit, controller } = request;
     const current = () => foreground.value?.request === request;
@@ -116,14 +135,31 @@ export function useListPages({ activeList, pageSize, record }: ListSource) {
       const response = await readWithDeadline(signal => fetchPage(request, signal), controller.signal, READ_TIMEOUT);
       if (controller.signal.aborted) return request.replacement ?? false;
       if (!matchesListPage({ page, limit })(response)) throw new Error('Unexpected list page');
-      if (current() && page > 1) {
+      const append = current() && page > 1;
+      const { pageCount = 1, itemCount } = response.pagination ?? {};
+      if (append) {
+        const previous = pagination.value;
+        if (previous.pageCount !== pageCount || previous.itemCount !== itemCount) throw new Error('List changed between pages');
         const confirmed = new Set(rows.value.map(item => `${item.type}:${item.id}`));
         if (response.data.some(item => confirmed.has(`${item.type}:${item.id}`))) throw new Error('Overlapping list pages');
       }
+      const confirmedRows = append ? [...rows.value, ...response.data] : response.data;
+      /** Only the foreground has a contiguous prefix. A standalone last page cannot prove absence. */
+      const complete = (page === 1 || append) && page >= pageCount;
+      if (append && complete && itemCount !== undefined && confirmedRows.length !== itemCount) throw new Error('Incomplete list');
       delete errors[list.type]?.[key];
-      record(list, response.data);
-      if (current()) {
-        rows.value = page > 1 ? [...rows.value, ...response.data] : response.data;
+      const selected = selection?.identity === request.identity;
+      /** An older complete response can render the requested view, but cannot disprove newer positive evidence. */
+      const newerPartial = (request.partial ?? 0) > request.order;
+      if (!current() && complete && newerPartial) return false;
+      const authoritative = complete && !newerPartial;
+      const refresh = refreshes.get(request.identity);
+      if (page === 1 && refresh?.order === request.order) refresh.limit = limit;
+      reconcile(request, authoritative);
+      const merge = !authoritative && (request.partial !== undefined || (selected && !current()));
+      record({ list, rows: confirmedRows, complete: authoritative, merge });
+      if (current() || (selected && authoritative)) {
+        rows.value = confirmedRows;
         pagination.value = response.pagination ?? {};
         failed.value = false;
         evicted.watchlist = false;
@@ -147,20 +183,27 @@ export function useListPages({ activeList, pageSize, record }: ListSource) {
     }
   }
 
+  /** Order transports across queries without relying on the wall clock or arrival order. */
+  function begin(input: PageQuery): PageRequest {
+    sequence += 1;
+    if (input.force && input.page === 1) refreshes.set(input.identity, { order: sequence });
+    return { ...input, order: sequence, controller: new AbortController() };
+  }
+
   /** A forced lookup upgrades the transport for every subscriber, including any panel that stays open. */
   function requestPage(input: PageQuery) {
     const entry = pending.get(input.key);
     const prior = entry?.request;
     if (entry && prior && !prior.controller.signal.aborted) {
       if (input.force && !prior.force) {
-        entry.request = { ...input, controller: new AbortController() };
+        entry.request = begin(input);
         entry.task = load(entry.request);
         prior.replacement = entry.task;
         prior.controller.abort();
       }
       return entry;
     }
-    const request = { ...input, controller: new AbortController() };
+    const request = begin(input);
     const next = { request, task: load(request), panels: 0 };
     pending.set(input.key, next);
     return next;
@@ -171,25 +214,28 @@ export function useListPages({ activeList, pageSize, record }: ListSource) {
     { updateState = true, force = false, signal }: ReadOptions = {},
   ): Promise<boolean> {
     if (disposed || !isAuthenticated.value || signal?.aborted) return false;
-    const view = JSON.stringify([user.value, list.type, String(list.id), list.owner?.username, list.scope, limit]);
-    const replacing = updateState && selection !== view;
+    const identity = JSON.stringify([user.value, list.type, String(list.id), list.owner?.username, list.scope]);
+    const replacing = updateState && (selection?.identity !== identity || selection.limit !== limit);
     const requested = replacing ? 1 : page || 1;
-    const key = JSON.stringify([view, requested]);
-    const query = { key, list, page: requested, limit, user: user.value, force };
+    const key = JSON.stringify([identity, limit, requested]);
+    /** A refresh can leave stale cache entries for other page sizes and later pages. */
+    const refresh = refreshes.get(identity);
+    const fresh = refresh !== undefined && (requested > 1 || refresh.limit !== limit);
+    const reload = force || fresh || (updateState && !replacing && failed.value);
+    const query = { key, identity, list, page: requested, limit, user: user.value, force: reload };
     if (!updateState) return subscribe(requestPage(query), signal);
-    const reload = force || (!replacing && failed.value);
     const current = foreground.value;
-    if (current?.request.key === key && !current.request.controller.signal.aborted) return requestPage({ ...query, force: reload }).task;
+    if (current?.request.key === key && !current.request.controller.signal.aborted) return requestPage(query).task;
     if (requested > 1 && (current || requested !== (pagination.value.page ?? 0) + 1 || requested > (pagination.value.pageCount ?? 0))) return false;
 
     detach();
     if (replacing) {
       failed.value = false;
-      selection = view;
+      selection = { identity, limit };
       rows.value = [];
       pagination.value = {};
     }
-    const request = requestPage({ ...query, force: reload });
+    const request = requestPage(query);
     foreground.value = request;
     if (requested > 1 || !rows.value.length) {
       timer = setTimeout(() => {

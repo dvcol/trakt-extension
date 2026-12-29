@@ -55,7 +55,8 @@ export function matchesListPage({ page = 1, limit }: { page?: number; limit?: nu
   const validPage = matchesPage(page);
   return (response: { pagination?: z.infer<typeof pagination>; data: { type: string; id: string | number }[] }) => {
     if (!validPage(response)) return false;
-    const received = response.pagination?.limit;
+    const { pageCount = 1, itemCount, limit: received } = response.pagination ?? {};
+    if (pageCount <= 1 && itemCount !== undefined && response.data.length !== itemCount) return false;
     if (limit && received !== undefined && received !== limit) return false;
     return new Set(response.data.map(item => `${item.type}:${item.id}`)).size === response.data.length;
   };

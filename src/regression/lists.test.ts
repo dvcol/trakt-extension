@@ -93,7 +93,7 @@ describe('lists and search', () => {
     watchlist.mockResolvedValueOnce({ ...PAGE, data: [] });
     await store.fetchListItems({}, { force: true });
     expect(store.listItems).toHaveLength(0);
-    expect(Boolean(store.isItemInList('watchlist', 'movie', 42))).toBe(expectedOutcome({ baseline: true, target: false }));
+    expect({ member: store.isItemInList('watchlist', 'movie', 42) }).toStrictEqual({ member: false });
   });
 
   it.each([true, false])('#200 reports per-movie success with Trakt acceptance set to %s', async accepted => {
