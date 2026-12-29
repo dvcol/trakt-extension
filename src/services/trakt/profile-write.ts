@@ -14,9 +14,9 @@ import { readWithDeadline } from '~/utils/read-deadline';
 
 export type SubmitOnce = <Value>(send: () => Promise<Value>) => Promise<Value>;
 export type WriteContext = { selected: Grant; signal: AbortSignal; submit: SubmitOnce };
-type ProfileWrite = {
+type ProfileWrite<Result> = {
   currentEdit?: () => boolean;
-  dispatch: (context: WriteContext) => Promise<unknown>;
+  dispatch: (context: WriteContext) => Promise<Result>;
 } & (
   | { invalidate: (owner: ProfileClients) => Promise<void> }
   // Rating edits defer invalidation to the store until any returning viewer's active lookup finishes.
@@ -24,7 +24,7 @@ type ProfileWrite = {
 );
 
 /** Renew only before dispatch. A timeout after sending can mean the server already applied the write. */
-export async function writeOnce(owner: ProfileClients, write: ProfileWrite) {
+export async function writeOnce<Result>(owner: ProfileClients, write: ProfileWrite<Result>) {
   const { dispatch, currentEdit } = write;
   const session = useAuthSettingsStore();
   const current = session.sessionOwner(owner.signal);

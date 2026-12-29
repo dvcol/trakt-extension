@@ -3,7 +3,7 @@ import { computed, shallowRef, watch } from 'vue';
 import type { Ref } from 'vue';
 
 import {
-  checkinConflict,
+  checkinRequest,
   matchesViewing,
   viewingTarget,
   type PlaybackCommand,
@@ -15,7 +15,6 @@ import {
 import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
 import { ProfileChanged } from '~/services/trakt/profile-cache';
-import { snapshotRequest } from '~/services/trakt/profile-trakt-client';
 import { TraktService } from '~/services/trakt.service';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { compareInstants } from '~/utils/date.utils';
@@ -32,11 +31,8 @@ type Command = { intent: Intent; task: Promise<boolean>; controller: AbortContro
 async function start(intent: Checkin, scope: PlaybackCommand, confirmation?: Cancellation) {
   const { checkin, cancel } = TraktService.checkin;
   const conflict = await checkin(intent.query, scope);
-  if (!conflict || !confirmation?.current()) return conflict;
-
-  const body: unknown = await readWithDeadline(() => conflict.json(), scope.signal, 3000).catch(() => undefined);
-  const parsed = checkinConflict.safeParse(body);
-  if (!parsed.success || compareInstants(confirmation.target.expires_at, parsed.data.expires_at) !== 0 || !confirmation.current()) return conflict;
+  if (!conflict?.expiresAt || !confirmation?.current()) return conflict;
+  if (compareInstants(confirmation.target.expires_at, conflict.expiresAt) !== 0) return conflict;
   if (!(await cancel(confirmation, scope)) || !confirmation.ownsSession()) return conflict;
   return checkin(intent.query, scope);
 }
@@ -90,7 +86,7 @@ export function useWatchingCommands(watching: Ref<Watching | undefined>, reconci
           };
           const conflict = await start(intent, scope, replacement);
           if (conflict) {
-            if (current()) NotificationService.error(i18n('checkin_in_progress'), conflict);
+            if (current()) NotificationService.error(i18n('checkin_in_progress'), conflict.response);
             return false;
           }
         } else {
@@ -134,13 +130,14 @@ export function useWatchingCommands(watching: Ref<Watching | undefined>, reconci
     return submit({ action: 'cancel', target }, refresh, selected);
   }
   function checkin(query: CheckinPayload, replacement?: Replacement, refresh?: RefreshProgress) {
-    const intent: Checkin = { action: 'checkin', query: snapshotRequest(query), override: !!replacement };
+    const selected = checkinRequest.safeParse(query);
+    if (!selected.success) return Promise.resolve(false);
+    const intent: Checkin = { action: 'checkin', query: selected.data, override: !!replacement };
     const active = watching.value;
     if (!replacement || active?.action !== 'checkin') return submit(intent, refresh);
-    const type = 'movie' in query ? 'movie' : 'episode';
-    const id = 'movie' in query ? query.movie.ids.trakt : query.episode.ids?.trakt;
     const target = viewingTarget(active);
-    if (!id || !Number.isSafeInteger(id) || id < 1 || (target.type === type && target.id === id)) return submit(intent, refresh);
+    if ('movie' in selected.data && target.type === 'movie' && target.id === selected.data.movie.ids.trakt) return submit(intent, refresh);
+    if ('episode' in selected.data && target.type === 'episode' && target.id === selected.data.episode.ids.trakt) return submit(intent, refresh);
     const account = user.value;
     const ownsSession = () => isAuthenticated.value && user.value === account;
     return submit(intent, refresh, {
