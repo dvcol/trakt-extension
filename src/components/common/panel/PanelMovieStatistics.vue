@@ -1,17 +1,12 @@
 <script setup lang="ts">
 import { sentenceCase } from '@dvcol/common-utils/common/string';
-import {
-  type TraktMovieExtended,
-  TraktRatingType,
-  type TraktSyncRatingValue,
-} from '@dvcol/trakt-http-client/models';
+import { type TraktMovieExtended } from '@dvcol/trakt-http-client/models';
 
 import { computed, onMounted, type PropType, toRefs, watch } from 'vue';
 
-import type { RatingItem } from '~/models/rating.model';
-
 import PanelStatistics from '~/components/common/panel/PanelStatistics.vue';
 import PanelTrailers from '~/components/common/panel/PanelTrailers.vue';
+import { RatingType, type RatingItem, type ScoreInput } from '~/models/rating.model';
 import {
   DataSource,
   getUrlFromSource,
@@ -50,11 +45,11 @@ const { loadRatings, getRatings, getRating, getLoading, addRating, removeRating 
   ratingsStore;
 
 const movieId = computed(() => movie?.value?.ids.trakt);
-const scoreLoading = computed(() => getLoading(TraktRatingType.Movies));
+const scoreLoading = computed(() => getLoading(RatingType.Movies));
 
 const score = computed(() => {
   if (!movieId.value) return;
-  return getRatings(TraktRatingType.Movies, movieId.value.toString());
+  return getRatings(RatingType.Movies, movieId.value.toString());
 });
 
 const ratingUrl = computed(() => {
@@ -91,7 +86,7 @@ const extended = computed<[string, RatingItem][]>(() => {
   if (!movieId.value) return [];
   if (!enableRatings.value) return [];
   const _query = { id: movieId.value };
-  const _ratings = getRating(TraktRatingType.Movies, _query);
+  const _ratings = getRating(RatingType.Movies, _query);
   if (!_ratings) return [];
   return Object.entries(_ratings).map(([key, value]) => [
     key,
@@ -103,7 +98,7 @@ const extended = computed<[string, RatingItem][]>(() => {
       rating: {
         votes: value.votes,
         rating: normalizeSource(key, value.rating),
-        loading: getLoading(TraktRatingType.Movies, _query),
+        loading: getLoading(RatingType.Movies, _query),
         url: key === 'trakt' ? ratingUrl.value : undefined,
       },
     },
@@ -122,7 +117,7 @@ const ratings = computed<RatingItem[]>(() => {
         url: ratingUrl.value,
         loading:
           movieLoading.value ||
-          (!!movieId.value && getLoading(TraktRatingType.Movies, { id: movieId.value })),
+          (!!movieId.value && getLoading(RatingType.Movies, { id: movieId.value })),
       },
     });
   }
@@ -148,9 +143,9 @@ const ratings = computed<RatingItem[]>(() => {
     .sort((a, b) => sortSources(a.name, b.name));
 });
 
-const saveScore = async (_score: TraktSyncRatingValue) => {
+const saveScore = async (_score: ScoreInput) => {
   if (!movie?.value?.ids?.trakt) return;
-  return (_score ? addRating : removeRating)(TraktRatingType.Movies, {
+  return (_score ? addRating : removeRating)(RatingType.Movies, {
     movies: [
       {
         ids: movie.value.ids,
@@ -160,15 +155,15 @@ const saveScore = async (_score: TraktSyncRatingValue) => {
   });
 };
 
-const onScoreEdit = (value: TraktSyncRatingValue) =>
+const onScoreEdit = (value: ScoreInput) =>
   saveScore(value).catch(() => Logger.debug('Rating edit was not confirmed'));
 
 onMounted(() => {
   watch(
-    [movieId, enableRatings, () => ratingsStore.pageLifetime(TraktRatingType.Movies)],
+    [movieId, enableRatings, () => ratingsStore.pageLifetime(RatingType.Movies)],
     ([id, enabled]) => {
       if (!id || !enabled) return;
-      loadRatings(TraktRatingType.Movies, id.toString()).catch(() =>
+      loadRatings(RatingType.Movies, id.toString()).catch(() =>
         Logger.debug('Personal rating unavailable'),
       );
     },
@@ -176,7 +171,7 @@ onMounted(() => {
   );
   usePublicRating(() => {
     if (!movieId.value || !enableRatings.value) return;
-    return { type: TraktRatingType.Movies, query: { id: movieId.value } };
+    return { type: RatingType.Movies, query: { id: movieId.value } };
   });
 });
 </script>

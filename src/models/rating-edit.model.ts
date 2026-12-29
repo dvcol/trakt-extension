@@ -1,10 +1,13 @@
-import { TraktRatingType } from '@dvcol/trakt-http-client/models';
 import { z } from 'zod';
 
 import { personalRating, type PersonalRating } from './personal-page.model';
+import { RatingType, type RatingKind, type ScoreInput } from './rating.model';
 
 import type { pageMetadata } from './pagination.model';
-import type { TraktRatingRequest, TraktRatingTypes, TraktSyncRequest } from '@dvcol/trakt-http-client/models';
+
+type RatingTarget = { ids: { trakt: number } };
+type Score = RatingTarget & { rating: ScoreInput; rated_at?: string };
+export type RatingRequest = Partial<Record<RatingKind, Score[]>>;
 
 type Target = { key: string; score?: PersonalRating };
 
@@ -15,20 +18,22 @@ const missing = z.record(z.string(), z.array(z.looseObject({ ids: z.looseObject(
 const added = z.strictObject({ added: counts, not_found: missing });
 const removed = z.strictObject({ deleted: counts, not_found: missing });
 
-function removal(request: TraktRatingRequest): TraktSyncRequest {
-  return {
-    movies: request.movies?.map(({ ids }) => ({ ids })),
-    shows: request.shows?.map(({ ids }) => ({ ids })),
-    seasons: request.seasons?.map(({ ids }) => ({ ids })),
-    episodes: request.episodes?.map(({ ids }) => ({ ids })),
-  };
+/** Only send the selected feed. A show object may contain nested seasons that were never selected. */
+function ratingAction(type: RatingKind, items: Score[], remove: boolean) {
+  if (remove) {
+    const query: Partial<Record<RatingKind, RatingTarget[]>> = { [type]: items.map(({ ids }) => ({ ids: { ...ids } })) };
+    return { operation: 'remove' as const, query };
+  }
+  const query: RatingRequest = { [type]: items.map(({ ids, rating, rated_at: date }) => ({ ids: { ...ids }, rating, rated_at: date })) };
+  return { operation: 'add' as const, query };
 }
 
 /** The panels edit a single feed. Only a removal can originate from the zero position of the score control. */
-export function prepareRatingEdit(type: TraktRatingTypes, request: TraktRatingRequest, remove: boolean, showId?: number) {
+export function prepareRatingEdit(type: RatingKind, request: RatingRequest, remove: boolean, showId?: number) {
   const items = request[type];
-  if (!items?.length || Object.values(TraktRatingType).some(kind => kind !== type && request[kind]?.length))
+  if (!items?.length || Object.values(RatingType).some(kind => kind !== type && request[kind]?.length)) {
     throw new Error('Expected ratings from one media type');
+  }
   const show = type === 'seasons' || type === 'episodes' ? { ids: { trakt: id.parse(showId) } } : undefined;
   const targets = new Map<number, Target>();
   const now = new Date().toISOString();
@@ -41,8 +46,7 @@ export function prepareRatingEdit(type: TraktRatingTypes, request: TraktRatingRe
     const score = remove ? undefined : personalRating.parse({ type: media, show, [media]: { ids: { trakt } }, rating, rated_at });
     targets.set(trakt, { key, score });
   });
-  const action = remove ? { operation: 'remove' as const, query: removal(request) } : { operation: 'add' as const, query: request };
-  return { type, targets, action };
+  return { type, targets, action: ratingAction(type, items, remove) };
 }
 
 export type RatingEdit = ReturnType<typeof prepareRatingEdit>;

@@ -2,19 +2,20 @@
 import { sentenceCase } from '@dvcol/common-utils/common/string';
 import {
   type TraktEpisodeExtended,
-  TraktRatingType,
-  type TraktRatingTypes,
   type TraktSeasonExtended,
   type TraktShowExtended,
-  type TraktSyncRatingValue,
 } from '@dvcol/trakt-http-client/models';
 import { computed, onMounted, type PropType, toRefs, watch } from 'vue';
-
-import type { RatingItem } from '~/models/rating.model';
 
 import PanelStatistics from '~/components/common/panel/PanelStatistics.vue';
 import PanelTrailers from '~/components/common/panel/PanelTrailers.vue';
 import { episodeIndex } from '~/models/media-summary.model';
+import {
+  RatingType,
+  type RatingKind,
+  type RatingItem,
+  type ScoreInput,
+} from '~/models/rating.model';
 import {
   DataSource,
   getUrlFromSource,
@@ -88,22 +89,22 @@ const ratingLoading = computed(() => {
 
 const scoreLoading = computed(() => {
   if (!showId?.value) return false;
-  if (mode.value === 'season') return getLoading(TraktRatingType.Seasons);
-  if (mode.value === 'episode') return getLoading(TraktRatingType.Episodes);
-  return getLoading(TraktRatingType.Shows);
+  if (mode.value === 'season') return getLoading(RatingType.Seasons);
+  if (mode.value === 'episode') return getLoading(RatingType.Episodes);
+  return getLoading(RatingType.Shows);
 });
 
-const rType = computed<TraktRatingTypes>(() => {
-  if (mode.value === 'episode') return TraktRatingType.Episodes;
-  if (mode.value === 'season') return TraktRatingType.Seasons;
-  return TraktRatingType.Shows;
+const rType = computed<RatingKind>(() => {
+  if (mode.value === 'episode') return RatingType.Episodes;
+  if (mode.value === 'season') return RatingType.Seasons;
+  return RatingType.Shows;
 });
 
 const scoreIds = computed(() => {
   if (!enableRatings.value) return {};
 
   let id: string | undefined;
-  const type: TraktRatingTypes | undefined = rType.value;
+  const type: RatingKind | undefined = rType.value;
 
   if (!showId.value) return { id };
   if (mode.value === 'show') {
@@ -259,13 +260,13 @@ const ratings = computed<RatingItem[]>(() => {
     .sort((a, b) => sortSources(a.name, b.name));
 });
 
-const saveScore = async (_score: TraktSyncRatingValue) => {
+const saveScore = async (_score: ScoreInput) => {
   if (!show?.value?.ids?.trakt) return;
   const addOrRemove = _score ? addRating : removeRating;
   if (mode.value === 'episode') {
     if (!episode?.value?.ids?.trakt) return;
     return addOrRemove(
-      TraktRatingType.Episodes,
+      RatingType.Episodes,
       {
         episodes: [
           {
@@ -280,7 +281,7 @@ const saveScore = async (_score: TraktSyncRatingValue) => {
   if (mode.value === 'season') {
     if (!season?.value?.ids?.trakt) return;
     return addOrRemove(
-      TraktRatingType.Seasons,
+      RatingType.Seasons,
       {
         seasons: [
           {
@@ -292,7 +293,7 @@ const saveScore = async (_score: TraktSyncRatingValue) => {
       show.value.ids.trakt,
     );
   }
-  return addOrRemove(TraktRatingType.Shows, {
+  return addOrRemove(RatingType.Shows, {
     shows: [
       {
         ids: show.value.ids,
@@ -302,7 +303,7 @@ const saveScore = async (_score: TraktSyncRatingValue) => {
   });
 };
 
-const onScoreEdit = (value: TraktSyncRatingValue) =>
+const onScoreEdit = (value: ScoreInput) =>
   saveScore(value).catch(() => Logger.debug('Rating edit was not confirmed'));
 
 onMounted(() => {

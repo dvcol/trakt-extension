@@ -1,6 +1,7 @@
 import { createTraktApi, HttpError } from '@dvcol/trakt-v2';
 
-import { expired, type Grant } from './grant-store';
+import { expired, validToken, type Grant } from './grant-store';
+
 import { isPrivateUserDenial, renewRead } from './session-read';
 import { IncompleteGrant } from './v2-session';
 import { parseLibraryBody, readLibraryBody, readViewingBody } from './viewing-body';
@@ -8,10 +9,11 @@ import { parseLibraryBody, readLibraryBody, readViewingBody } from './viewing-bo
 import { readWriteReceipt } from './write-receipt';
 
 import type { ProfileClients } from './profile-clients';
-import type { SubmitOnce } from './profile-write';
+import type { WriteContext } from './profile-write';
 import type { TraktHistoryGetQuery } from '@dvcol/trakt-http-client/models';
 import type { Trakt } from '@dvcol/trakt-v2';
 import type { CalendarFeed, CalendarQuery, CalendarVariant } from '~/models/calendar.model';
+import type { RatingEdit } from '~/models/rating-edit.model';
 
 import type { useAuthSettingsStore } from '~/stores/settings/auth.store';
 
@@ -413,28 +415,50 @@ function readHistory(owner: ProfileClients, query: TraktHistoryGetQuery, signal:
   );
 }
 
-/** A selected viewing has exactly one attempt. Reconciliation belongs to a subsequent read. */
-async function postRemoval(owner: ProfileClients, token: string, id: string, signal: AbortSignal, submit: SubmitOnce): Promise<unknown> {
+/** Reserve quota before the host's final grant check. No write can trigger a session retry. */
+async function writeApi(owner: ProfileClients, { selected, signal, submit }: WriteContext, send: typeof fetch = fetch) {
   checkEndpoint(owner);
-  const client = createTraktApi({
+  const token = selected.access_token;
+  if (!validToken(token)) throw new Error('Missing Trakt authorization');
+  return createTraktApi({
     clientId: traktClientSettings.client_id,
     limits: await owner.trakt.limits(),
     decode: readWriteReceipt,
     session: {
-      getSignal: () => owner.signal,
+      getSignal: () => signal,
       getToken: () => token,
       async refresh() {
-        throw new Error('Cannot replay a History removal');
+        throw new Error('Cannot replay a Trakt write');
       },
     },
-    fetch: (input, init) => submit(() => fetch(input, init)),
+    fetch: (input, init) => submit(() => send(input, init)),
   });
-  const response = await client.history.removePlays([id], signal);
+}
+
+/** A selected viewing has exactly one attempt. Reconciliation belongs to a subsequent read. */
+async function postRemoval(owner: ProfileClients, context: WriteContext, id: string): Promise<unknown> {
+  const client = await writeApi(owner, context);
+  const response = await client.history.removePlays([id]);
   if (response.status !== 200) throw new Error('Unexpected Trakt removal status');
   return response.data;
 }
 
+/** An edit requires a complete receipt for the selected operation. */
+async function postRating(owner: ProfileClients, context: WriteContext, action: RatingEdit['action']): Promise<unknown> {
+  const { sync } = await writeApi(owner, context, fetchTrakt);
+  const options = { cache: 'no-store' } as const;
+  if (action.operation === 'remove') {
+    const response = await sync.ratingsRemove(action.query, options);
+    if (response.status === 200) return response.data;
+    return;
+  }
+  const response = await sync.ratingsAdd(action.query, options);
+  // Accept complete 200 receipts as well as the documented 201.
+  if (response.status === 201 || response.status === 200) return response.data;
+}
+
 export {
+  postRating,
   postRemoval,
   readActivity,
   readWatching,

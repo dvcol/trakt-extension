@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import { episodeIndex } from './media-summary.model';
 
-import type { TraktRatingTypes } from '@dvcol/trakt-http-client/models';
+import type { RatingKind } from '~/models/rating.model';
 
 type RatingQuery = { id: string | number; season?: number; episode?: number };
 
@@ -12,7 +12,7 @@ type PublicRatingRequest =
   | { type: 'episodes'; id: string; season: number; episode: number };
 
 /** Use the same coordinates for the panel, in-flight work, persistent snapshot and request. */
-function ratingRequest(type: TraktRatingTypes, { id, season, episode }: RatingQuery): PublicRatingRequest | undefined {
+function ratingRequest(type: RatingKind, { id, season, episode }: RatingQuery): PublicRatingRequest | undefined {
   const identity = String(id);
   if (type === 'movies' || type === 'shows') return { type, id: identity };
   if (!episodeIndex(season)) return;

@@ -15,7 +15,7 @@ import {
 } from '@dvcol/tmdb-http-client/models';
 import { TraktClient } from '@dvcol/trakt-http-client';
 
-import { TraktApiExtended, TraktApiResponseError, TraktExpiredTokenError } from '@dvcol/trakt-http-client/models';
+import { TraktApiExtended } from '@dvcol/trakt-http-client/models';
 
 import { createTab } from '@dvcol/web-extension-utils/chrome/tabs';
 
@@ -29,7 +29,6 @@ import type {
   TraktHistoryGetQuery,
   TraktMovieExtended,
   TraktPersonExtended,
-  TraktRatingTypes,
   TraktSeasonExtended,
   TraktShowExtended,
 } from '@dvcol/trakt-http-client/models';
@@ -48,7 +47,6 @@ import { matchesListPage, matchesMedia, listPage, lists, ratingPage, stats, coll
 import { parseMovieProgress, parseShowProgress } from '~/models/progress-snapshot.model';
 import { parseUpNext, progressRows } from '~/models/progress.model';
 import { publicRating, type PublicRatingRequest } from '~/models/public-rating.model';
-import { ratingOutcome } from '~/models/rating-edit.model';
 import { movieLookup, searchPage, type SearchQuery } from '~/models/search-result.model';
 import { matchesViewing, type Cancellation, type CheckinPayload, type PlaybackCommand } from '~/models/watching.model';
 import { ErrorService } from '~/services/error.service';
@@ -74,7 +72,7 @@ import { checkProfile, clearProfileCache, ProfileChanged, removeLegacyCaches } f
 import { ProfileClients } from '~/services/trakt/profile-clients';
 import { SnapshotInvalidated } from '~/services/trakt/profile-snapshots';
 import { isCheckinConflict, MANAGED_CHECKIN, snapshotRequest } from '~/services/trakt/profile-trakt-client';
-import { postList, type ListPayload, type PersonalListPayload } from '~/services/trakt/profile-write';
+import { postList, editRating, ratingSnapshots, type ListPayload, type PersonalListPayload } from '~/services/trakt/profile-write';
 import { renewRead } from '~/services/trakt/session-read';
 import { DeviceClient, exchangeToken } from '~/services/trakt/token';
 import { tmdbClientSettings } from '~/settings/tmdb.api';
@@ -102,18 +100,6 @@ type PersonalRead<Value extends object> = {
   force?: boolean;
   retention?: number;
 };
-
-// Mixed pages contain every edit. Only interrupt a typed lookup when its feed changed.
-function ratingSnapshots(profile: ProfileClients, type?: TraktRatingTypes) {
-  const pages = type ? [profile.ratingPages[type]] : Object.values(profile.ratingPages);
-  return [profile.snapshots.ratings, ...pages];
-}
-
-async function invalidateRatings(profile: ProfileClients, type: TraktRatingTypes) {
-  const invalidations = ratingSnapshots(profile, type).map(snapshot => snapshot.invalidateAfterEdit());
-  const outcomes = await Promise.allSettled(invalidations);
-  if (outcomes.some(result => result.status === 'rejected')) Logger.warn('Failed to invalidate personal ratings');
-}
 
 /** Count renewals from the start of the read, including time spent waiting for cached data. */
 function readContext(): ReadContext {
@@ -790,24 +776,7 @@ export class TraktService {
   };
 
   static ratings = {
-    edit: async (change: RatingEdit) => {
-      const { profile } = TraktService;
-      const { action, type } = change;
-      const endpoint = profile.trakt.sync.ratings;
-      let raw: unknown;
-      try {
-        const response = action.operation === 'remove' ? await endpoint.remove(action.query) : await endpoint.add(action.query);
-        raw = await response.json();
-      } catch (error) {
-        // A transport failure may have happened after the provider committed the edit.
-        if (error instanceof TraktApiResponseError || error instanceof TraktExpiredTokenError) throw error;
-      }
-      const result = ratingOutcome(change, raw);
-      // A late ambiguous response can overlap the new view's authoritative GET.
-      // Let the store finish that page before expiring this original account's snapshots.
-      const invalidate = () => invalidateRatings(profile, type);
-      return { result, invalidate };
-    },
+    edit: (change: RatingEdit, currentEdit: () => boolean) => editRating(TraktService.profile, change, currentEdit),
 
     get: async (query: RatingsQuery, signal?: AbortSignal, force?: boolean) => {
       const input = snapshotRequest(query);
