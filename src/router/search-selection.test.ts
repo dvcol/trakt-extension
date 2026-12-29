@@ -2,13 +2,14 @@ import { createPinia, disposePinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp, effectScope, ref } from 'vue';
 
-import { createRouter } from './create-router';
 import { routeKey } from './launch';
 
 import type { Tab } from '@dvcol/web-extension-utils/chrome/models';
 
 import { ContextMenusHooks } from '~/models/context/context-menu-hooks.model';
 import { ContextMenuId } from '~/models/context/context-menu.model';
+import { Logger } from '~/services/logger.service';
+import { RouterService } from '~/services/router.service';
 import { useSearchStore } from '~/stores/data/search.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
 
@@ -50,8 +51,12 @@ vi.mock('@dvcol/web-extension-utils/chrome/action', () => ({
 vi.mock('@dvcol/web-extension-utils/chrome/side-panel', () => ({ openPanel: panel }));
 vi.mock('@dvcol/web-extension-utils/chrome/tabs', () => ({ createTab: tab }));
 vi.mock('@dvcol/web-extension-utils/chrome/runtime', () => ({
-  runtime: { getURL: (path: string) => `chrome-extension://test/${path}` },
-  chromeRuntimeId: 'fixture',
+  get runtime() {
+    return globalThis.chrome?.runtime;
+  },
+  get chromeRuntimeId() {
+    return globalThis.chrome?.runtime?.id;
+  },
 }));
 vi.mock('~/router/routes', () => ({ routes: ['calendar', 'history', 'search', 'login'].map(name => ({ name, path: `/${name}`, component: {} })) }));
 const restoreRoute = ref(true);
@@ -88,12 +93,14 @@ function open(surface: Surface, selectionText = title, windowId = 0) {
   return ContextMenusHooks[menuItemId]({ selectionText, menuItemId, editable: false, pageUrl: 'https://example.test/' }, { windowId } as Tab);
 }
 
-async function start(surface: Surface, hold = false) {
+/** Mount the same router singleton and abort its client subscriptions on element teardown. */
+async function start(surface: Surface | 'web', hold = false) {
   const pinia = createPinia();
   setActivePinia(pinia);
   const scope = effectScope();
   const startup = new AbortController();
-  const options = { view: { [surface]: true, web: false }, baseUrl: '/' };
+  const view = surface === 'web' ? { web: true } : { [surface]: true, web: false };
+  const options = { view, baseUrl: '/', signal: startup.signal };
   const key = routeKey('viewer', options);
   await storage.local.set(key, previous);
   const app = createApp(() => null);
@@ -101,12 +108,15 @@ async function start(surface: Surface, hold = false) {
   app.use(pinia);
   const gate = Promise.withResolvers<boolean>();
   waitAppReady.value = gate.promise;
-  const router = scope.run(() => createRouter({ ...options, signal: startup.signal }))!;
+  const router = scope.run(() => RouterService.init(options));
+  if (!router) throw new Error('Router scope stopped during setup');
   const store = useSearchStore();
   const stop = () => {
     if (!stops.delete(stop)) return;
     context += 1;
+    // The element aborts its subscriptions before destroyServices clears the router singleton.
     startup.abort();
+    RouterService.destroy();
     app.unmount();
     scope.stop();
     disposePinia(pinia);
@@ -122,7 +132,7 @@ async function start(surface: Surface, hold = false) {
   }
   await vi.advanceTimersByTimeAsync(2);
   if (!hold) await ready();
-  return { store, router, key, stop, ready };
+  return { store, router, options, key, stop, ready };
 }
 
 describe('chrome selection delivery', () => {
@@ -131,7 +141,7 @@ describe('chrome selection delivery', () => {
     context = 1;
     authenticated.value = true;
     vi.stubGlobal('chrome', {
-      runtime: { getContexts: contexts },
+      runtime: { id: 'fixture', getContexts: contexts, getURL: (path: string) => `chrome-extension://test/${path}` },
       windows: { getCurrent: async () => ({ id: 0 }) },
       tabs: { getCurrent: async () => ({ id: 23 }) },
     });
@@ -152,6 +162,56 @@ describe('chrome selection delivery', () => {
     contexts.mockReset();
     vi.clearAllMocks();
     localStorage.clear();
+  });
+
+  it('#247 navigates and remounts on the web without a Chrome subscription', async () => {
+    expect.assertions(7);
+    vi.stubGlobal('chrome', undefined);
+    const report = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const subscribe = vi.spyOn(session.onChanged, 'addListener');
+    const first = await start('web');
+    await first.router.push('/calendar');
+    expect(window.location.hash).toBe('#/calendar');
+    first.stop();
+    const next = await start('web');
+    await next.router.push('/search');
+    expect(window.location.hash).toBe('#/search');
+    expect(next.router).not.toBe(first.router);
+    expect(subscribe).not.toHaveBeenCalled();
+    expect(contexts).not.toHaveBeenCalled();
+    expect(report).not.toHaveBeenCalled();
+    expect(Logger.error).not.toHaveBeenCalled();
+  });
+
+  it.each(['popup', 'panel'] as const)('#247 keeps one active subscription across repeated %s setup and disposal', async surface => {
+    expect.assertions(7);
+    const first = await start(surface);
+    expect(RouterService.init(first.options)).toBe(first.router);
+    expect(listeners.size).toBe(1);
+    first.stop();
+    RouterService.destroy();
+    expect(listeners.size).toBe(0);
+    const next = await start(surface);
+    expect(listeners.size).toBe(1);
+    const push = vi.spyOn(next.router, 'push');
+    await open(surface);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(push).toHaveBeenCalledTimes(1);
+    expect(next.store.search).toBe(title);
+    expect(search).toHaveBeenCalledTimes(1);
+  });
+
+  it('#247 reports a failed Chrome subscription and keeps hash navigation working', async () => {
+    expect.assertions(3);
+    const report = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(session.onChanged, 'addListener').mockImplementationOnce(() => {
+      throw new Error('Subscription failed');
+    });
+    const panelView = await start('panel');
+    await panelView.router.push('/calendar');
+    expect(window.location.hash).toBe('#/calendar');
+    expect(report).toHaveBeenCalledExactlyOnceWith('Unable to receive search selections.');
+    expect(listeners.size).toBe(0);
   });
 
   describe.each(['popup', 'panel', 'option'] as const)('%s', surface => {
