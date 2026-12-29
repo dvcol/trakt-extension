@@ -224,6 +224,8 @@ export default defineConfig(() => ({
   test: {
     globals: true,
     environment: 'jsdom',
+    // Apply the same browser compatibility transforms to the SDK and its transport in jsdom.
+    server: { deps: { inline: ['@dvcol/trakt-http-client', '@dvcol/open-api-fetch-client'] } },
     // Node 26 exposes localStorage without a backing file. Let jsdom own both stores in test workers.
     execArgv: ['--no-experimental-webstorage'],
     coverage: {

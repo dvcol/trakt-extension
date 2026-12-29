@@ -1,5 +1,5 @@
 import { CacheRetention } from '@dvcol/common-utils/common/cache';
-import { HttpError } from '@dvcol/trakt-v2';
+import { HttpError, RateLimit } from '@dvcol/trakt-v2';
 import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -372,6 +372,36 @@ describe('trakt reads', () => {
       'Bearer renewed',
       'Bearer renewed',
     ]);
+  });
+
+  it('stops after the replacement is rejected on a read queued before a sibling renewal', async () => {
+    expect.assertions(5);
+    const queued = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    vi.spyOn(RateLimit.prototype, 'reserve').mockImplementationOnce(async () => {
+      queued.resolve();
+      await release.promise;
+    });
+    const refresh = vi.spyOn(TraktService, 'renewGrant').mockResolvedValue(grant('renewed'));
+    transport
+      .mockResolvedValueOnce(unauthorized())
+      .mockResolvedValueOnce(Response.json(activity))
+      .mockImplementation(async () => unauthorized());
+    const waiting = Promise.allSettled([TraktService.checkin.watching(account)]);
+    try {
+      await queued.promise;
+      await expect(TraktService.activity()).resolves.toStrictEqual(activity);
+    } finally {
+      release.resolve();
+    }
+    await expect(waiting).resolves.toMatchObject([{ status: 'rejected', reason: expect.any(HttpError) }]);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(transport.mock.calls.map(([, init]) => new Headers(init?.headers).get('authorization'))).toStrictEqual([
+      'Bearer first',
+      'Bearer renewed',
+      'Bearer renewed',
+    ]);
+    expect(useAuthSettingsStore().recovery).toBe('retry');
   });
 
   it('cancels a queued read without dispatching it when quota resets', async () => {

@@ -26,11 +26,10 @@ const examples = [
 ] as const;
 
 const score = (rating: number) => ({ trakt: { rating, votes: 123 } });
-/** Node 26 uses Promise.withResolvers to parse JSON. Supply a browser-like body for the legacy case. */
+/** Node 26 needs Promise.withResolvers to read a body. Supply its text directly when simulating an older browser. */
 function legacyResponse(body: object, status = 200) {
   const reply = Response.json(body, { status });
-  reply.clone = () => legacyResponse(body, status);
-  reply.json = async () => structuredClone(body);
+  reply.text = async () => JSON.stringify(body);
   return reply;
 }
 function response(value: number) {

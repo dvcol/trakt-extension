@@ -265,8 +265,7 @@ describe('foreground session recovery', () => {
   const pagination = { 'X-Pagination-Page': '1', 'X-Pagination-Page-Count': '0', 'X-Pagination-Limit': '10', 'X-Pagination-Item-Count': '0' };
   const overnight = 12 * 60 * 60 * 1000;
 
-  describe.each(libraries)('$name', ({ name: library, load, body, expected }) => {
-    const responseError = library === 'History' ? HttpError : TraktApiResponseError;
+  describe.each(libraries)('$name', ({ load, body, expected }) => {
     it.each(['expiry', '401'])('recreates the read once on %s and caches the result', async reason => {
       expect.assertions(7);
       vi.setSystemTime(Date.now() + (reason === 'expiry' ? overnight : 1000));
@@ -306,7 +305,7 @@ describe('foreground session recovery', () => {
       expect.assertions(5);
       const refresh = vi.spyOn(TraktService, 'renewGrant').mockResolvedValue(grant('fresh'));
       transport.mockImplementation(async () => unauthorized());
-      await expect(load()).rejects.toBeInstanceOf(responseError);
+      await expect(load()).rejects.toBeInstanceOf(HttpError);
       expect(refresh).toHaveBeenCalledTimes(1);
       expect(transport).toHaveBeenCalledTimes(2);
       expect(useAuthSettingsStore().recovery).toBe('retry');
@@ -400,7 +399,7 @@ describe('foreground session recovery', () => {
       vi.setSystemTime(Date.now() + overnight);
       const refresh = vi.spyOn(TraktService, 'renewGrant').mockResolvedValue(grant('renewed'));
       transport.mockImplementation(async () => unauthorized());
-      await expect(load()).rejects.toBeInstanceOf(responseError);
+      await expect(load()).rejects.toBeInstanceOf(HttpError);
       expect(refresh).toHaveBeenCalledExactlyOnceWith('other-view');
       expect(transport).toHaveBeenCalledTimes(1);
       expect(useAuthSettingsStore().recovery).toBe('retry');
@@ -419,7 +418,7 @@ describe('foreground session recovery', () => {
       });
       const refresh = vi.spyOn(TraktService, 'renewGrant').mockResolvedValue(grant('renewed'));
       transport.mockImplementation(async () => unauthorized());
-      await expect(load()).rejects.toBeInstanceOf(responseError);
+      await expect(load()).rejects.toBeInstanceOf(HttpError);
       expect(refresh).toHaveBeenCalledExactlyOnceWith('other-view');
       expect(transport).toHaveBeenCalledTimes(1);
       expect(useAuthSettingsStore().recovery).toBe('retry');

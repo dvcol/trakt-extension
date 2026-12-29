@@ -1,4 +1,3 @@
-import { TraktApiResponseError } from '@dvcol/trakt-http-client/models';
 import { HttpError } from '@dvcol/trakt-v2';
 import { shallowMount } from '@vue/test-utils';
 import { createPinia, disposePinia, setActivePinia } from 'pinia';
@@ -18,6 +17,7 @@ import { FILM, deferred } from '~/regression/fixtures';
 import { ErrorService } from '~/services/error.service';
 import { LoadingBarService } from '~/services/loading-bar.service';
 import { NotificationService } from '~/services/notification.service';
+import { ProfileClients } from '~/services/trakt/profile-clients';
 import { TraktService } from '~/services/trakt.service';
 import { traktClientSettings } from '~/settings/trakt.api';
 import { useProgressStore } from '~/stores/data/progress.store';
@@ -42,6 +42,7 @@ const account = 'first';
 const key = 'settings.auth.first';
 const grant = (token: string) => ({ access_token: token, refresh_token: token, expires: Date.now() + 3600000 });
 const unauthorized = () => Response.json({}, { status: 401 });
+const privateDenial = () => Response.json({}, { status: 401, headers: { 'X-Private-User': 'true' } });
 const headers = { 'X-Pagination-Page': '1', 'X-Pagination-Page-Count': '1', 'X-Pagination-Limit': '10', 'X-Pagination-Item-Count': '0' };
 const statistics = (minutes: number) => {
   const values = { watched: 1, ratings: 1, collected: 0, minutes };
@@ -330,7 +331,7 @@ describe('personal page recovery', () => {
       expect.assertions(5);
       const renew = vi.spyOn(TraktService, 'renewGrant').mockResolvedValue(grant('renewed'));
       transport.mockImplementation(async () => unauthorized());
-      await expect(read()).rejects.toBeInstanceOf(TraktApiResponseError);
+      await expect(read()).rejects.toBeInstanceOf(HttpError);
       expect(renew).toHaveBeenCalledTimes(1);
       expect(transport).toHaveBeenCalledTimes(2);
       expect(useAuthSettingsStore().recovery).toBe('retry');
@@ -370,7 +371,7 @@ describe('personal page recovery', () => {
         const latest = await read();
         expect(latest).toBeDefined();
         held.resolve(outcome === 'success' ? version(name, 1) : Response.json({}, { status: 503 }));
-        const failure = { status: 'rejected', reason: expect.any(TraktApiResponseError) };
+        const failure = { status: 'rejected', reason: expect.any(HttpError) };
         const success = { status: 'fulfilled', value: latest };
         await expect(Promise.allSettled([first])).resolves.toStrictEqual([outcome === 'success' ? success : failure]);
         await expect(read()).resolves.toStrictEqual(latest);
@@ -405,7 +406,7 @@ describe('personal page recovery', () => {
       expect.assertions(4);
       const renew = vi.spyOn(TraktService, 'renewGrant');
       transport.mockResolvedValueOnce(Response.json({}, { status: 503 }));
-      await expect(read()).rejects.toBeInstanceOf(TraktApiResponseError);
+      await expect(read()).rejects.toBeInstanceOf(HttpError);
       expect(renew).not.toHaveBeenCalled();
       expect(transport).toHaveBeenCalledTimes(1);
       expect(ErrorService.errors).toHaveLength(1);
@@ -465,6 +466,29 @@ describe('personal page recovery', () => {
       expect(request.searchParams.get('query')).toBe('C\\+\\+');
       expect(new Headers(options?.headers).has('authorization')).toBeFalsy();
       expect(store.pagination).toMatchObject({ page: 1, pageCount: 1, itemCount: 1, limit: 10 });
+    } finally {
+      traktClientSettings.corsProxy = corsProxy;
+      traktClientSettings.corsPrefix = corsPrefix;
+    }
+  });
+
+  it('#201 preserves pagination and private owner denials through the configured web proxy', async () => {
+    expect.assertions(6);
+    const { corsProxy, corsPrefix } = traktClientSettings;
+    try {
+      traktClientSettings.corsProxy = 'https://example.invalid';
+      traktClientSettings.corsPrefix = 'api-trakt';
+      transport.mockResolvedValueOnce(version('watchlist', 7)).mockResolvedValueOnce(privateDenial());
+      const pagination = { page: 1, limit: 10 };
+      await expect(TraktService.watchlist({ pagination })).resolves.toMatchObject({ pagination: { ...pagination, itemCount: 1 } });
+      await expect(TraktService.list({ id: 'alice', list_id: '42' })).rejects.toBeInstanceOf(HttpError);
+      expect(transport.mock.calls.map(([url]) => String(url))).toStrictEqual([
+        'https://example.invalid/api-trakt/sync/watchlist?page=1&limit=10',
+        'https://example.invalid/api-trakt/users/alice/lists/42/items',
+      ]);
+      expect(new Headers(transport.mock.calls[0][1]?.headers).get('authorization')).toBe('Bearer first');
+      expect(useAuthSettingsStore().isAuthenticated).toBeTruthy();
+      expect(useAuthSettingsStore().recovery).toBeUndefined();
     } finally {
       traktClientSettings.corsProxy = corsProxy;
       traktClientSettings.corsPrefix = corsPrefix;
@@ -531,13 +555,16 @@ describe('personal page recovery', () => {
     expect(store.searchResults[0].movie?.title).toBe('Amber');
   });
 
-  it('#201 preserves the viewer session on a private owner denial', async () => {
+  it.each([
+    { count: 0, first: privateDenial },
+    { count: 1, first: unauthorized },
+  ])('#201 preserves the viewer session on a private owner denial after $count renewals', async ({ count, first }) => {
     expect.assertions(4);
-    const renew = vi.spyOn(TraktService, 'renewGrant');
-    transport.mockResolvedValueOnce(Response.json({}, { status: 401, headers: { 'X-Private-User': 'true' } }));
+    const renew = vi.spyOn(TraktService, 'renewGrant').mockResolvedValue(grant('renewed'));
+    transport.mockResolvedValueOnce(first()).mockImplementation(async () => privateDenial());
     await expect(TraktService.list({ id: 'owner', list_id: '42' })).rejects.toMatchObject({ response: { status: 401 } });
-    expect(transport).toHaveBeenCalledTimes(1);
-    expect(renew).not.toHaveBeenCalled();
+    expect(transport).toHaveBeenCalledTimes(count + 1);
+    expect(renew).toHaveBeenCalledTimes(count);
     expect(useAuthSettingsStore().isAuthenticated).toBeTruthy();
   });
 
@@ -781,12 +808,194 @@ describe('personal page recovery', () => {
       expect(current.data[0].id).toBe(2);
       held.resolve(version('watchlist', 1));
       await expect(first).resolves.toStrictEqual(current);
-      await expect(read(true)).rejects.toBeInstanceOf(TraktApiResponseError);
+      await expect(read(true)).rejects.toBeInstanceOf(HttpError);
       await expect(read()).resolves.toStrictEqual(current);
       expect(renew).toHaveBeenCalledTimes(1);
     } finally {
       held.resolve(page());
     }
+  });
+
+  it.each([
+    { path: '/sync/watchlist', load: () => TraktService.watchlist({}) },
+    { path: '/sync/watchlist/episodes/added', load: () => TraktService.watchlist({ type: 'episodes', sort: 'added' }) },
+    { path: '/sync/favorites', load: () => TraktService.favorites({}) },
+    { path: '/sync/favorites/shows/rank', load: () => TraktService.favorites({ type: 'shows', sort: 'rank' }) },
+    {
+      path: '/sync/collection/shows?extended=full&limit=10&page=1',
+      load: () => TraktService.collection({ type: 'shows', extended: 'full', pagination: { page: 1, limit: 10 } }),
+    },
+    { path: '/sync/ratings', load: () => TraktService.ratings.get({}) },
+    { path: '/sync/ratings/movies', load: () => TraktService.ratings.get({ type: 'movies' }) },
+    { path: '/sync/ratings/all/8', load: () => TraktService.ratings.get({ rating: 8 }) },
+    {
+      path: '/users/owner%20slug/lists/42/items?type=movie%2Cshow',
+      load: () => TraktService.list({ id: 'owner slug', list_id: '42', type: ['movies', 'shows'] }),
+    },
+  ])('preserves the requested library page at $path', async ({ path, load }) => {
+    expect.assertions(3);
+    transport.mockResolvedValueOnce(page());
+    await expect(load()).resolves.toMatchObject({ data: [] });
+    const [input, init] = transport.mock.calls[0];
+    const url = new URL(String(input));
+    url.searchParams.sort();
+    expect(url.href).toBe(`https://api.trakt.tv${path}`);
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer first');
+  });
+
+  it.each(['watched', 'collection'] as const)('counts specials in %s progress', async kind => {
+    expect.assertions(2);
+    transport.mockResolvedValueOnce(Response.json({ seasons: [] }));
+    await expect(TraktService.progress.show[kind](42)).resolves.toStrictEqual({ seasons: [] });
+    const url = new URL(String(transport.mock.calls[0][0]));
+    url.searchParams.sort();
+    expect(url.href).toBe(`https://api.trakt.tv/shows/42/progress/${kind}?count_specials=true&specials=true`);
+  });
+
+  it('keeps adjacent membership IDs distinct when saving and reading a list', async () => {
+    expect.assertions(3);
+    const body = `[
+      {"id":9007199254740992,"type":"movie","movie":{"title":"First","ids":{"trakt":1}}},
+      {"id":9007199254740993,"type":"movie","movie":{"title":"Second","ids":{"trakt":2}}}
+    ]`;
+    transport.mockResolvedValueOnce(new Response(body));
+    const read = () => TraktService.list({ id: 'owner', list_id: '42' });
+    const first = await read();
+    expect(first.data.map(item => item.id)).toStrictEqual(['9007199254740992', '9007199254740993']);
+    await expect(read()).resolves.toStrictEqual(first);
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([202, 204, 206])('never caches a partial HTTP %i library response', async status => {
+    expect.assertions(3);
+    const response = new Response(status === 204 ? null : '[]', { status });
+    transport.mockResolvedValueOnce(response).mockResolvedValueOnce(version('watchlist', 4));
+    await expect(TraktService.watchlist({})).rejects.toThrow('Incomplete library response');
+    await expect(TraktService.watchlist({})).resolves.toMatchObject({ data: [{ id: 4 }] });
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { query: { type: 'movies', id: '42' }, path: '/movies/42/ratings' },
+    { query: { type: 'shows', id: '42' }, path: '/shows/42/ratings' },
+    { query: { type: 'seasons', id: '42', season: 0 }, path: '/shows/42/seasons/0/ratings' },
+    { query: { type: 'episodes', id: '42', season: 0, episode: 0 }, path: '/shows/42/seasons/0/episodes/0/ratings' },
+  ] as const)('keeps public $path anonymous even on rejection', async ({ query, path }) => {
+    expect.assertions(5);
+    const renew = vi.spyOn(TraktService, 'renewGrant');
+    transport.mockResolvedValueOnce(unauthorized());
+    await expect(TraktService.ratings.summary(query, false, new AbortController().signal)).rejects.toBeInstanceOf(HttpError);
+    const [input, init] = transport.mock.calls[0];
+    expect(String(input)).toMatch(`${path}?extended=all`);
+    expect(new Headers(init?.headers).has('authorization')).toBeFalsy();
+    expect(renew).not.toHaveBeenCalled();
+    expect(useAuthSettingsStore().isAuthenticated).toBeTruthy();
+  });
+
+  describe.each([
+    {
+      name: 'movie collection',
+      snapshot: 'collectedMovies',
+      previous: 'all',
+      load: (force?: boolean) => TraktService.progress.movie.collection(force),
+      row: (id: number) => ({ movie: { title: 'Moon', ids: { trakt: id } } }),
+    },
+    {
+      name: 'personal lists',
+      snapshot: 'lists',
+      previous: JSON.stringify({ id: account }),
+      load: (force?: boolean) => TraktService.lists(account, false, force),
+      row: (id: number) => ({ name: 'Stars', ids: { trakt: id }, user: { username: account } }),
+    },
+  ] as const)('complete $name', ({ load, row, snapshot, previous }) => {
+    const part = (number: number) =>
+      Response.json([row(number)], {
+        headers: {
+          'X-Pagination-Page': String(number),
+          'X-Pagination-Page-Count': '2',
+          'X-Pagination-Limit': '1',
+          'X-Pagination-Item-Count': '2',
+        },
+      });
+
+    it('replaces an older single-page cache with all pages together', async () => {
+      expect.assertions(4);
+      const old = new ProfileClients(account);
+      try {
+        await old.trakt.importAuthentication(grant(account));
+        const first = { data: [row(1)] };
+        const legacy = {
+          key: previous,
+          load: async () => first,
+          parse: (value: unknown) => {
+            if (value && typeof value === 'object' && 'data' in value && Array.isArray(value.data)) return { data: value.data };
+          },
+          error: 'Unavailable catalog',
+        };
+        await old.snapshots[snapshot].read(legacy);
+        const offline = vi.fn(async () => first);
+        await old.snapshots[snapshot].read({ ...legacy, load: offline });
+        expect(offline).not.toHaveBeenCalled();
+      } finally {
+        old.close();
+      }
+      transport.mockResolvedValueOnce(part(1)).mockResolvedValueOnce(part(2));
+      await expect(load()).resolves.toStrictEqual([row(1), row(2)]);
+      await expect(load()).resolves.toStrictEqual([row(1), row(2)]);
+      expect(transport.mock.calls.map(([url]) => Object.fromEntries(new URL(String(url)).searchParams))).toStrictEqual([
+        {},
+        { page: '2', limit: '1' },
+      ]);
+    });
+
+    it('preserves the complete snapshot if the provider repeats page one', async () => {
+      expect.assertions(4);
+      transport
+        .mockResolvedValueOnce(Response.json([row(3)]))
+        .mockResolvedValueOnce(part(1))
+        .mockResolvedValueOnce(part(1));
+      await expect(load()).resolves.toStrictEqual([row(3)]);
+      await expect(load(true)).rejects.toThrow('Invalid catalog pagination');
+      await expect(load()).resolves.toStrictEqual([row(3)]);
+      expect(transport).toHaveBeenCalledTimes(3);
+    });
+  });
+
+  it('keeps a retried public score in the original episode cache', async () => {
+    expect.assertions(4);
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<Response>();
+    const query = { type: 'episodes' as const, id: '42', season: 0, episode: 1 };
+    const load = () => TraktService.ratings.summary(query, false, new AbortController().signal);
+    transport
+      .mockImplementationOnce(() => {
+        started.resolve();
+        return gate.promise;
+      })
+      .mockResolvedValueOnce(Response.json({ rating: 7, votes: 1 }))
+      .mockResolvedValueOnce(Response.json({ rating: 8, votes: 1 }));
+    const first = load();
+    try {
+      await started.promise;
+      query.episode = 2;
+      await TraktService.evict.ratings();
+      await expect(first).resolves.toMatchObject({ trakt: { rating: 7 } });
+      await expect(load()).resolves.toMatchObject({ trakt: { rating: 8 } });
+      query.episode = 1;
+      await expect(load()).resolves.toMatchObject({ trakt: { rating: 7 } });
+      expect(transport).toHaveBeenCalledTimes(3);
+    } finally {
+      gate.resolve(Response.json({ rating: 1, votes: 1 }));
+    }
+  });
+
+  it('distinguishes lists with the same ID across owners and rejects repeats by one owner', async () => {
+    expect.assertions(2);
+    const entry = (slug: string) => ({ name: 'Movies', ids: { trakt: 7 }, user: { username: 'Viewer', ids: { slug } } });
+    const separate = [entry('north'), entry('south')];
+    transport.mockResolvedValueOnce(Response.json([entry('north'), entry('north')])).mockResolvedValueOnce(Response.json(separate));
+    await expect(TraktService.lists('me', true)).rejects.toThrow('Invalid collaborations response');
+    await expect(TraktService.lists('me', true)).resolves.toStrictEqual(separate);
   });
 
   it('limits concurrent rejected reads to one shared renewal', async () => {
@@ -826,7 +1035,7 @@ describe('personal page recovery', () => {
     await pending;
     const urls = transport.mock.calls.map(([url]) => String(url));
     expect(urls).toHaveLength(2);
-    expect(urls[0]).toContain('movies');
+    expect(urls[0]).toBe('https://api.trakt.tv/users/first/lists/42/items?type=movie');
     expect(urls[1]).toBe(urls[0]);
   });
 

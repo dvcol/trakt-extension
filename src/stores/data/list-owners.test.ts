@@ -1,4 +1,4 @@
-import { TraktApiResponseError } from '@dvcol/trakt-http-client/models';
+import { HttpError } from '@dvcol/trakt-v2';
 import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { effectScope, ref } from 'vue';
@@ -150,7 +150,7 @@ describe('#201 shared list ownership', () => {
     await store.fetchAll([south]);
     await store.fetchListItems({ list: north });
     expect(visible()).toStrictEqual([92]);
-    list.mockRejectedValueOnce(new TraktApiResponseError('denied', new Response(null, { status, headers: { 'X-Private-User': 'true' } })));
+    list.mockRejectedValueOnce(new HttpError(new Response(null, { status, headers: { 'X-Private-User': 'true' } })));
     await expect(store.refreshList({ list: north })).resolves.toBeFalsy();
     expect(visible()).toStrictEqual([]);
     expect([member(north), member(south)]).toStrictEqual([undefined, true]);

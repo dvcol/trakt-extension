@@ -46,8 +46,6 @@ const totals = z.object({ watched: count, ratings: count });
 const timed = totals.extend({ minutes: count, collected: count });
 const statistics = z.object({ movies: timed, episodes: timed, shows: totals, ratings: z.object({ total: count }) });
 
-// On a partially paginated response the v1 client converts a missing limit to zero.
-
 function matchesMedia(filter?: string | string[]) {
   const requested = typeof filter === 'string' ? [filter] : filter;
   return ({ data }: { data: { type: string }[] }) =>
@@ -68,7 +66,13 @@ export function matchesListPage({ page = 1, limit }: { page?: number; limit?: nu
 
 const listPage = z.object({ data: z.array(listRow), pagination });
 const collectionPage = z.object({ data: z.array(z.union([collectedMovie, collectedShow])), pagination });
-const lists = z.object({ data: z.array(list) });
+/** Two collaborators can each own a different list with the same numeric ID. */
+function distinctLists(rows: z.infer<typeof list>[]) {
+  const keys = rows.map(row => JSON.stringify([row.user.ids?.slug ?? row.user.username, row.ids.trakt]));
+  return new Set(keys).size === rows.length;
+}
+
+const lists = z.object({ data: z.array(list).refine(distinctLists) });
 const scores = z.object({ data: z.array(rating), pagination });
 
 function ratingPage(type?: string, page = 1) {
