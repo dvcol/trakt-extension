@@ -4,7 +4,6 @@ import { expired, validToken, type Grant } from './grant-store';
 
 import { checkProfile } from './profile-cache';
 import { isPrivateUserDenial, renewRead } from './session-read';
-import { IncompleteGrant } from './v2-session';
 import { parseLibraryBody, readLibraryBody, readViewingBody } from './viewing-body';
 
 import { readWriteReceipt } from './write-receipt';
@@ -39,6 +38,8 @@ type CatalogRequest = (cursor?: Cursor) => LibraryRequest;
 type LibraryRead = LibraryRequest | { pages: CatalogRequest };
 type RequestContext = ReadContext & { decode?: (response: Response) => Promise<unknown>; fetch?: typeof fetch };
 
+const INVALID_ACCESS = 'Missing or expired Trakt access token';
+
 function checkEndpoint(owner: ProfileClients) {
   if (owner.isStaging) throw new Error('The v2 client requires the production API');
 }
@@ -65,7 +66,7 @@ async function requestApi<Result>(
   const { renewed } = context;
   if (!renewed() && expired(initial)) await renewRead(auth, initial, signal, owner.signal);
   const selected = active();
-  if (expired(selected)) throw new IncompleteGrant();
+  if (expired(selected)) throw new Error(INVALID_ACCESS);
 
   // Keep the rejection and retry allowance local to the read. The store coordinates renewal across all callers.
   let rejected: Grant | undefined;
@@ -78,7 +79,9 @@ async function requestApi<Result>(
       getToken: () => {
         const grant = active();
         // The transport compares the sent token again on 401, even if it just expired.
-        if (!grant.access_token || (grant.access_token !== selected.access_token && expired(grant))) throw new IncompleteGrant();
+        if (!grant.access_token || (grant.access_token !== selected.access_token && expired(grant))) {
+          throw new Error(INVALID_ACCESS);
+        }
         return grant.access_token;
       },
       async refresh() {

@@ -196,6 +196,19 @@ describe('#435 interrupted Trakt renewal', () => {
     expect(renew).not.toHaveBeenCalled();
   });
 
+  it('#440 stops retrying an expired replacement after Trakt rejects it', async () => {
+    expect.assertions(5);
+    await interrupt();
+    vi.setSystemTime(replacement.expires);
+    const owner = await reopen();
+    const renew = vi.fn().mockRejectedValue(new owner.RejectedGrant());
+    await expect(owner.restoreAuth(account, renew)).rejects.toBeInstanceOf(owner.SignInRequired);
+    const other = await reopen();
+    await expect(other.restoreAuth(account, renew)).rejects.toBeInstanceOf(other.SignInRequired);
+    expect(renew.mock.calls).toStrictEqual([['unused']]);
+    await expect(storage.local.get(backup)).resolves.toStrictEqual({ owner: expect.any(String), rejected: true });
+  });
+
   it('keeps the original view able to save if both writes fail', async () => {
     expect.assertions(3);
     vi.spyOn(storage.local, 'set').mockRejectedValueOnce(new Error('local quota'));

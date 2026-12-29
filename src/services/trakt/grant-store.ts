@@ -1,6 +1,17 @@
 import { z } from 'zod';
 
-import { backUpPending, checkPending, forgetPending, protectPending, ownerId, readBackup, removeBackup, unsaved } from './pending-grant';
+import {
+  backUpPending,
+  checkPending,
+  forgetPending,
+  protectPending,
+  ownerId,
+  readBackup,
+  rejection,
+  removeBackup,
+  unsaved,
+  rememberRejection,
+} from './pending-grant';
 
 import type { SavedTraktGrant, SettingsAuth } from '~/models/trakt-service.model';
 
@@ -8,11 +19,10 @@ import { storage } from '~/utils/browser/browser-storage.utils';
 import { withStorageLock } from '~/utils/browser/storage-lock.utils';
 import { readWithDeadline } from '~/utils/read-deadline';
 
-type Grant = SavedTraktGrant & { upgradeDeclined?: boolean };
+type Grant = SavedTraktGrant;
 type Renew = (token: string) => Promise<Grant>;
 type RestoreOptions = {
   rejected?: Grant;
-  needsUpgrade?: (grant: Grant) => boolean;
   signal?: AbortSignal;
 };
 type SignIn = { current: () => boolean; select: () => Promise<void> };
@@ -52,23 +62,29 @@ const replacement = providerClock.partial().extend({
   scope: z.string().optional(),
   token_type: z.string().optional(),
 });
-const backup = z.object({ owner: z.string(), grant: z.unknown() });
+const backup = z.object({ owner: z.string() });
+const pendingGrant = z.object({ grant: replacement });
 
 class SignInRequired extends Error {}
 
+/** Only an explicit invalid_grant response rules out another exchange for this token pair. */
+class RejectedGrant extends SignInRequired {}
+
 /** Only resume the exact session that issued the replacement. Never retry a spent token on corrupt data. */
 async function recoverPending(key: string, grant: Grant, signal: AbortSignal) {
-  const stored = await readBackup(key, signal);
+  const owner = ownerId(key, grant);
+  const stored = await readBackup(key, owner, signal);
   if (stored === undefined) return;
   const record = backup.safeParse(stored);
   if (!record.success) throw new SignInRequired('Unreadable Trakt recovery record');
-  if (record.data.owner !== ownerId(key, grant)) {
+  if (record.data.owner !== owner) {
     removeBackup(key);
     return;
   }
-  const result = replacement.safeParse(record.data.grant);
+  if (rejection.safeParse(stored).success) throw new RejectedGrant('Trakt rejected the saved session');
+  const result = pendingGrant.safeParse(stored);
   if (!result.success) throw new SignInRequired('Unreadable Trakt replacement');
-  unsaved.set(key, { before: grant, after: result.data });
+  unsaved.set(key, { before: grant, after: result.data.grant });
 }
 
 /** Resolve pending recovery against the same snapshot used for login, logout and rotation. */
@@ -178,11 +194,22 @@ async function rotate(account: string, grant: Grant, renew: Renew) {
     forgetPending(key);
     return result;
   } catch (error) {
-    await protectPending(key);
+    const rejected = error instanceof RejectedGrant;
+    if (!rejected) await protectPending(key);
     return withStorageLock(commitLock(key), async () => {
-      await backUpPending(key);
-      const latest = await storage.sync.get<SettingsAuth>(key);
-      if (sameGrant(latest?.trakt, grant)) throw error;
+      if (!rejected) await backUpPending(key);
+      let latest: SettingsAuth | undefined;
+      try {
+        latest = await storage.sync.get<SettingsAuth>(key);
+      } catch (readError) {
+        if (!rejected) throw readError;
+        await rememberRejection(key, grant, 'unknown');
+        throw error;
+      }
+      if (sameGrant(latest?.trakt, grant)) {
+        if (rejected) await rememberRejection(key, grant, 'matched');
+        throw error;
+      }
       if (unsaved.has(key)) removeBackup(key);
       forgetPending(key);
       return latest;
@@ -190,22 +217,8 @@ async function rotate(account: string, grant: Grant, renew: Renew) {
   }
 }
 
-/** An optional upgrade can be declined while the current access token remains valid. */
-async function upgrade(account: string, grant: Grant, renew: Renew) {
-  try {
-    return await rotate(account, grant, renew);
-  } catch (error) {
-    if (!(error instanceof SignInRequired) || expired(grant)) throw error;
-    return changeAuth(account, current => {
-      if (!current?.trakt || !sameGrant(current.trakt, grant)) return current;
-      const fallback: Grant = { ...current.trakt, upgradeDeclined: true };
-      return { ...current, trakt: fallback };
-    });
-  }
-}
-
 /** Reread inside the rotation lock so a second page uses the first page's saved result. */
-async function restoreAuth(account: string, renew: Renew, { rejected, needsUpgrade, signal = new AbortController().signal }: RestoreOptions = {}) {
+async function restoreAuth(account: string, renew: Renew, { rejected, signal = new AbortController().signal }: RestoreOptions = {}) {
   const key = authKey(account);
   async function restore(waiter: AbortSignal) {
     // Inspect pending writes first. A sign-out or replacement can commit while the lock query is in flight.
@@ -217,7 +230,6 @@ async function restoreAuth(account: string, renew: Renew, { rejected, needsUpgra
     if (grant.created === undefined && grant.expires === undefined) Object.assign(grant, providerLifetime(grant));
     const denied = rejected && sameGrant(grant, rejected);
     if (unsaved.has(key) || expired(grant) || denied) return rotate(account, grant, renew);
-    if (grant.upgradeDeclined !== true && needsUpgrade?.(grant)) return upgrade(account, grant, renew);
     return { ...saved, trakt: grant };
   }
   // Detach cancelled callers immediately. Once dispatched the exchange must finish saving.
@@ -230,8 +242,8 @@ export {
   authPrefix,
   changeAuth,
   expired,
-  providerClock,
   providerLifetime,
+  RejectedGrant,
   restoreAuth,
   sameGrant,
   SignInRequired,

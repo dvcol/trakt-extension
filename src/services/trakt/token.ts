@@ -1,6 +1,6 @@
 import { OAuthError, refreshTraktGrant } from '@dvcol/trakt-http-client';
 
-import { expired, providerLifetime, SignInRequired, withSessionTimeout } from './grant-store';
+import { expired, providerLifetime, RejectedGrant, withSessionTimeout } from './grant-store';
 
 import type { TraktGrant, TraktRenewal } from '@dvcol/trakt-http-client';
 
@@ -49,7 +49,7 @@ async function renewToken(refreshToken: string) {
     return parseGrant(await withSessionTimeout(request, () => controller.abort()));
   } catch (error) {
     if (error instanceof OAuthError && [400, 401].includes(error.status) && error.message === 'invalid_grant') {
-      throw new SignInRequired('Trakt rejected the saved session', { cause: error });
+      throw new RejectedGrant('Trakt rejected the saved session', { cause: error });
     }
     throw error;
   }
