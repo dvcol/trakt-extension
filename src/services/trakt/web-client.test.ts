@@ -40,10 +40,10 @@ async function endExchange(action: string, options: ReturnType<typeof signIn>['o
   else window.dispatchEvent(new Event('pagehide'));
 }
 
-async function heldWrite() {
+async function heldWrite(previous?: TraktGrant) {
   const started = Promise.withResolvers<void>();
   const gate = Promise.withResolvers<void>();
-  let current: TraktGrant | undefined;
+  let current = previous;
   const { state, options, fetch } = signIn();
   const store = {
     ...options,
@@ -254,6 +254,80 @@ describe('web authorization across navigation', () => {
     expect(store.current()).toStrictEqual(newer);
   });
 
+  it.each(['explicit', 'automatic'])('discards an %s refresh queued behind a different login', async mode => {
+    expect.assertions(3);
+    const previous = { ...grant, access_token: 'previous', refresh_token: 'previous-refresh' };
+    const { store, fetch, gate, original } = await heldWrite(previous);
+    const client = createWebTrakt(store);
+    fetch.mockImplementation(async url => {
+      if (String(url).startsWith('https://auth.trakt.tv/')) return Response.json({ ...previous, access_token: 'rotated' });
+      return new Response(undefined, { status: 401 });
+    });
+    const pending = mode === 'automatic' ? client.sync.lastActivities() : client.oauth.refresh();
+    const result = Promise.allSettled([pending]);
+    await setImmediate();
+    gate.resolve();
+    await expect(original).resolves.toMatchObject([{ status: 'fulfilled' }]);
+    await expect(result).resolves.toMatchObject([{ status: 'rejected', reason: { message: 'session_changed' } }]);
+    expect(store.current()).toStrictEqual(grant);
+  });
+
+  it('queues an interactive device login behind a pending grant write', async () => {
+    expect.assertions(2);
+    const { store, fetch, gate, original } = await heldWrite();
+    const newer = { ...grant, access_token: 'device', refresh_token: 'device-refresh' };
+    const client = createWebTrakt(store);
+    fetch
+      .mockResolvedValueOnce(
+        Response.json({
+          device_code: 'test',
+          user_code: 'abc',
+          verification_url: 'https://example.invalid/',
+          expires_in: 60,
+          interval: 1,
+        }),
+      )
+      .mockResolvedValueOnce(Response.json(newer));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const device = await client.oauth.startDevice();
+    const pending = client.oauth.poll(device);
+    await vi.advanceTimersByTimeAsync(1000);
+    gate.resolve();
+    await pending;
+    await expect(original).resolves.toMatchObject([{ status: 'rejected', reason: { name: 'AbortError' } }]);
+    expect(store.current()).toStrictEqual(newer);
+  });
+
+  it('cancels the exchange even when another caller listener stops propagation', async () => {
+    expect.assertions(2);
+    const { options, fetch, state, save } = signIn();
+    const response = Promise.withResolvers<Response>();
+    fetch.mockReturnValueOnce(response.promise);
+    const caller = new AbortController();
+    caller.signal.addEventListener('abort', event => event.stopImmediatePropagation(), { once: true });
+    const pending = createWebTrakt(options).oauth.exchange('code', state, caller.signal);
+    caller.abort();
+    response.resolve(Response.json(grant));
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('drops a cancelled callback queued behind a previous storage write', async () => {
+    expect.assertions(3);
+    const { store, fetch, gate, original } = await heldWrite();
+    fetch.mockResolvedValueOnce(Response.json({ ...grant, access_token: 'cancelled' }));
+    const client = createWebTrakt(store);
+    const state = new URL(client.oauth.authorize()).searchParams.get('state') ?? '';
+    const caller = new AbortController();
+    const pending = client.oauth.exchange('second', state, caller.signal);
+    await setImmediate();
+    caller.abort();
+    gate.resolve();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(original).resolves.toMatchObject([{ status: 'rejected', reason: { name: 'AbortError' } }]);
+    expect(store.current()).toStrictEqual(grant);
+  });
+
   it('leaves a replacement callback pending when a client is signing out', async () => {
     expect.assertions(3);
     const { fetch, options } = signIn();
@@ -286,6 +360,51 @@ describe('web authorization across navigation', () => {
     await expect(original).resolves.toMatchObject([{ status: 'rejected', reason: { name: 'AbortError' } }]);
     expect(fetch.mock.calls).toHaveLength(2);
     expect(store.current()).toBeUndefined();
+  });
+
+  it('keeps a new redirect while logout drains a previous write', async () => {
+    expect.assertions(2);
+    const { store, fetch, gate, original } = await heldWrite();
+    fetch.mockResolvedValueOnce(new Response(undefined, { status: 204 }));
+    const logout = createWebTrakt(store).oauth.revoke();
+    const next = new URL(createWebTrakt(store).oauth.authorize()).searchParams.get('state') ?? '';
+    gate.resolve();
+    await logout;
+    await expect(original).resolves.toMatchObject([{ status: 'rejected', reason: { name: 'AbortError' } }]);
+    const newer = { ...grant, access_token: 'replacement' };
+    fetch.mockResolvedValueOnce(Response.json(newer));
+    await createWebTrakt(store).oauth.exchange('second', next);
+    expect(store.current()).toStrictEqual(newer);
+  });
+
+  it('finishes clearing the previous account before committing a new login', async () => {
+    expect.assertions(1);
+    const { options, fetch } = signIn();
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    let current: TraktGrant | undefined = grant;
+    const store = {
+      ...options,
+      current: () => current,
+      async save(value: TraktGrant) {
+        current = value;
+      },
+      async clear() {
+        started.resolve();
+        await gate.promise;
+        current = undefined;
+      },
+    };
+    const newer = { ...grant, access_token: 'replacement' };
+    fetch.mockResolvedValueOnce(new Response(undefined, { status: 204 })).mockResolvedValueOnce(Response.json(newer));
+    const logout = createWebTrakt(store).oauth.revoke();
+    await started.promise;
+    const next = new URL(createWebTrakt(store).oauth.authorize()).searchParams.get('state') ?? '';
+    const login = createWebTrakt(store).oauth.exchange('second', next);
+    await setImmediate();
+    gate.resolve();
+    await Promise.all([logout, login]);
+    expect(store.current()).toStrictEqual(newer);
   });
 
   it('keeps processing new credentials after a previous write fails', async () => {

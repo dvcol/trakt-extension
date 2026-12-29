@@ -73,7 +73,7 @@ describe('browser history', () => {
     const page = await api.history.list(target);
     const ids = Array.from(page.data, entry => entry.id);
     expect(ids).toStrictEqual([playId]);
-    await api.history.remove(ids);
+    await api.history.removePlays(ids);
     expect(fetch.mock.calls[1]?.[1]?.body).toBe(`{"ids":[${playId}]}`);
   });
 
@@ -94,7 +94,7 @@ describe('browser history', () => {
     expect.assertions(3);
     const fetch = vi.fn<typeof globalThis.fetch>().mockRejectedValue(new TypeError('offline'));
     const { api } = createSession(fetch);
-    await expect(api.history.remove([playId])).rejects.toThrow('offline');
+    await expect(api.history.removePlays([playId])).rejects.toThrow('offline');
     expect(fetch.mock.calls).toHaveLength(1);
     expect(fetch.mock.calls[0]?.[1]?.body).toBe(`{"ids":[${playId}]}`);
   });
@@ -206,7 +206,7 @@ describe('older abort implementations', () => {
     const { api } = createSession(fetch, true);
     const caller = new LegacyController();
     caller.abort();
-    await expect(api.history.remove([playId], caller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(api.history.removePlays([playId], caller.signal)).rejects.toMatchObject({ name: 'AbortError' });
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -246,8 +246,8 @@ describe('timers on older browsers', () => {
     expect.assertions(3);
     const { api, fetch } = limitedSession();
     const caller = stopPropagation();
-    await expect(api.history.remove([playId])).rejects.toMatchObject({ response: { status: 429 } });
-    const removal = api.history.remove([playId], caller.signal);
+    await expect(api.history.removePlays([playId])).rejects.toMatchObject({ response: { status: 429 } });
+    const removal = api.history.removePlays([playId], caller.signal);
     await vi.advanceTimersByTimeAsync(200);
     caller.abort();
     await expect(removal).rejects.toMatchObject({ name: 'AbortError' });
