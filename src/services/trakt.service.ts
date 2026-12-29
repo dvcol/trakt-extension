@@ -32,12 +32,10 @@ import type {
   TraktEpisodeShort,
   TraktFavoriteGetQuery,
   TraktHistoryGetQuery,
-  TraktIdLookup,
   TraktListItemsGetQuery,
   TraktMovieExtended,
   TraktPersonExtended,
   TraktRatingTypes,
-  TraktSearch,
   TraktSeasonExtended,
   TraktShowExtended,
   TraktSyncRatingRequest,
@@ -59,7 +57,7 @@ import { parseMovieProgress, parseShowProgress } from '~/models/progress-snapsho
 import { parseUpNext, progressRows } from '~/models/progress.model';
 import { publicRating, type PublicRatingRequest } from '~/models/public-rating.model';
 import { ratingOutcome } from '~/models/rating-edit.model';
-import { searchPage } from '~/models/search-result.model';
+import { movieLookup, searchPage, type SearchQuery } from '~/models/search-result.model';
 import { matchesViewing, type Cancellation, type CheckinPayload, type PlaybackCommand } from '~/models/watching.model';
 import { ErrorService } from '~/services/error.service';
 import { LoadingBarService } from '~/services/loading-bar.service';
@@ -73,7 +71,6 @@ import { isCheckinConflict, MANAGED_CHECKIN, snapshotRequest } from '~/services/
 import { postList, type ListPayload, type PersonalListPayload } from '~/services/trakt/profile-write';
 import { isSessionRejection, readSession, renewRead } from '~/services/trakt/session-read';
 import { DeviceClient, exchangeToken } from '~/services/trakt/token';
-import { readViewingBody } from '~/services/trakt/viewing-body';
 import { tmdbClientSettings } from '~/settings/tmdb.api';
 import { tmdbUsedApi } from '~/settings/tmdb.used.api';
 import { traktUsedApi } from '~/settings/trakt-used.api';
@@ -95,7 +92,6 @@ function readOptions(options: Pick<RequestInit, 'cache'> = {}) {
 
 type SnapshotResponse = Pick<Response, 'json' | 'text' | 'status' | 'headers'> & { pagination?: unknown };
 type SnapshotRequest = (options: ReturnType<typeof readOptions>) => CancellablePromise<SnapshotResponse>;
-type DecodeBody = (response: SnapshotResponse) => Promise<unknown>;
 type SnapshotLoader = (signal: AbortSignal, context: ReadContext) => Promise<unknown>;
 
 type PersonalRead<Value extends object> = {
@@ -123,13 +119,13 @@ async function invalidateRatings(profile: ProfileClients, type: TraktRatingTypes
 }
 
 /** Keep cancellation active until the response body has finished loading. */
-async function loadSnapshot(createRequest: SnapshotRequest, signal: AbortSignal, decode?: DecodeBody) {
+async function loadSnapshot(createRequest: SnapshotRequest, signal: AbortSignal) {
   const request = createRequest(readOptions({ cache: 'no-store' }));
   const cancel = () => request.cancel();
   signal.addEventListener('abort', cancel, { once: true });
   try {
     const response = await request;
-    const data: unknown = await (decode ? decode(response) : response.json());
+    const data: unknown = await response.json();
     const { pagination } = response;
     /** A missing count header becomes zero in v1 when other pagination headers exist. */
     if (
@@ -540,21 +536,15 @@ export class TraktService {
     return readCalendar({ owner, lifetime, context, query: input, type, force, variant: type === 'shows' ? variant : undefined });
   }
 
-  static async search(query: TraktSearch, signal: AbortSignal) {
+  static async search(query: SearchQuery, signal: AbortSignal) {
     const { profile } = TraktService;
     const input = snapshotRequest(query);
-    const schema = searchPage(input.pagination?.page);
-    // Search is public. Rejection must not renew or invalidate the user's session.
+    const schema = searchPage(input.pagination.page);
     return profile.snapshots.search.read({
-      load: active =>
-        loadSnapshot(
-          options => profile.trakt.search.text(input, options),
-          active,
-          async response => {
-            if (response.status !== 200) throw new Error('Incomplete search response');
-            return readViewingBody(response);
-          },
-        ),
+      async load(active) {
+        const { readSearch } = await import('./trakt/v2-api');
+        return readSearch(profile, input, active);
+      },
       signal,
       key: JSON.stringify(input),
       retention: CacheRetention.Day,
@@ -741,10 +731,24 @@ export class TraktService {
     },
   };
 
-  static lookup = async (query: TraktIdLookup) => {
-    const response = await TraktService.traktClient.search.id.cached(query);
-    return response.json();
-  };
+  static async lookupMovie(id: string | number, force?: boolean, signal?: AbortSignal) {
+    const tmdb = Number(id);
+    if (!Number.isSafeInteger(tmdb) || tmdb < 1 || String(tmdb) !== String(id)) return;
+    const { profile } = TraktService;
+    const schema = movieLookup(tmdb);
+    const result = await profile.snapshots.movieLookup.read({
+      key: String(tmdb),
+      force,
+      signal,
+      async load(active) {
+        const { readMovieLookup } = await import('./trakt/v2-api');
+        return readMovieLookup(profile, tmdb, active);
+      },
+      parse: value => schema.safeParse(value).data,
+      error: 'Invalid movie lookup',
+    });
+    return result.data[0]?.movie.ids.trakt;
+  }
 
   static checkin = {
     /** Another mounted view can replace the HTTP client without changing this view's Pinia state. */
@@ -971,7 +975,7 @@ export class TraktService {
       Promise.all([
         TraktService.tmdbClient.v3.discover.movie.cached.evict(),
         TraktService.tmdbClient.v3.providers.regions.cached.evict(),
-        TraktService.traktClient.search.id.cached.evict(),
+        TraktService.profile.snapshots.movieLookup.clear(),
       ]),
     history: () => Promise.all([TraktService.profile.history.clear(), TraktService.traktClient.sync.history.get.cached.evict()]),
     watchlist: () => Promise.all([TraktService.profile.snapshots.watchlist.clear(), TraktService.traktClient.sync.watchlist.get.cached.evict()]),
@@ -981,7 +985,7 @@ export class TraktService {
     shows: () => TraktService.traktClient.shows.summary.cached.evict(),
     seasons: () => Promise.all([TraktService.traktClient.seasons.summary.cached.evict(), TraktService.traktClient.seasons.season.cached.evict()]),
     episodes: () => TraktService.traktClient.episodes.summary.cached.evict(),
-    search: () => Promise.all([TraktService.profile.snapshots.search.clear(), TraktService.traktClient.search.text.cached.evict()]),
+    search: () => TraktService.profile.snapshots.search.clear(),
     list: () => Promise.all([TraktService.profile.snapshots.listItems.clear(), TraktService.traktClient.users.list.items.get.cached.evict()]),
     lists: () =>
       Promise.all([

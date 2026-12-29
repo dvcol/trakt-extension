@@ -1,4 +1,5 @@
 import { TraktApiResponseError } from '@dvcol/trakt-http-client/models';
+import { HttpError } from '@dvcol/trakt-v2';
 import { shallowMount } from '@vue/test-utils';
 import { createPinia, disposePinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -18,6 +19,7 @@ import { ErrorService } from '~/services/error.service';
 import { LoadingBarService } from '~/services/loading-bar.service';
 import { NotificationService } from '~/services/notification.service';
 import { TraktService } from '~/services/trakt.service';
+import { traktClientSettings } from '~/settings/trakt.api';
 import { useProgressStore } from '~/stores/data/progress.store';
 import { useRatingsStore } from '~/stores/data/ratings.store';
 import { useSearchStore } from '~/stores/data/search.store';
@@ -425,6 +427,96 @@ describe('personal page recovery', () => {
     expect(transport).toHaveBeenCalledTimes(2);
   });
 
+  it('#210 keeps mixed search ranking and escapes literal operators exactly once', async () => {
+    expect.assertions(7);
+    const store = useSearchStore();
+    store.types = ['show', 'movie', 'person', 'episode', 'movie'];
+    const rows = [
+      { type: 'show', show: { title: 'North', ids: { trakt: 82 } } },
+      { type: 'movie', movie: { title: 'South', ids: { trakt: 42 } } },
+      { type: 'person', person: { name: 'West', ids: { trakt: 9 } } },
+    ];
+    transport.mockResolvedValueOnce(Response.json(rows, { headers: { 'X-Pagination-Page': '1', 'X-Pagination-Page-Count': '2' } }));
+    await store.fetchSearchResults({ page: 1, limit: 3 }, 'C++ & A/B?');
+    expect(transport).toHaveBeenCalledTimes(1);
+    const [url, options] = transport.mock.calls[0];
+    const request = new URL(String(url));
+    expect(request.pathname).toBe('/search/show,movie,person,episode');
+    expect(Object.fromEntries(request.searchParams)).toStrictEqual({ query: 'C\\+\\+ \\& A\\/B\\?', page: '1', limit: '3' });
+    expect(new Headers(options?.headers).has('authorization')).toBeFalsy();
+    expect(options?.cache).toBe('no-store');
+    expect(store.searchResults.map(row => row.id)).toStrictEqual([82, 42, 9]);
+    expect(store.pagination).toMatchObject({ page: 1, pageCount: 2 });
+  });
+
+  it('#210 preserves the configured web proxy prefix and cursor without credentials', async () => {
+    expect.assertions(5);
+    const { corsProxy, corsPrefix } = traktClientSettings;
+    try {
+      traktClientSettings.corsProxy = 'https://example.invalid';
+      traktClientSettings.corsPrefix = 'api-trakt';
+      const store = useSearchStore();
+      transport.mockResolvedValueOnce(version('search', 42));
+      await store.fetchSearchResults({ page: 1, limit: 10 }, 'C++');
+      const [url, options] = transport.mock.calls[0];
+      const request = new URL(String(url));
+      expect(request.origin).toBe('https://example.invalid');
+      expect(request.pathname).toBe('/api-trakt/search/show,movie');
+      expect(request.searchParams.get('query')).toBe('C\\+\\+');
+      expect(new Headers(options?.headers).has('authorization')).toBeFalsy();
+      expect(store.pagination).toMatchObject({ page: 1, pageCount: 1, itemCount: 1, limit: 10 });
+    } finally {
+      traktClientSettings.corsProxy = corsProxy;
+      traktClientSettings.corsPrefix = corsPrefix;
+    }
+  });
+
+  it('#210 sends advanced search unchanged and omits the path segment when no type is selected', async () => {
+    expect.assertions(3);
+    const store = useSearchStore();
+    store.types = [];
+    store.query = true;
+    transport.mockResolvedValueOnce(version('search', 42));
+    const advanced = 'title:"C++" AND (North OR South)';
+    await store.fetchSearchResults({}, advanced);
+    const url = new URL(String(transport.mock.calls[0][0]));
+    expect(url.pathname).toBe('/search');
+    expect(url.searchParams.get('query')).toBe(advanced);
+    expect(url.searchParams.has('page')).toBeFalsy();
+  });
+
+  it('#210 caches a public TMDB movie lookup separately from text search', async () => {
+    expect.assertions(8);
+    const row = { type: 'movie', movie: { ids: { trakt: 42, tmdb: 7 } } };
+    transport.mockResolvedValueOnce(Response.json([row, row])).mockResolvedValueOnce(Response.json([]));
+    await expect(TraktService.lookupMovie('7')).resolves.toBe(42);
+    await TraktService.evict.search();
+    await expect(TraktService.lookupMovie(7)).resolves.toBe(42);
+    expect(transport).toHaveBeenCalledTimes(1);
+    const [url, options] = transport.mock.calls[0];
+    const request = new URL(String(url));
+    expect(request.pathname).toBe('/search/tmdb/7');
+    expect([...request.searchParams]).toStrictEqual([['type', 'movie']]);
+    expect(new Headers(options?.headers).has('authorization')).toBeFalsy();
+    await TraktService.evict.releases();
+    await expect(TraktService.lookupMovie(7)).resolves.toBeUndefined();
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    '[{"type":"movie","movie":{"ids":{"trakt":1}}},{"type":"movie","movie":{"ids":{"trakt":2}}}]',
+    '[{"type":"show","show":{"ids":{"trakt":1}}}]',
+    '[{"type":"movie","movie":{"ids":{"trakt":1,"tmdb":8}}}]',
+    '[{"type":"movie","movie":{"ids":{"trakt":1,"tmdb":7.0000000000000001}}}]',
+    '[{"type":"movie","movie":{"ids":{"trakt":1.0000000000000001}}}]',
+  ])('#210 refuses to route or cache an ambiguous movie lookup %s', async body => {
+    expect.assertions(3);
+    transport.mockResolvedValueOnce(new Response(body)).mockResolvedValueOnce(version('search', 42));
+    await expect(TraktService.lookupMovie(7)).rejects.toThrow('Invalid movie lookup');
+    await expect(TraktService.lookupMovie(7)).resolves.toBe(42);
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
   it('#275 avoids rounded media IDs and episode coordinates on a headerless page', async () => {
     expect.assertions(3);
     const store = useSearchStore();
@@ -455,7 +547,7 @@ describe('personal page recovery', () => {
     vi.setSystemTime(Date.now() + nextMorning);
     const renew = vi.spyOn(TraktService, 'renewGrant');
     transport.mockResolvedValueOnce(unauthorized());
-    await expect(store.fetchSearchResults({}, 'north')).rejects.toBeInstanceOf(TraktApiResponseError);
+    await expect(store.fetchSearchResults({}, 'north')).rejects.toBeInstanceOf(HttpError);
     expect(transport).toHaveBeenCalledTimes(1);
     expect(new Headers(transport.mock.calls[0][1]?.headers).has('authorization')).toBeFalsy();
     expect(renew).not.toHaveBeenCalled();
