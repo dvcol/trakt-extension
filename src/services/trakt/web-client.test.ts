@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createWebTrakt } from './web-client';
 
-import type { TraktGrant } from '@dvcol/trakt-v2';
+import type { TraktGrant } from '@dvcol/trakt-http-client';
 
 const redirectUri = 'https://example.invalid/trakt-extension';
 const grant = {

@@ -1,4 +1,4 @@
-import { TraktApiResponseError } from '@dvcol/trakt-http-client/models';
+import { HttpError } from '@dvcol/trakt-http-client';
 import { createTab } from '@dvcol/web-extension-utils/chrome/tabs';
 
 import { NButton } from 'naive-ui';
@@ -51,7 +51,7 @@ export class NotificationService {
       duration,
     };
 
-    if (error instanceof TraktApiResponseError) {
+    if (error instanceof HttpError) {
       option.description = [error.response.status, error.response.statusText].filter(Boolean).join(' - ');
       option.content = error.message;
     } else if (error instanceof Response) {

@@ -1,4 +1,4 @@
-import { HttpError } from '@dvcol/trakt-v2';
+import { HttpError } from '@dvcol/trakt-http-client';
 import { createPinia, disposePinia, getActivePinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -248,7 +248,7 @@ describe('history transport and cache', () => {
   it.each([false, true])('keeps the most recently requested page across two readers, newer finishes first = %s', async newerFirst => {
     expect.assertions(4);
     const other = new ProfileClients(account);
-    await other.trakt.importAuthentication(grant(account));
+    other.setGrant(grant(account));
     const query = { pagination: { limit: 100 } };
     const earlier = deferred<Response>();
     const later = deferred<void>();
@@ -590,7 +590,7 @@ describe('history transport and cache', () => {
       { name: 'empty body', error: 'Unexpected Trakt history status', response: () => new Response(null, { status: 204 }) },
       { name: 'a provider failure', error: HttpError, response: () => Response.json({}, { status: 503 }) },
       { name: 'invalid JSON', error: SyntaxError, response: () => new Response('[') },
-    ])('leaves a good snapshot intact after $name without v1 replay', async ({ response, error }) => {
+    ])('leaves a good snapshot intact after $name without replay', async ({ response, error }) => {
       expect.assertions(3);
       transport.mockResolvedValueOnce(page(1, 1)).mockResolvedValueOnce(response());
       const saved = await TraktService.history(query);

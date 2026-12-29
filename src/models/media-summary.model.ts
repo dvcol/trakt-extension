@@ -39,6 +39,7 @@ function episodeIndex(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
+export type MediaIds = z.infer<typeof ids>;
 type SeasonSummary = z.infer<typeof seasonSummary>;
 type PersonSummary = z.infer<typeof personSummary>;
 type MovieSummary = z.infer<typeof movieSummary>;

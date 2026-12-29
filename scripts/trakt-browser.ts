@@ -5,7 +5,7 @@ import { normalizePath } from 'vite';
 
 import type { Plugin } from 'vite';
 
-const client = '@dvcol/trakt-v2';
+const client = '@dvcol/trakt-http-client';
 const json = 'core-js-pure/es/json/index.js';
 const promises = 'core-js-pure/es/promise/with-resolvers.js';
 const transport = '@dvcol/open-api-fetch-client';

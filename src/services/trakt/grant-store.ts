@@ -2,13 +2,13 @@ import { z } from 'zod';
 
 import { backUpPending, checkPending, forgetPending, protectPending, ownerId, readBackup, removeBackup, unsaved } from './pending-grant';
 
-import type { SettingsAuth } from '~/models/trakt-service.model';
+import type { SavedTraktGrant, SettingsAuth } from '~/models/trakt-service.model';
 
 import { storage } from '~/utils/browser/browser-storage.utils';
 import { withStorageLock } from '~/utils/browser/storage-lock.utils';
 import { readWithDeadline } from '~/utils/read-deadline';
 
-type Grant = NonNullable<SettingsAuth['trakt']> & { upgradeDeclined?: boolean };
+type Grant = SavedTraktGrant & { upgradeDeclined?: boolean };
 type Renew = (token: string) => Promise<Grant>;
 type RestoreOptions = {
   rejected?: Grant;

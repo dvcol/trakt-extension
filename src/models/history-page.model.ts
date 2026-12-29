@@ -1,7 +1,5 @@
 import { z } from 'zod';
 
-import type { TraktHistoryGetQuery } from '@dvcol/trakt-http-client/models';
-
 import { episodeSummary, movieSummary, showSummary } from '~/models/media-summary.model';
 import { pageMetadata } from '~/models/pagination.model';
 import { compareInstants } from '~/utils/date.utils';
@@ -35,6 +33,16 @@ const historyPage = z.object({ data: z.array(historyPlay), pagination: pageMetad
 type HistoryPage = z.infer<typeof historyPage>;
 type HistoryPlay = z.infer<typeof historyPlay>;
 
+type HistoryCategory = 'movies' | 'shows' | 'episodes';
+type HistoryFilter = { type?: undefined; id?: never } | { type: HistoryCategory; id?: never } | { type: HistoryCategory | 'seasons'; id: string };
+
+export type HistoryQuery = HistoryFilter & {
+  start_at?: string;
+  end_at?: string;
+  extended?: 'full' | 'full'[];
+  pagination?: { page?: number; limit?: number };
+};
+
 type LoadedHistory = ReadonlyMap<HistoryId, HistoryPlay>;
 
 /** A title or poster may change between pages. One ID must still refer to the same viewing. */
@@ -60,7 +68,7 @@ function validOverlap(data: readonly HistoryPlay[], loaded?: LoadedHistory) {
   });
 }
 
-function validHistoryPage({ data, pagination: meta }: HistoryPage, query: TraktHistoryGetQuery, loaded?: LoadedHistory) {
+function validHistoryPage({ data, pagination: meta }: HistoryPage, query: HistoryQuery, loaded?: LoadedHistory) {
   const page = query.pagination?.page || 1;
   const limit = query.pagination?.limit;
   if (!Array.isArray(data) || (limit && data.length > limit)) return false;
@@ -73,7 +81,7 @@ function validHistoryPage({ data, pagination: meta }: HistoryPage, query: TraktH
 }
 
 /** Check the same wire contract for saved responses and live pages before either can become visible. */
-function parseHistoryPage(value: unknown, query: TraktHistoryGetQuery, loaded?: LoadedHistory) {
+function parseHistoryPage(value: unknown, query: HistoryQuery, loaded?: LoadedHistory) {
   const parsed = historyPage.safeParse(value);
   if (parsed.success && validHistoryPage(parsed.data, query, loaded)) return parsed.data;
 }

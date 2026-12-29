@@ -48,9 +48,6 @@ jobs:
       - name: 🚧 Build web app
         env:
           VITE_TRAKT_PRODUCTION_ID: ${{ secrets.VITE_TRAKT_PRODUCTION_ID }}
-          VITE_TRAKT_PRODUCTION_SECRET: ${{ secrets.VITE_TRAKT_PRODUCTION_SECRET }}
-          VITE_TRAKT_STAGING_ID: ${{ secrets.VITE_TRAKT_STAGING_ID }}
-          VITE_TRAKT_STAGING_SECRET: ${{ secrets.VITE_TRAKT_STAGING_SECRET }}
           VITE_TMDB_API_KEY: ${{ secrets.VITE_TMDB_API_KEY }}
           VITE_TMDB_READ_TOKEN: ${{ secrets.VITE_TMDB_READ_TOKEN }}
           VITE_TVDB_API_KEY: ${{ secrets.VITE_TVDB_API_KEY }}
@@ -58,7 +55,6 @@ jobs:
           VITE_SIMKL_CLIENT_SECRET: ${{ secrets.VITE_SIMKL_CLIENT_SECRET }}
         run: |
           : "${VITE_TRAKT_PRODUCTION_ID:?Missing production Trakt ID}"
-          : "${VITE_TRAKT_PRODUCTION_SECRET:?Missing production Trakt secret}"
           pnpm run build:web
 
       - name: 🧪 Check web app

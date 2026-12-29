@@ -30,7 +30,7 @@ async function exchangeDevice(signal: AbortSignal, showCode: (prompt: DeviceProm
   const options = loginOptions();
   const { oauth, device } = await readWithDeadline(
     async active => {
-      const { createTrakt } = await import('@dvcol/trakt-v2');
+      const { createTrakt } = await import('@dvcol/trakt-http-client');
       const client = createTrakt(options);
       return { oauth: client.oauth, device: await client.oauth.startDevice(active) };
     },

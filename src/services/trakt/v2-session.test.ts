@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { authKey, changeAuth, restoreAuth, SignInRequired } from './grant-store';
 import { IncompleteGrant, restoreV2Session } from './v2-session';
 
-import type { TraktGrant } from '@dvcol/trakt-v2';
+import type { TraktGrant } from '@dvcol/trakt-http-client';
 
 import { storage } from '~/utils/browser/browser-storage.utils';
 

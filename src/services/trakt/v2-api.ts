@@ -1,4 +1,4 @@
-import { createTraktApi, HttpError } from '@dvcol/trakt-v2';
+import { createTraktApi, HttpError } from '@dvcol/trakt-http-client';
 
 import { expired, validToken, type Grant } from './grant-store';
 
@@ -11,9 +11,9 @@ import { readWriteReceipt } from './write-receipt';
 
 import type { ProfileClients } from './profile-clients';
 import type { ListPayload, ListPost, WriteContext } from './profile-write';
-import type { TraktHistoryGetQuery } from '@dvcol/trakt-http-client/models';
-import type { HistoryTitles, Trakt } from '@dvcol/trakt-v2';
+import type { HistoryTitles, Trakt } from '@dvcol/trakt-http-client';
 import type { CalendarFeed, CalendarQuery, CalendarVariant } from '~/models/calendar.model';
+import type { HistoryQuery } from '~/models/history-page.model';
 import type { RatingEdit } from '~/models/rating-edit.model';
 
 import type { useAuthSettingsStore } from '~/stores/settings/auth.store';
@@ -40,7 +40,7 @@ type LibraryRead = LibraryRequest | { pages: CatalogRequest };
 type RequestContext = ReadContext & { decode?: (response: Response) => Promise<unknown>; fetch?: typeof fetch };
 
 function checkEndpoint(owner: ProfileClients) {
-  if (owner.trakt.isStaging) throw new Error('The v2 client requires the production API');
+  if (owner.isStaging) throw new Error('The v2 client requires the production API');
 }
 
 /** The managed transport only needs the active bearer. The host owns expiry and rotation. */
@@ -64,7 +64,6 @@ async function requestApi<Result>(
   if (signal?.aborted) throw new DOMException('Read cancelled', 'AbortError');
   const { renewed } = context;
   if (!renewed() && expired(initial)) await renewRead(auth, initial, signal, owner.signal);
-  const limits = await owner.trakt.limits();
   const selected = active();
   if (expired(selected)) throw new IncompleteGrant();
 
@@ -72,7 +71,7 @@ async function requestApi<Result>(
   let rejected: Grant | undefined;
   const client = createTraktApi({
     clientId: traktClientSettings.client_id,
-    limits,
+    limits: owner.limits.authenticated,
     decode: context.decode,
     session: {
       getSignal: () => owner.signal,
@@ -252,12 +251,12 @@ function fetchTrakt(input: RequestInfo | URL, init?: RequestInit) {
   return fetch(proxy, init);
 }
 
-/** Public reads share the profile quota and cancellation, but never send or renew a bearer token. */
-async function publicApi(owner: ProfileClients) {
+/** Public reads share the app quota but follow the requesting profile's cancellation. */
+function publicApi(owner: ProfileClients) {
   checkEndpoint(owner);
-  const client = createTraktApi({
+  return createTraktApi({
     clientId: traktClientSettings.client_id,
-    limits: await owner.trakt.limits(),
+    limits: owner.limits.anonymous,
     decode: readViewingBody,
     fetch: fetchTrakt,
     session: {
@@ -268,7 +267,6 @@ async function publicApi(owner: ProfileClients) {
       },
     },
   });
-  return client;
 }
 
 /** The SDK accepts each non-repeating permutation as a literal path. */
@@ -284,7 +282,7 @@ async function readSearch(owner: ProfileClients, input: SearchQuery, signal: Abo
   const path = input.type.length ? [...new Set(input.type)].join(',') : null;
   if (path !== null && !isSearchPath(path)) throw new TypeError('Invalid search types');
   const query = input.escape ? input.query.replace(SEARCH_OPERATORS, '\\$&') : input.query;
-  const { search } = await publicApi(owner);
+  const { search } = publicApi(owner);
   const response = await search.query(path, { query, ...input.pagination }, { signal, cache: 'no-store' });
   if (response.status !== 200) throw new Error('Incomplete search response');
   return { data: response.data, pagination: paginationHeaders(response.headers, 'Invalid search pagination') };
@@ -292,7 +290,7 @@ async function readSearch(owner: ProfileClients, input: SearchQuery, signal: Abo
 
 /** Only request movies because the same TMDB number can also identify a show. */
 async function readMovieLookup(owner: ProfileClients, tmdb: number, signal: AbortSignal): Promise<unknown> {
-  const { search } = await publicApi(owner);
+  const { search } = publicApi(owner);
   const response = await search.lookup('tmdb', String(tmdb), { type: 'movie' }, { signal, cache: 'no-store' });
   if (response.status !== 200) throw new Error('Incomplete movie lookup');
   return { data: response.data };
@@ -394,7 +392,7 @@ function readExportPage(owner: ProfileClients, signal: AbortSignal, context: Rea
 
 /** Public details and ratings never consume the account's refresh token. */
 async function readPublic(owner: ProfileClients, signal: AbortSignal, request: LibraryRequest): Promise<unknown> {
-  const client = await publicApi(owner);
+  const client = publicApi(owner);
   const response = await request(client, { signal, cache: 'no-store' });
   if (response.status !== 200) throw new Error('Incomplete public response');
   return { data: response.data };
@@ -419,7 +417,7 @@ function readUpNext(owner: ProfileClients, signal: AbortSignal, context: ReadCon
   );
 }
 
-function readHistory(owner: ProfileClients, query: TraktHistoryGetQuery, signal: AbortSignal, context: ReadContext): Promise<unknown> {
+function readHistory(owner: ProfileClients, query: HistoryQuery, signal: AbortSignal, context: ReadContext): Promise<unknown> {
   return requestApi(
     owner,
     signal,
@@ -434,13 +432,13 @@ function readHistory(owner: ProfileClients, query: TraktHistoryGetQuery, signal:
       };
       const options = { signal, cache: 'no-store' } as const;
       const load = () => {
+        if (query.type === 'seasons' && !query.id) throw new Error('Season history requires a season ID');
         if (query.id !== undefined) {
           if (!query.type || !query.id.trim()) throw new Error('Incomplete History filter');
           // Keep the raw page until the store has checked for conflicting and repeated play IDs.
           return client.users.historyTypedItem('me', query.type, query.id, params, options);
         }
         if (!query.type) return client.users.historyAll('me', params, options);
-        if (query.type === 'seasons') throw new Error('Season history requires a season ID');
         const byType = { movies: client.users.historyMovies, episodes: client.users.historyEpisodes, shows: client.users.historyShows };
         return byType[query.type]('me', params, options);
       };
@@ -456,14 +454,14 @@ function readHistory(owner: ProfileClients, query: TraktHistoryGetQuery, signal:
 }
 
 /** Reserve quota before the host's final grant check. No write can trigger a session retry. */
-async function writeApi(owner: ProfileClients, { selected, signal, submit }: WriteContext, options?: Pick<RequestContext, 'fetch' | 'decode'>) {
+function writeApi(owner: ProfileClients, { selected, signal, submit }: WriteContext, options?: Pick<RequestContext, 'fetch' | 'decode'>) {
   const send = options?.fetch ?? fetchTrakt;
   checkEndpoint(owner);
   const token = selected.access_token;
   if (!validToken(token)) throw new Error('Missing Trakt authorization');
   return createTraktApi({
     clientId: traktClientSettings.client_id,
-    limits: await owner.trakt.limits(),
+    limits: owner.limits.authenticated,
     decode: options?.decode ?? readWriteReceipt,
     session: {
       getSignal: () => signal,
@@ -483,7 +481,7 @@ async function discardAcknowledgement(response: Response) {
 
 /** Only POST 409 can start the explicit replacement flow. Keep its unread response for the expiry check. */
 async function writeCheckin(owner: ProfileClients, context: WriteContext, change: { start: CheckinPayload } | { cancel: true }) {
-  const { checkin } = await writeApi(owner, context, { decode: discardAcknowledgement });
+  const { checkin } = writeApi(owner, context, { decode: discardAcknowledgement });
   const options = { cache: 'no-store' } as const;
   try {
     if ('start' in change) {
@@ -504,7 +502,7 @@ async function writeCheckin(owner: ProfileClients, context: WriteContext, change
 
 /** A selected viewing has exactly one attempt. Reconciliation belongs to a subsequent read. */
 async function postRemoval(owner: ProfileClients, context: WriteContext, id: string): Promise<unknown> {
-  const client = await writeApi(owner, context, { fetch });
+  const client = writeApi(owner, context, { fetch });
   const response = await client.history.removePlays([id]);
   if (response.status !== 200) throw new Error('Unexpected Trakt removal status');
   return response.data;
@@ -518,7 +516,7 @@ function isTitleGroup(payload: ListPayload): payload is HistoryTitles {
 
 /** Route one list edit. Owner and list identifiers belong in the path only. */
 async function writeList(owner: ProfileClients, context: WriteContext, change: ListPost): Promise<unknown> {
-  const { sync, history, users } = await writeApi(owner, context);
+  const { sync, history, users } = writeApi(owner, context);
   const options = { cache: 'no-store' } as const;
   const add = change.operation === 'add';
   function send() {
@@ -554,7 +552,7 @@ async function writeList(owner: ProfileClients, context: WriteContext, change: L
 
 /** An edit requires a complete receipt for the selected operation. */
 async function postRating(owner: ProfileClients, context: WriteContext, action: RatingEdit['action']): Promise<unknown> {
-  const { sync } = await writeApi(owner, context);
+  const { sync } = writeApi(owner, context);
   const options = { cache: 'no-store' } as const;
   if (action.operation === 'remove') {
     const response = await sync.ratingsRemove(action.query, options);
