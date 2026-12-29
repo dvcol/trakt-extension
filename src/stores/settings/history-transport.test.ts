@@ -1,4 +1,3 @@
-import { TraktApiResponseError } from '@dvcol/trakt-http-client/models';
 import { HttpError } from '@dvcol/trakt-v2';
 import { createPinia, disposePinia, getActivePinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -328,12 +327,12 @@ describe('history transport and cache', () => {
     await store.fetchHistory();
     expect(store.history[0].id).toBe(2);
   });
-  it('enforces the requested limit when the legacy server omits its headers', async () => {
+  it('rejects an oversized response with missing pagination headers', async () => {
     expect.assertions(2);
-    vi.stubEnv('VITE_TRAKT_V2_HISTORY', 'false');
+
     const store = useHistoryStore();
     transport.mockResolvedValueOnce(Response.json(Array.from({ length: 101 }, (_, index) => play(index + 1))));
-    await expect(store.fetchHistory()).rejects.toThrow('Unexpected History page');
+    await expect(store.fetchHistory()).rejects.toThrow('Invalid Trakt pagination');
     expect(store.history).toStrictEqual([]);
   });
   it('rejects an oversized page even when all pagination headers match the query', async () => {
@@ -509,17 +508,11 @@ describe('history transport and cache', () => {
     });
   });
 
-  describe('opt-in v2 History', () => {
+  describe('v2 History', () => {
     const query = { pagination: { page: 1, limit: 100 } };
     const path = '/users/me/history/';
     const paths = () => transport.mock.calls.map(([url]) => new URL(String(url)).pathname);
     const rejected = () => Response.json({}, { status: 401 });
-    beforeEach(() => {
-      vi.stubEnv('VITE_TRAKT_V2_ACTIVITY', 'false');
-      vi.stubEnv('VITE_TRAKT_V2_CALENDAR', 'false');
-      vi.stubEnv('VITE_TRAKT_V2_WATCHING', 'false');
-      vi.stubEnv('VITE_TRAKT_V2_HISTORY', 'true');
-    });
 
     it('sends the captured full feed with exact bounds, page and detail level only once', async () => {
       expect.assertions(7);
@@ -540,34 +533,32 @@ describe('history transport and cache', () => {
       expect(result.data[0].id).toBe('9007199254740993');
     });
 
-    it.each(['disabled', 'legacy', 'staging', 'filtered'] as const)('keeps %s reads on their original route', async mode => {
+    it.each([
+      { filter: { type: 'movies', id: '42' }, suffix: 'movies/42' },
+      { filter: { type: 'seasons', id: '33' }, suffix: 'seasons/33' },
+      { filter: { type: 'episodes' }, suffix: 'episodes' },
+      { filter: { type: 'shows' }, suffix: 'shows' },
+      { filter: { type: 'movies' }, suffix: 'movies' },
+    ] as const)('keeps the filter in $suffix, even for an older session', async ({ filter, suffix }) => {
       expect.assertions(2);
-      const configure = {
-        disabled: async () => vi.stubEnv('VITE_TRAKT_V2_HISTORY', 'false'),
-        staging: async () => vi.spyOn(TraktService, 'isStaging', 'get').mockReturnValue(true),
-        legacy: async () =>
-          useAuthSettingsStore().setAuth({ trakt: { access_token: 'legacy', refresh_token: 'legacy', expires: Date.now() + 3600000 } }),
-        filtered: async () => undefined,
-      };
-      await configure[mode]();
-      const filter = mode === 'filtered' ? { type: 'movies' as const, id: '42' } : {};
+      await useAuthSettingsStore().setAuth({ trakt: { access_token: 'legacy', refresh_token: 'legacy', expires: Date.now() + 3600000 } });
       transport.mockResolvedValueOnce(Response.json({}, { status: 503 }));
-      await expect(TraktService.history({ ...query, ...filter })).rejects.toBeInstanceOf(TraktApiResponseError);
-      expect(paths()).toStrictEqual([mode === 'filtered' ? '/sync/history/movies/42' : '/sync/history']);
+      await expect(TraktService.history({ ...query, ...filter })).rejects.toBeInstanceOf(HttpError);
+      expect(paths()).toStrictEqual([path + suffix]);
     });
 
-    it.each(['true', 'false'])('reads the same valid page after changing clients from v2=%s without spending a refresh', async active => {
+    it('reads the same valid page after expiry without spending a refresh', async () => {
       expect.assertions(4);
       const renew = vi.spyOn(TraktService, 'renewGrant');
-      vi.stubEnv('VITE_TRAKT_V2_HISTORY', active);
+
       transport.mockResolvedValueOnce(exactPage(['9007199254740993']));
       const saved = await TraktService.history(query);
       expect(saved.data[0].id).toBe('9007199254740993');
-      vi.stubEnv('VITE_TRAKT_V2_HISTORY', active === 'true' ? 'false' : 'true');
+
       vi.setSystemTime(Date.now() + 43200000);
       await expect(TraktService.history(query)).resolves.toStrictEqual(saved);
       expect(renew).not.toHaveBeenCalled();
-      expect(paths()).toStrictEqual([active === 'true' ? path : '/sync/history']);
+      expect(paths()).toStrictEqual([path]);
     });
 
     it.each([

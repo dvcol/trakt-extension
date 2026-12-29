@@ -1,3 +1,4 @@
+import { HttpError } from '@dvcol/trakt-v2';
 import { createPinia, disposePinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -19,7 +20,17 @@ vi.mock('~/services/logger.service', () => ({ Logger: { debug: vi.fn(), info: vi
 vi.mock('~/services/notification.service', () => ({ NotificationService: { error: vi.fn() } }));
 vi.mock('~/stores/data/simkl.store', () => ({ useSimklStore: () => ({ setUserSetting: vi.fn() }) }));
 
-const historyResponse = (id: number) => Response.json([{ id, type: 'movie', movie: MOVIE, watched_at: '2026-03-01T04:05:06Z' }]);
+const historyResponse = (id: number) =>
+  Response.json([{ id, type: 'movie', movie: MOVIE, watched_at: '2026-03-01T04:05:06Z' }], {
+    headers: { 'X-Pagination-Page': '1', 'X-Pagination-Limit': '10', 'X-Pagination-Page-Count': '1', 'X-Pagination-Item-Count': '1' },
+  });
+const calendarPage = (title: string) => [
+  {
+    show: { title, ids: { trakt: 103 } },
+    episode: { title: 'Pilot', season: 1, number: 1, ids: { trakt: 104 } },
+    first_aired: '2026-12-27T14:00:00Z',
+  },
+];
 const first = 'first';
 const second = 'second';
 const key = 'history';
@@ -68,53 +79,53 @@ describe('profile cache ownership', () => {
         started.resolve();
         return held.promise;
       })
-      .mockResolvedValueOnce(Response.json(['current']));
+      .mockResolvedValueOnce(Response.json(calendarPage('current')));
     const old = TraktService.calendar(query);
     await started.promise;
     await session.setCurrentUser(second);
     await session.setCurrentUser(account);
-    held.resolve(Response.json(['old']));
+    held.resolve(Response.json(calendarPage('old')));
     await expect(old).rejects.toMatchObject({ name: 'AbortError' });
     const restored = TraktService.calendar(query);
-    await expect(restored).resolves.toStrictEqual(['current']);
-    await expect(TraktService.calendar(query)).resolves.toStrictEqual(['current']);
+    await expect(restored).resolves.toStrictEqual(calendarPage('current'));
+    await expect(TraktService.calendar(query)).resolves.toStrictEqual(calendarPage('current'));
     expect(transport).toHaveBeenCalledTimes(3);
   });
 
   it('persists only the active profile and evicts the currently selected client after reopening', async () => {
     expect.assertions(6);
     transport
-      .mockResolvedValueOnce(Response.json(['first']))
-      .mockResolvedValueOnce(Response.json(['second']))
-      .mockResolvedValueOnce(Response.json(['first updated']));
+      .mockResolvedValueOnce(Response.json(calendarPage('first')))
+      .mockResolvedValueOnce(Response.json(calendarPage('second')))
+      .mockResolvedValueOnce(Response.json(calendarPage('first updated')));
     const session = useAuthSettingsStore();
-    await expect(TraktService.calendar(query)).resolves.toStrictEqual(['first']);
+    await expect(TraktService.calendar(query)).resolves.toStrictEqual(calendarPage('first'));
     await session.setCurrentUser(second);
-    await expect(TraktService.calendar(query)).resolves.toStrictEqual(['second']);
+    await expect(TraktService.calendar(query)).resolves.toStrictEqual(calendarPage('second'));
     await session.setCurrentUser(first);
     session.destroyAuthStore();
     disposePinia(pinia);
     pinia = createPinia();
     setActivePinia(pinia);
     await useAuthSettingsStore().initAuthStore();
-    await expect(TraktService.calendar(query)).resolves.toStrictEqual(['first']);
+    await expect(TraktService.calendar(query)).resolves.toStrictEqual(calendarPage('first'));
     await TraktService.evict.calendar();
-    await expect(TraktService.calendar(query)).resolves.toStrictEqual(['first updated']);
+    await expect(TraktService.calendar(query)).resolves.toStrictEqual(calendarPage('first updated'));
     await useAuthSettingsStore().setCurrentUser(second);
-    await expect(TraktService.calendar(query)).resolves.toStrictEqual(['second']);
+    await expect(TraktService.calendar(query)).resolves.toStrictEqual(calendarPage('second'));
     expect(transport).toHaveBeenCalledTimes(3);
   });
 
   it('keeps the active profile cache when removing another profile', async () => {
     expect.assertions(4);
-    transport.mockResolvedValueOnce(Response.json(['first'])).mockResolvedValueOnce(Response.json(['second']));
+    transport.mockResolvedValueOnce(Response.json(calendarPage('first'))).mockResolvedValueOnce(Response.json(calendarPage('second')));
     await TraktService.calendar(query);
     const auth = useAuthSettingsStore();
     await auth.setCurrentUser(second);
     await TraktService.calendar(query);
     await TraktService.logout(first);
     expect(auth.user).toBe(second);
-    await expect(TraktService.calendar(query)).resolves.toStrictEqual(['second']);
+    await expect(TraktService.calendar(query)).resolves.toStrictEqual(calendarPage('second'));
     expect(transport).toHaveBeenCalledTimes(2);
     await expect(storage.local.getAll('^trakt-profile:first:')).resolves.toStrictEqual({});
   });
@@ -197,7 +208,7 @@ describe('profile cache ownership', () => {
     await started.promise;
     await storage.sync.remove('settings.auth.first');
     await clearProfileCache('trakt', first);
-    held.resolve(Response.json([]));
+    held.resolve(historyResponse(1));
     await expect(read).rejects.toMatchObject({ name: 'AbortError' });
     await expect(storage.local.getAll('^trakt-profile')).resolves.toStrictEqual({});
   });
@@ -208,7 +219,7 @@ describe('profile cache ownership', () => {
     transport.mockResolvedValueOnce(Response.json(['live'])).mockResolvedValueOnce(Response.json({}, { status: 503 }));
     await expect(TraktService.calendar(query)).resolves.toStrictEqual(['live']);
     await expect(storage.local.getAll('^trakt-profile')).resolves.toStrictEqual({});
-    await expect(TraktService.calendar(query)).rejects.toMatchObject({ name: 'TraktApiResponseError' });
+    await expect(TraktService.calendar(query)).rejects.toBeInstanceOf(HttpError);
     await vi.advanceTimersByTimeAsync(1);
   });
 

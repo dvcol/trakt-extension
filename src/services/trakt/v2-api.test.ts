@@ -1,11 +1,11 @@
 import { CacheRetention } from '@dvcol/common-utils/common/cache';
-import { TraktApiResponseError } from '@dvcol/trakt-http-client/models';
 import { HttpError } from '@dvcol/trakt-v2';
 import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { authKey, SignInRequired } from './grant-store';
 import { ProfileClients } from './profile-clients';
+import { ProfileTraktClient } from './profile-trakt-client';
 
 import { TraktService } from '~/services/trakt.service';
 import { useWatchingStore } from '~/stores/data/watching.store';
@@ -41,17 +41,14 @@ function grant(name: string) {
   };
 }
 
-describe('opt-in Trakt reads', () => {
+describe('trakt reads', () => {
   let pinia: Pinia;
   beforeEach(async () => {
     pinia = createPinia();
     setActivePinia(pinia);
     vi.useFakeTimers();
     vi.setSystemTime(new Date(before));
-    vi.stubEnv('VITE_TRAKT_V2_ACTIVITY', 'true');
-    vi.stubEnv('VITE_TRAKT_V2_WATCHING', 'false');
-    vi.stubEnv('VITE_TRAKT_V2_CALENDAR', 'false');
-    vi.stubEnv('VITE_TRAKT_V2_HISTORY', 'false');
+
     vi.stubGlobal('fetch', transport);
     transport.mockRejectedValue(new Error('Unexpected request'));
     await storage.sync.set('settings.last-user', account);
@@ -70,17 +67,25 @@ describe('opt-in Trakt reads', () => {
     localStorage.clear();
   });
 
-  it('uses the same activity events with each client and one provider call per read', async () => {
+  it('uses one provider call per activity read', async () => {
     expect.assertions(5);
     transport.mockImplementation(async () => Response.json(activity));
-    vi.stubEnv('VITE_TRAKT_V2_ACTIVITY', 'false');
+
     await expect(TraktService.activity()).resolves.toStrictEqual(activity);
-    vi.stubEnv('VITE_TRAKT_V2_ACTIVITY', 'true');
+
     await expect(TraktService.activity()).resolves.toStrictEqual(activity);
     expect(transport).toHaveBeenCalledTimes(2);
     const [input, init] = transport.mock.calls[1];
     expect(String(input)).toBe('https://api.trakt.tv/sync/last_activities');
     expect(init?.redirect).toBe('error');
+  });
+
+  it('does not send staging reads or writes to the production API', async () => {
+    expect.assertions(3);
+    vi.spyOn(ProfileTraktClient.prototype, 'isStaging', 'get').mockReturnValue(true);
+    await expect(TraktService.activity()).rejects.toThrow('production API');
+    await expect(TraktService.remove.history({ ids: [45] })).rejects.toThrow('production API');
+    expect(transport).not.toHaveBeenCalled();
   });
 
   it('reports a v2 HTTP failure without invoking the v1 adapter', async () => {
@@ -91,17 +96,13 @@ describe('opt-in Trakt reads', () => {
     expect(useAuthSettingsStore().isAuthenticated).toBeTruthy();
   });
 
-  it.each(['disabled', 'legacy', 'staging'] as const)('keeps %s reads on v1 without initiating a migration', async mode => {
-    expect.assertions(2);
-    const configure = {
-      disabled: async () => vi.stubEnv('VITE_TRAKT_V2_ACTIVITY', 'false'),
-      staging: async () => vi.spyOn(TraktService, 'isStaging', 'get').mockReturnValue(true),
-      legacy: async () => useAuthSettingsStore().setAuth({ trakt: { access_token: 'legacy', refresh_token: 'old', expires: Date.now() + 3600000 } }),
-    };
-    await configure[mode]();
+  it('uses the active bearer even when saved OAuth metadata is incomplete', async () => {
+    expect.assertions(3);
+    await useAuthSettingsStore().setAuth({ trakt: { access_token: 'legacy', refresh_token: 'legacy', expires: Date.now() + 3600000 } });
     transport.mockResolvedValueOnce(Response.json({}, { status: 503 }));
-    await expect(TraktService.activity()).rejects.toBeInstanceOf(TraktApiResponseError);
-    expect(transport.mock.calls).toHaveLength(1);
+    await expect(TraktService.activity()).rejects.toBeInstanceOf(HttpError);
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(new Headers(transport.mock.calls[0][1]?.headers).get('authorization')).toBe('Bearer legacy');
   });
 
   it.each([Response.json({ all: 'invalid' }), new Response(null, { status: 204 })])(
@@ -114,7 +115,7 @@ describe('opt-in Trakt reads', () => {
     },
   );
 
-  it('shares one rotation across simultaneous v2 readers and v1 watching, and commits before retry', async () => {
+  it('shares one rotation across Activity and Watching, and commits before retry', async () => {
     expect.assertions(5);
     const next = grant('fresh');
     const refresh = vi.spyOn(TraktService, 'renewGrant').mockResolvedValue(next);
@@ -272,18 +273,18 @@ describe('opt-in Trakt reads', () => {
     }
   });
 
-  it('keeps an expired legacy read on v1 even when renewal supplies all the v2 fields', async () => {
+  it('rotates an expired older grant before a read', async () => {
     expect.assertions(3);
     await useAuthSettingsStore().setAuth({ trakt: { access_token: 'legacy', refresh_token: 'old', expires: Date.now() + 1000 } });
     vi.setSystemTime(Date.now() + 2000);
     const refresh = vi.spyOn(TraktService, 'renewGrant').mockResolvedValueOnce(grant('renewed'));
     transport.mockResolvedValueOnce(Response.json({}, { status: 503 })).mockResolvedValueOnce(Response.json(activity));
-    await expect(TraktService.activity()).rejects.toBeInstanceOf(TraktApiResponseError);
+    await expect(TraktService.activity()).rejects.toBeInstanceOf(HttpError);
     await expect(TraktService.activity()).resolves.toStrictEqual(activity);
     expect(refresh).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['activity', 'watching'] as const)('shares depleted %s quota with the other client', async first => {
+  it.each(['activity', 'watching'] as const)('shares depleted %s quota with the other endpoint', async first => {
     expect.assertions(4);
     const reads = {
       activity: (signal?: AbortSignal) => TraktService.activity(signal),
@@ -308,8 +309,8 @@ describe('opt-in Trakt reads', () => {
 
   it.each([
     { status: 200, outcome: { status: 'fulfilled', value: activity } },
-    { status: 401, outcome: { status: 'rejected', reason: expect.any(TraktApiResponseError) } },
-  ])('dispatches once via v1 after a renewal omits metadata, status $status', async ({ status, outcome }) => {
+    { status: 401, outcome: { status: 'rejected', reason: expect.any(HttpError) } },
+  ])('dispatches once via v2 after a renewal omits metadata, status $status', async ({ status, outcome }) => {
     expect.assertions(4);
     vi.setSystemTime(Date.now() + 43200000);
     const partial = { ...grant('renewed'), scope: undefined };
@@ -318,7 +319,7 @@ describe('opt-in Trakt reads', () => {
     await expect(Promise.allSettled([TraktService.activity()])).resolves.toMatchObject([outcome]);
     expect(refresh).toHaveBeenCalledTimes(1);
     expect(transport).toHaveBeenCalledTimes(1);
-    expect(transport.mock.calls[0][1]?.redirect).not.toBe('error');
+    expect(transport.mock.calls[0][1]?.redirect).toBe('error');
   });
 
   it('preserves rate limits across reselection while keeping other profiles independent', async () => {
@@ -338,7 +339,42 @@ describe('opt-in Trakt reads', () => {
     await expect(waiting).resolves.toMatchObject([{ status: 'rejected', reason: { name: 'AbortError' } }]);
   });
 
-  it('cancels a queued v1 read without dispatching it when quota resets', async () => {
+  it('uses the replacement bearer after a sibling renews during a quota wait', async () => {
+    expect.assertions(5);
+    const held = Promise.withResolvers<Response>();
+    const started = Promise.withResolvers<void>();
+    const refresh = vi.spyOn(TraktService, 'renewGrant').mockResolvedValue(grant('renewed'));
+    transport
+      .mockImplementationOnce(() => {
+        started.resolve();
+        return held.promise;
+      })
+      .mockResolvedValueOnce(Response.json({}, { status: 429, headers: { 'Retry-After': '2' } }))
+      .mockImplementation(async input => (String(input).includes('watching') ? new Response(null, { status: 204 }) : Response.json(activity)));
+    const sibling = TraktService.activity();
+    await started.promise;
+    const queued = TraktService.checkin.watching(account);
+    const settled = Promise.allSettled([sibling, queued]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(transport).toHaveBeenCalledTimes(2);
+    held.resolve(unauthorized());
+    await vi.advanceTimersByTimeAsync(100);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(transport).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(2000);
+    await expect(settled).resolves.toStrictEqual([
+      { status: 'fulfilled', value: activity },
+      { status: 'fulfilled', value: undefined },
+    ]);
+    expect(transport.mock.calls.map(([, init]) => new Headers(init?.headers).get('authorization'))).toStrictEqual([
+      'Bearer first',
+      'Bearer first',
+      'Bearer renewed',
+      'Bearer renewed',
+    ]);
+  });
+
+  it('cancels a queued read without dispatching it when quota resets', async () => {
     expect.assertions(2);
     transport.mockResolvedValueOnce(Response.json(activity, { headers: { 'retry-after': '30' } }));
     await TraktService.activity();
@@ -351,7 +387,7 @@ describe('opt-in Trakt reads', () => {
     expect(transport).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['watching', 'legacy'])('aborts underlying v1 %s while reading the body', async mode => {
+  it.each(['watching', 'legacy'])('aborts underlying %s read while reading the body', async mode => {
     expect.assertions(2);
     await useAuthSettingsStore().setAuth({ trakt: { access_token: 'legacy', refresh_token: 'old', expires: Date.now() + 3600000 } });
     const controller = new AbortController();
@@ -360,7 +396,7 @@ describe('opt-in Trakt reads', () => {
     transport.mockImplementationOnce(async (input, init) => {
       const { signal } = new Request(input, init);
       const response = Response.json(activity);
-      vi.spyOn(response, mode === 'watching' ? 'text' : 'json').mockImplementationOnce(() => {
+      vi.spyOn(response, 'text').mockImplementationOnce(() => {
         started.resolve(signal);
         signal.addEventListener('abort', () => gate.reject(new DOMException('Aborted', 'AbortError')), { once: true });
         return gate.promise;
@@ -399,8 +435,6 @@ describe('opt-in Trakt reads', () => {
     };
     beforeEach(() => {
       vi.stubEnv('TZ', 'UTC');
-      vi.stubEnv('VITE_TRAKT_V2_ACTIVITY', 'false');
-      vi.stubEnv('VITE_TRAKT_V2_CALENDAR', 'true');
     });
 
     it.each([
@@ -421,18 +455,20 @@ describe('opt-in Trakt reads', () => {
       expect(new Headers(init?.headers).get('authorization')).toBe('Bearer first');
     });
 
-    it.each(['disabled', 'legacy', 'staging'] as const)('keeps %s reads on v1', async mode => {
-      expect.assertions(2);
-      const configure = {
-        disabled: async () => vi.stubEnv('VITE_TRAKT_V2_CALENDAR', 'false'),
-        staging: async () => vi.spyOn(TraktService, 'isStaging', 'get').mockReturnValue(true),
-        legacy: async () =>
-          useAuthSettingsStore().setAuth({ trakt: { access_token: 'legacy', refresh_token: 'old', expires: Date.now() + 3600000 } }),
-      };
-      await configure[mode]();
-      transport.mockResolvedValueOnce(Response.json({}, { status: 503 }));
-      await expect(TraktService.calendar(query)).rejects.toBeInstanceOf(TraktApiResponseError);
-      expect(transport).toHaveBeenCalledTimes(1);
+    it('replaces a cached day only after a successful forced refresh', async () => {
+      expect.assertions(7);
+      transport
+        .mockResolvedValueOnce(Response.json([show]))
+        .mockResolvedValueOnce(Response.json({}, { status: 503 }))
+        .mockResolvedValueOnce(Response.json([]));
+      const refresh = () => TraktService.calendar(query, 'shows', undefined, { force: true });
+      await expect(TraktService.calendar(query)).resolves.toStrictEqual([show]);
+      await expect(refresh()).rejects.toBeInstanceOf(HttpError);
+      expect(transport.mock.calls[1][1]?.cache).toBe('no-store');
+      await expect(TraktService.calendar(query)).resolves.toStrictEqual([show]);
+      await expect(refresh()).resolves.toStrictEqual([]);
+      await expect(TraktService.calendar(query)).resolves.toStrictEqual([]);
+      expect(transport).toHaveBeenCalledTimes(3);
     });
 
     it('widens only the airing window and keeps captured arguments through dynamic loading', async () => {
@@ -509,6 +545,37 @@ describe('opt-in Trakt reads', () => {
       await expect(TraktService.calendar(query)).resolves.toStrictEqual([show]);
       await expect(TraktService.calendar(query)).resolves.toStrictEqual([]);
       expect(transport).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['same', 'other'])('rejects a stale page after a forced refresh in the %s view', async view => {
+      expect.assertions(4);
+      const other = new ProfileClients(account);
+      const held = Promise.withResolvers<Response>();
+      const started = Promise.withResolvers<void>();
+      try {
+        await other.trakt.importAuthentication(grant(account));
+        transport
+          .mockImplementationOnce(() => {
+            started.resolve();
+            return held.promise;
+          })
+          .mockResolvedValueOnce(Response.json([show]));
+        const earlier = Promise.allSettled([TraktService.calendar(query)]);
+        await started.promise;
+        const refresh =
+          view === 'same'
+            ? TraktService.calendar(query, 'shows', undefined, { force: true })
+            : other.calendar.read('shows', query, undefined, async () => [show], true);
+        await vi.advanceTimersByTimeAsync(10);
+        held.resolve(Response.json([]));
+        await expect(refresh).resolves.toStrictEqual([show]);
+        await expect(earlier).resolves.toMatchObject([{ status: 'rejected', reason: { name: 'AbortError' } }]);
+        await expect(TraktService.calendar(query)).resolves.toStrictEqual([show]);
+        expect(transport).toHaveBeenCalledTimes(view === 'same' ? 2 : 1);
+      } finally {
+        held.resolve(Response.json([]));
+        other.close();
+      }
     });
 
     it('discards a delayed response after eviction from another view', async () => {
@@ -683,11 +750,11 @@ describe('opt-in Trakt reads', () => {
       expect(count).toBe(2);
     });
 
-    it.each(['true', 'false'])('permits signed-out clears with calendar v2 set to %s', async enabled => {
+    it('permits signed-out clears', async () => {
       expect.assertions(2);
-      vi.stubEnv('VITE_TRAKT_V2_CALENDAR', enabled);
+
       await useAuthSettingsStore().setCurrentUser('default');
-      await expect(TraktService.evict.calendar()).resolves.toBeDefined();
+      await expect(TraktService.evict.calendar()).resolves.toBeUndefined();
       await expect(TraktService.evict.trakt()).resolves.toBeDefined();
     });
 
@@ -773,24 +840,22 @@ describe('opt-in Trakt reads', () => {
       episode: { title: null, season: 0, number: 1, ids: { trakt: 9 } },
     };
 
-    beforeEach(() => vi.stubEnv('VITE_TRAKT_V2_WATCHING', 'true'));
-
-    it.each([movie, episode])('returns the same $type and extended fields on both transports', async value => {
+    it.each([movie, episode])('returns the same $type and extended fields on repeated calls', async value => {
       expect.assertions(5);
       transport.mockImplementation(async () => Response.json(value));
-      vi.stubEnv('VITE_TRAKT_V2_WATCHING', 'false');
+
       await expect(TraktService.checkin.watching(account, true)).resolves.toStrictEqual(value);
-      vi.stubEnv('VITE_TRAKT_V2_WATCHING', 'true');
+
       await expect(TraktService.checkin.watching(account, true)).resolves.toStrictEqual(value);
       expect(transport).toHaveBeenCalledTimes(2);
       const [input, init] = transport.mock.calls[1];
-      expect(String(input)).toBe('https://api.trakt.tv/users/first/watching?extended=full');
+      expect(String(input)).toBe('https://api.trakt.tv/users/me/watching?extended=full');
       expect(init?.redirect).toBe('error');
     });
 
-    it('clears a 204 without trying v1 or reading a body, including when activity stays on v1', async () => {
+    it('clears a 204 without reading a body', async () => {
       expect.assertions(4);
-      vi.stubEnv('VITE_TRAKT_V2_ACTIVITY', 'false');
+
       transport.mockResolvedValueOnce(new Response(null, { status: 204 }));
       await expect(TraktService.checkin.watching('a b')).resolves.toBeUndefined();
       expect(transport).toHaveBeenCalledTimes(1);
@@ -811,11 +876,11 @@ describe('opt-in Trakt reads', () => {
       { ...movie, expires_at: '2026-12-27T00:00:00Z' },
       { ...movie, action: 'other' },
       null,
-    ])('rejects unusable check-in %# on both transports', async value => {
+    ])('rejects unusable check-in %# on successive reads', async value => {
       expect.assertions(3);
       transport.mockImplementation(async () => Response.json(value));
       await expect(TraktService.checkin.watching(account)).rejects.toBeInstanceOf(Error);
-      vi.stubEnv('VITE_TRAKT_V2_WATCHING', 'false');
+
       await expect(TraktService.checkin.watching(account)).rejects.toBeInstanceOf(Error);
       expect(transport).toHaveBeenCalledTimes(2);
     });
@@ -829,9 +894,9 @@ describe('opt-in Trakt reads', () => {
       expect(refresh).toHaveBeenCalledTimes(status === 401 ? 1 : 0);
     });
 
-    it.each(['true', 'false'])('keeps the previous check-in on a malformed episode and clears it only on 204, v2 %s', async enabled => {
+    it('keeps the previous check-in on a malformed episode and clears it only on 204', async () => {
       expect.assertions(4);
-      vi.stubEnv('VITE_TRAKT_V2_WATCHING', enabled);
+
       vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
       transport
         .mockResolvedValueOnce(Response.json(movie))

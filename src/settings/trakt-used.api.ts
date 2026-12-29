@@ -1,4 +1,3 @@
-import { calendars } from '@dvcol/trakt-http-client/api/calendar';
 import { checkin } from '@dvcol/trakt-http-client/api/checkin';
 import { episodes } from '@dvcol/trakt-http-client/api/episodes';
 import { minimalTraktApi } from '@dvcol/trakt-http-client/api/minimal';
@@ -14,7 +13,6 @@ export const traktUsedApi = {
   ...minimalTraktApi,
   users,
   sync,
-  calendars,
   search,
   shows,
   seasons,

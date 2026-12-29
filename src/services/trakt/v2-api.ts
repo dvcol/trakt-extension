@@ -2,7 +2,7 @@ import { createTraktApi, HttpError } from '@dvcol/trakt-v2';
 
 import { expired, type Grant } from './grant-store';
 import { renewRead } from './session-read';
-import { IncompleteGrant, projectGrant, providerSnapshot } from './v2-session';
+import { IncompleteGrant } from './v2-session';
 import { readViewingBody } from './viewing-body';
 
 import { readWriteReceipt } from './write-receipt';
@@ -12,38 +12,22 @@ import type { SubmitOnce } from './profile-write';
 import type { TraktHistoryGetQuery } from '@dvcol/trakt-http-client/models';
 import type { CalendarFeed, CalendarQuery, CalendarVariant } from '~/models/calendar.model';
 
+import type { useAuthSettingsStore } from '~/stores/settings/auth.store';
+
 import { activitySnapshot } from '~/models/activity.model';
 import { upNextPage, type UpNextPage } from '~/models/progress.model';
 import { watchingSnapshot } from '~/models/watching.model';
 
 import { ErrorService } from '~/services/error.service';
 import { traktClientSettings } from '~/settings/trakt.api';
-import { useAuthSettingsStore } from '~/stores/settings/auth.store';
 
 import { keepActiveView } from '~/utils/active-view';
 
 type ReadContext = { session: ReturnType<typeof useAuthSettingsStore>; renewed: boolean };
-type ReadResult<Result> = { data: Result } | { renewed: boolean };
-
 type ApiRequest<Result> = (client: ReturnType<typeof createTraktApi>) => Promise<Result>;
-type ReadOptions = Partial<ReadContext> & { decode?: (response: Response) => Promise<unknown> };
 
-/** Older callers choose their adapter before dispatch. A failed v2 read must never trigger a second v1 request. */
-async function read<Result>(
-  owner: ProfileClients,
-  signal: AbortSignal | undefined,
-  request: ApiRequest<Result>,
-  context?: ReadOptions,
-): Promise<ReadResult<Result>> {
-  const session = context?.session ?? useAuthSettingsStore();
-  const initial = session.auth?.trakt;
-  if (signal?.aborted || owner.signal.aborted || session.user !== owner.account || !session.isAuthenticated || !initial)
-    throw new DOMException('Session changed', 'AbortError');
-  let renewed = context?.renewed ?? false;
-  if (!providerSnapshot(initial)) return { renewed };
-  if (!renewed && expired(initial)) renewed = await renewRead(session, initial, signal, owner.signal);
-  if (!session.auth?.trakt || !projectGrant(session.auth.trakt)) return { renewed };
-  return { data: await requestApi(owner, signal, request, { ...context, session, renewed }) };
+function checkEndpoint(owner: ProfileClients) {
+  if (owner.trakt.isStaging) throw new Error('The v2 client requires the production API');
 }
 
 /** The managed transport only needs the active bearer. The host owns expiry and rotation. */
@@ -51,8 +35,9 @@ async function requestApi<Result>(
   owner: ProfileClients,
   signal: AbortSignal | undefined,
   request: ApiRequest<Result>,
-  context: ReadOptions & ReadContext,
+  context: ReadContext & { decode?: (response: Response) => Promise<unknown> },
 ): Promise<Result> {
+  checkEndpoint(owner);
   const auth = context.session;
   const current = keepActiveView(() => auth.sessionOwner(owner.signal));
 
@@ -90,11 +75,20 @@ async function requestApi<Result>(
       },
     },
     async fetch(input, init) {
-      // The token can change while either client waits for a slot.
+      // The SDK reserves quota after choosing the bearer. A sibling may have renewed while this GET waited.
       const grant = active();
-      if (new Headers(init?.headers).get('authorization') !== `Bearer ${grant.access_token}`) throw new DOMException('Grant changed', 'AbortError');
-      const response = await fetch(input, init);
-      if (response.status === 401) rejected = grant;
+      const headers = new Headers(init?.headers);
+      const rebound = headers.get('authorization') !== `Bearer ${grant.access_token}`;
+      if (rebound) {
+        if (init?.method !== 'GET' || expired(grant)) throw new DOMException('Grant changed', 'AbortError');
+        headers.set('authorization', `Bearer ${grant.access_token}`);
+      }
+      const response = await fetch(input, { ...init, headers });
+      if (response.status === 401) {
+        rejected = grant;
+        // The SDK compares against the original token and will skip its refresh hook for a replacement.
+        if (rebound && !renewed && current() && !signal?.aborted) renewed = await renewRead(auth, grant, signal, owner.signal);
+      }
       return response;
     },
   });
@@ -113,48 +107,74 @@ async function requestApi<Result>(
   }
 }
 
-function readActivity(owner: ProfileClients, signal?: AbortSignal) {
-  return read(owner, signal, async client => {
-    const response = await client.sync.lastActivities({ signal });
-    if (response.status !== 200) throw new Error('Unexpected Trakt activity status');
-    return activitySnapshot.parse(response.data);
-  });
+function readActivity(owner: ProfileClients, context: ReadContext, signal?: AbortSignal) {
+  return requestApi(
+    owner,
+    signal,
+    async client => {
+      const response = await client.sync.lastActivities({ signal, cache: 'no-store' });
+      if (response.status !== 200) throw new Error('Unexpected Trakt activity status');
+      return activitySnapshot.parse(response.data);
+    },
+    context,
+  );
 }
 
 /** An empty check-in clears the previous item. A malformed response must leave it untouched. */
-function readWatching(owner: ProfileClients, id: string, extended?: boolean, signal?: AbortSignal) {
-  return read(
+function readWatching(owner: ProfileClients, context: ReadContext, id: string, extended?: boolean, signal?: AbortSignal) {
+  return requestApi(
     owner,
     signal,
     async client => {
       const params = extended ? { extended: 'full' } : undefined;
-      const response = await client.users.watching(id, params, { signal, cache: 'no-store' });
+      const response = await client.users.watching(id === owner.account ? 'me' : id, params, { signal, cache: 'no-store' });
       if (response.status === 204) return;
       if (response.status !== 200) throw new Error('Unexpected Trakt watching status');
       return watchingSnapshot.parse(response.data);
     },
-    { decode: readViewingBody },
+    { ...context, decode: readViewingBody },
   );
 }
 
-function readCalendar(owner: ProfileClients, query: CalendarQuery, type: CalendarFeed, lifetime: AbortSignal, variant?: CalendarVariant) {
-  return read(owner, lifetime, client => {
-    if (lifetime.aborted) throw new DOMException('Calendar cancelled', 'AbortError');
-    return owner.calendar.read(type, query, variant, async signal => {
-      const params = query.extended ? { extended: query.extended } : undefined;
-      const endpoints = {
-        movies: client.calendars.movies,
-        shows: client.calendars.shows,
-        new: client.calendars.newShows,
-        premieres: client.calendars.seasonPremieres,
-        finales: client.calendars.finales,
-      };
-      const endpoint = endpoints[variant ?? type];
-      const response = await endpoint('my', query.start_date, query.days, params, { signal });
-      if (response.status !== 200 || !Array.isArray(response.data)) throw new Error('Invalid Trakt calendar response');
-      return response.data;
-    });
-  });
+type CalendarRead = {
+  owner: ProfileClients;
+  lifetime: AbortSignal;
+  context: ReadContext;
+  query: CalendarQuery;
+  type: CalendarFeed;
+  variant?: CalendarVariant;
+  force: boolean;
+};
+
+function readCalendar({ owner, lifetime, context, query, type, variant, force }: CalendarRead) {
+  return requestApi(
+    owner,
+    lifetime,
+    client => {
+      if (lifetime.aborted) throw new DOMException('Calendar cancelled', 'AbortError');
+      return owner.calendar.read(
+        type,
+        query,
+        variant,
+        async signal => {
+          const params = query.extended ? { extended: query.extended } : undefined;
+          const endpoints = {
+            movies: client.calendars.movies,
+            shows: client.calendars.shows,
+            new: client.calendars.newShows,
+            premieres: client.calendars.seasonPremieres,
+            finales: client.calendars.finales,
+          };
+          const endpoint = endpoints[variant ?? type];
+          const response = await endpoint('my', query.start_date, query.days, params, { signal, cache: 'no-store' });
+          if (response.status !== 200 || !Array.isArray(response.data)) throw new Error('Invalid Trakt calendar response');
+          return response.data;
+        },
+        force,
+      );
+    },
+    context,
+  );
 }
 
 /** Reject partial headers and non-decimal values before the snapshot schema checks ranges and page identity. */
@@ -175,7 +195,6 @@ function pagination(headers: Headers, requested: boolean) {
 }
 
 function readUpNext(owner: ProfileClients, signal: AbortSignal, context: ReadContext) {
-  if (owner.trakt.isStaging) throw new Error('Up Next requires the production API');
   return requestApi(
     owner,
     signal,
@@ -212,8 +231,8 @@ function readUpNext(owner: ProfileClients, signal: AbortSignal, context: ReadCon
   );
 }
 
-function readHistory(owner: ProfileClients, query: TraktHistoryGetQuery, signal: AbortSignal, context: ReadContext): Promise<ReadResult<unknown>> {
-  return read(
+function readHistory(owner: ProfileClients, query: TraktHistoryGetQuery, signal: AbortSignal, context: ReadContext): Promise<unknown> {
+  return requestApi(
     owner,
     signal,
     async client => {
@@ -224,7 +243,19 @@ function readHistory(owner: ProfileClients, query: TraktHistoryGetQuery, signal:
         page: query.pagination?.page,
         limit: query.pagination?.limit,
       };
-      const response = await client.users.historyAll('me', params, { signal, cache: 'no-store' }).catch((error: unknown) => {
+      const options = { signal, cache: 'no-store' } as const;
+      const load = () => {
+        if (query.id !== undefined) {
+          if (!query.type || !query.id.trim()) throw new Error('Incomplete History filter');
+          // Keep the raw page until the store has checked for conflicting and repeated play IDs.
+          return client.users.historyTypedItem('me', query.type, query.id, params, options);
+        }
+        if (!query.type) return client.users.historyAll('me', params, options);
+        if (query.type === 'seasons') throw new Error('Season history requires a season ID');
+        const byType = { movies: client.users.historyMovies, episodes: client.users.historyEpisodes, shows: client.users.historyShows };
+        return byType[query.type]('me', params, options);
+      };
+      const response = await load().catch((error: unknown) => {
         // The v2 transport does not emit v1 call events. Keep only the status, never the response or the query.
         if (!signal.aborted && !owner.signal.aborted) {
           if (error instanceof HttpError && error.response.status !== 401) {
@@ -242,6 +273,7 @@ function readHistory(owner: ProfileClients, query: TraktHistoryGetQuery, signal:
 
 /** A selected viewing has exactly one attempt. Reconciliation belongs to a subsequent read. */
 async function postRemoval(owner: ProfileClients, token: string, id: string, signal: AbortSignal, submit: SubmitOnce): Promise<unknown> {
+  checkEndpoint(owner);
   const client = createTraktApi({
     clientId: traktClientSettings.client_id,
     limits: await owner.trakt.limits(),
@@ -260,4 +292,4 @@ async function postRemoval(owner: ProfileClients, token: string, id: string, sig
   return response.data;
 }
 
-export { postRemoval, readActivity, readWatching, readCalendar, readHistory, readUpNext, type ReadContext, type ReadResult };
+export { postRemoval, readActivity, readWatching, readCalendar, readHistory, readUpNext, type ReadContext };
