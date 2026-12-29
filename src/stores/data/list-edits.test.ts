@@ -162,7 +162,7 @@ describe('list write confirmation', () => {
     const store = useListStore();
     const pending = store.addToOrRemoveFromList({ ...action, remove: true });
     await expect(store.addToOrRemoveFromList({ ...action, itemIds: [first, second] })).resolves.toBe('partial');
-    expect(add.watchlist).toHaveBeenCalledWith({ movies: [{ ids: second }] });
+    expect(add.watchlist).toHaveBeenCalledWith({ movies: [{ ids: second }] }, expect.any(Function));
     expect(notify.warning).toHaveBeenCalledWith('list_busy');
     expect(notify.success).not.toHaveBeenCalled();
     held.resolve(deleted);
@@ -178,7 +178,7 @@ describe('list write confirmation', () => {
     const store = useListStore();
     const pending = store.addToOrRemoveFromList(action);
     await store.addToOrRemoveFromList({ ...action, itemIds: [first, second] });
-    expect(add.watchlist).toHaveBeenNthCalledWith(2, { movies: [{ ids: second }] });
+    expect(add.watchlist).toHaveBeenNthCalledWith(2, { movies: [{ ids: second }] }, expect.any(Function));
     expect(member(42)).toBeUndefined();
     expect(member(77)).toBeTruthy();
     await store.addToOrRemoveFromList(action);
@@ -220,7 +220,7 @@ describe('list write confirmation', () => {
     const store = useListStore();
     const status = await store.addToOrRemoveFromList({ ...action, remove: removeItem, itemIds: [first, second, first] });
     expect(status).toBe('partial');
-    expect(endpoint).toHaveBeenCalledWith({ movies: [{ ids: first }, { ids: second }] });
+    expect(endpoint).toHaveBeenCalledWith({ movies: [{ ids: first }, { ids: second }] }, expect.any(Function));
     expect(read.watchlist).toHaveBeenCalledWith({ pagination: { page: 1, limit: 100 } }, true, expect.any(AbortSignal));
     expect(member(42)).toBe(!removeItem);
     expect(member(77)).toBeUndefined();

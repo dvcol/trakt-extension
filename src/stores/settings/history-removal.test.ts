@@ -2,6 +2,7 @@ import { HttpError, RateLimit } from '@dvcol/trakt-v2';
 import { createPinia, disposePinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { ref } from 'vue';
 import { ZodError } from 'zod';
 
 import { useAuthSettingsStore } from './auth.store';
@@ -14,6 +15,7 @@ import { ErrorService } from '~/services/error.service';
 import { NotificationService } from '~/services/notification.service';
 import { SnapshotInvalidated } from '~/services/trakt/profile-snapshots';
 import { TraktService } from '~/services/trakt.service';
+import { useHistoryRemoval } from '~/stores/composable/use-history-removal';
 import { useProgressStore } from '~/stores/data/progress.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
 
@@ -22,6 +24,7 @@ const transport = vi.hoisted(() => {
   vi.stubGlobal('fetch', request);
   return request;
 });
+vi.mock('~/utils/i18n.utils', () => ({ useI18n: () => (key: string) => key }));
 vi.mock('~/services/logger.service', () => ({ Logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('~/services/notification.service', () => ({ NotificationService: { error: vi.fn() } }));
 vi.mock('~/stores/data/simkl.store', () => ({ useSimklStore: () => ({}) }));
@@ -91,10 +94,36 @@ describe('single-viewing removal', () => {
     expect(transport).not.toHaveBeenCalled();
   });
 
+  it('drops a queued single-play removal after the History view resets', async () => {
+    expect.assertions(5);
+    const play = { type: 'movie', movie: MOVIE, id: '9007199254740993', watched_at: '2026-03-01T04:05:06Z' } as const;
+    const history = ref([play]);
+    const reload = vi.fn();
+    const refresh = vi.fn();
+    const view = useHistoryRemoval({ filtered: history, history, loading: ref(false), failed: ref(false), authenticated: ref(true), reload });
+    const held = deferred<void>();
+    const reserve = vi.spyOn(RateLimit.prototype, 'reserve').mockReturnValueOnce(held.promise);
+    transport.mockResolvedValueOnce(success());
+    const edit = view.removeViewing(play, refresh);
+    try {
+      await vi.dynamicImportSettled();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(view.removing.value).toBe(play.id);
+      expect(reserve).toHaveBeenCalledTimes(1);
+    } finally {
+      view.cancel();
+      held.resolve();
+      await edit;
+    }
+    expect(transport).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
   it('keeps an explicit whole-title operation separate', async () => {
     expect.assertions(2);
     transport.mockResolvedValueOnce(success());
-    const movies = [{ ids: MOVIE.ids }];
+    const movies = [{ ids: { trakt: MOVIE.ids.trakt } }];
     await TraktService.remove.history({ movies });
     expect(transport).toHaveBeenCalledTimes(1);
     expect(transport.mock.calls[0][1]?.body).toBe(JSON.stringify({ movies }));

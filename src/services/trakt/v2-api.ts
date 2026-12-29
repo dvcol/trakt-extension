@@ -9,9 +9,9 @@ import { parseLibraryBody, readLibraryBody, readViewingBody } from './viewing-bo
 import { readWriteReceipt } from './write-receipt';
 
 import type { ProfileClients } from './profile-clients';
-import type { WriteContext } from './profile-write';
+import type { ListPayload, ListPost, WriteContext } from './profile-write';
 import type { TraktHistoryGetQuery } from '@dvcol/trakt-http-client/models';
-import type { Trakt } from '@dvcol/trakt-v2';
+import type { HistoryTitles, Trakt } from '@dvcol/trakt-v2';
 import type { CalendarFeed, CalendarQuery, CalendarVariant } from '~/models/calendar.model';
 import type { RatingEdit } from '~/models/rating-edit.model';
 
@@ -443,6 +443,48 @@ async function postRemoval(owner: ProfileClients, context: WriteContext, id: str
   return response.data;
 }
 
+/** Narrow the group without rebuilding the request. The SDK rejects extra filters and duplicate IDs. */
+function isTitleGroup(payload: ListPayload): payload is HistoryTitles {
+  const entries = Object.entries(payload);
+  return entries.length === 1 && ['movies', 'shows', 'seasons', 'episodes'].includes(entries[0][0]) && Array.isArray(entries[0][1]);
+}
+
+/** Route one list edit. Owner and list identifiers belong in the path only. */
+async function writeList(owner: ProfileClients, context: WriteContext, change: ListPost): Promise<unknown> {
+  const { sync, history, users } = await writeApi(owner, context, fetchTrakt);
+  const options = { cache: 'no-store' } as const;
+  const add = change.operation === 'add';
+  function send() {
+    const { resource, payload } = change;
+    switch (resource) {
+      case 'list': {
+        const { id, list_id: listId, ...body } = payload;
+        if (!id.trim() || !listId.trim()) throw new TypeError('Missing list address');
+        if (add) return users.listsListAdd(id, listId, body, options);
+        return users.listsListRemove(id, listId, body, options);
+      }
+      case 'history':
+        if (add) return history.add(payload, options);
+        if (!isTitleGroup(payload)) throw new TypeError('Expected one History title group');
+        return history.removeTitles(payload);
+      case 'watchlist':
+        if (add) return sync.watchlistAdd(payload, options);
+        return sync.watchlistRemove(payload, options);
+      case 'collection':
+        if (add) return sync.collectionAdd(payload, options);
+        return sync.collectionRemove(payload, options);
+      case 'favorites':
+        if (add) return sync.favoritesAdd(payload, options);
+        return sync.favoritesRemove(payload, options);
+      default:
+        throw new TypeError('Unexpected list edit');
+    }
+  }
+  const response = await send();
+  if (response.status !== 200 && !(add && response.status === 201)) throw new Error('Unexpected Trakt list status');
+  return response.data;
+}
+
 /** An edit requires a complete receipt for the selected operation. */
 async function postRating(owner: ProfileClients, context: WriteContext, action: RatingEdit['action']): Promise<unknown> {
   const { sync } = await writeApi(owner, context, fetchTrakt);
@@ -458,6 +500,7 @@ async function postRating(owner: ProfileClients, context: WriteContext, action: 
 }
 
 export {
+  writeList,
   postRating,
   postRemoval,
   readActivity,

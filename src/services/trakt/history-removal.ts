@@ -18,11 +18,12 @@ async function invalidate(owner: ProfileClients) {
 }
 
 /** Renewal is only safe before sending. Never replay a write after dispatch. */
-export async function removeViewing(owner: ProfileClients, payload: unknown) {
+export async function removeViewing(owner: ProfileClients, payload: unknown, currentEdit?: () => boolean) {
   const {
     ids: [id],
   } = singleViewing.parse(payload);
   return writeOnce(owner, {
+    currentEdit,
     invalidate,
     async dispatch(context) {
       const { postRemoval } = await import('./v2-api');
