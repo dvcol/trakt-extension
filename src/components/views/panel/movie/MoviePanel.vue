@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { deCapitalise } from '@dvcol/common-utils/common/string';
 import { NFlex } from 'naive-ui';
-import { computed, onMounted, onScopeDispose, toRefs, watch } from 'vue';
+import { computed, onMounted, toRefs, watch } from 'vue';
 
 import { useRoute } from 'vue-router';
 
@@ -12,10 +12,11 @@ import {
   PanelButtonsOption,
   type PanelButtonsOptions,
 } from '~/components/common/panel/use-panel-buttons';
+import { usePanelLists } from '~/components/common/panel/use-panel-lists';
 import MoviePanelButtons from '~/components/views/panel/movie/MoviePanelButtons.vue';
 import MoviePanelDetails from '~/components/views/panel/movie/MoviePanelDetails.vue';
 import MoviePanelOverview from '~/components/views/panel/movie/MoviePanelOverview.vue';
-import { type ListEntity, ListType } from '~/models/list.model';
+import { type ListEntity, ListType, listKey } from '~/models/list.model';
 import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
 import { ResolveExternalLinks } from '~/settings/external.links';
@@ -31,7 +32,6 @@ import { useListStore } from '~/stores/data/list.store';
 import { useListsStoreRefs } from '~/stores/data/lists.store';
 import { useMovieStore, useMovieStoreRefs } from '~/stores/data/movie.store';
 import { useWatchingStoreRefs } from '~/stores/data/watching.store';
-import { useExtensionSettingsStoreRefs } from '~/stores/settings/extension.store';
 import { parseInstant } from '~/utils/date.utils';
 import { useI18n } from '~/utils/i18n.utils';
 
@@ -81,24 +81,15 @@ const collected = computed(() => {
 const collectedDate = computed(() => parseInstant(collected.value?.collected_at));
 
 const { myLists } = useListsStoreRefs();
-const {
-  isListTypeLoading,
-  isItemInList,
-  isItemListLoading,
-  addToOrRemoveFromList,
-  fetchAll,
-} = useListStore();
-
-const { loadLists, loadListsPageSize } = useExtensionSettingsStoreRefs();
-
-const shouldFetchLists = computed(() => {
-  if (!myLists.value?.length) return false;
-  return loadLists.value;
-});
+const { isListTypeLoading, isItemInList, isItemListLoading, addToOrRemoveFromList } =
+  useListStore();
 
 const listLoading = computed(
   () =>
-    isListTypeLoading(ListType.Watchlist).value || isListTypeLoading(ListType.List).value,
+    isListTypeLoading(ListType.Watchlist).value ||
+    isListTypeLoading(ListType.Favorites).value ||
+    isListTypeLoading(ListType.List).value ||
+    isListTypeLoading(ListType.Collaboration).value,
 );
 
 const collectionLoading = computed(() => {
@@ -124,8 +115,8 @@ const watchedLoading = computed(() => {
 const activeLists = computed(() => {
   if (movieId?.value === undefined) return;
   return myLists.value
-    ?.filter(list => isItemInList(list.id, 'movie', movieId.value))
-    .map(list => list.id);
+    ?.filter(list => isItemInList(listKey(list), 'movie', movieId.value))
+    .map(listKey);
 });
 
 const { panelDirty } = useAppStateStoreRefs();
@@ -133,7 +124,7 @@ const { panelDirty } = useAppStateStoreRefs();
 const onListUpdate = async (value: ListEntity['id'], remove: boolean) => {
   if (!movie.value?.ids) return;
 
-  const _list = myLists.value.find(list => list.id === value);
+  const _list = myLists.value.find(list => listKey(list) === value);
   if (!_list) return;
 
   try {
@@ -235,28 +226,14 @@ const onCheckin = async (_cancel: boolean) => {
 };
 
 const route = useRoute();
-const listReads = new AbortController();
-onScopeDispose(() => listReads.abort());
 onMounted(() => {
   const force = route.query.force === 'true';
+  usePanelLists(force);
   watch(movieId, id => fetchMovie(id, force), { immediate: true });
   fetchMovieWatched(force).catch(() => Logger.warn('Unable to refresh watched movies'));
   fetchMovieCollected(force).catch(() =>
     Logger.warn('Unable to refresh collected movies'),
   );
-
-  if (shouldFetchLists.value) {
-    fetchAll(
-      myLists.value.filter(_active =>
-        loadLists.value?.find(_list => _list.id === _active.id),
-      ),
-      {
-        limit: loadListsPageSize.value,
-        signal: listReads.signal,
-      },
-      force,
-    ).catch(() => Logger.warn('Unable to prefetch movie lists'));
-  }
 });
 </script>
 

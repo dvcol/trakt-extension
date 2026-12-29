@@ -5,7 +5,13 @@ import { expired, type Grant } from './grant-store';
 import { useAuthSettingsStore } from '~/stores/settings/auth.store';
 import { keepActiveView } from '~/utils/active-view';
 
+/** A private user can deny a valid viewer access to their lists. Rotating that viewer’s grant cannot change the permissions. */
+export function isPrivateUserDenial(error: unknown) {
+  return error instanceof TraktApiResponseError && error.response.status === 401 && error.response.headers.get('X-Private-User') === 'true';
+}
+
 function isSessionRejection(error: unknown) {
+  if (isPrivateUserDenial(error)) return false;
   return error instanceof TraktExpiredTokenError || (error instanceof TraktApiResponseError && error.response.status === 401);
 }
 

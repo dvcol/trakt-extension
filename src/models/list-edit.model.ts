@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { ListType, canFavorite, type AddOrRemoveListQuery } from './list.model';
+import { ListType, canFavorite, isNamedList, listAddress, type AddOrRemoveListQuery } from './list.model';
 
 const id = z.int().positive();
 const rejected = z.looseObject({ ids: z.looseObject({ trakt: id }) });
@@ -20,13 +20,11 @@ export function prepareListEdit({ list, itemType, itemIds, remove = false, date 
   const distinct = new Set(targets.map(ids => id.parse(ids.trakt)));
   if (!distinct.size) throw new Error('Empty list selection');
   if (list.type === ListType.Favorites && !canFavorite(itemType)) throw new Error('Invalid favorite type');
-  const owner = list.owner?.username;
-  if (list.type === ListType.List || list.type === ListType.Collaboration) {
-    if (!owner?.trim() || !String(list.id ?? '').trim()) throw new Error('Missing list address');
-  }
+  if (isNamedList(list)) listAddress(list);
+  const { owner } = list;
   const timestamp = date === undefined || remove ? undefined : new Date(date).toISOString();
   return {
-    list: { ...list, owner: owner ? { username: owner } : undefined },
+    list: { ...list, owner: owner ? { username: owner.username, ids: owner.ids && { slug: owner.ids.slug } } : undefined },
     itemType,
     targets: Array.from(distinct, trakt => ({ trakt })),
     remove,

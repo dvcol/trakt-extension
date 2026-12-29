@@ -1,14 +1,16 @@
+import { TraktApiResponseError } from '@dvcol/trakt-http-client/models';
 import { computed, reactive, ref, shallowReactive, shallowRef, type Ref } from 'vue';
 
 import type { AnyList, ListEntity, ListTypes } from '~/models/list.model';
 import type { StorePagination } from '~/models/pagination.model';
 import type { PersonalListItem } from '~/models/personal-page.model';
 
-import { ListType } from '~/models/list.model';
+import { ListType, listKey, listAddress } from '~/models/list.model';
 import { matchesListPage } from '~/models/personal-page.model';
 import { ErrorService } from '~/services/error.service';
 import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
+import { isPrivateUserDenial } from '~/services/trakt/session-read';
 import { TraktService } from '~/services/trakt.service';
 import { useActivityStore } from '~/stores/data/activity.store';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
@@ -22,11 +24,11 @@ type ReadOptions = { force?: boolean } & ({ updateState?: true; signal?: never }
 type ListSource = {
   activeList: Ref<ListEntity>;
   pageSize: Ref<number>;
+  denied: (list: ListEntity) => void;
   record: (snapshot: { list: ListEntity; rows: PersonalListItem[]; complete: boolean; merge: boolean }) => void;
 };
 type PageQuery = {
   list: ListEntity;
-  user: string;
   page: number;
   limit: number;
   force: boolean;
@@ -43,7 +45,7 @@ type Pending = {
 const READ_TIMEOUT = 15_000;
 const PLACEHOLDER_DELAY = 1000;
 
-function fetchPage({ list, user, page, limit, force }: PageRequest, signal: AbortSignal) {
+function fetchPage({ list, page, limit, force }: PageRequest, signal: AbortSignal) {
   const pagination = { page, limit };
   if (list.type === ListType.Watchlist) return TraktService.watchlist({ pagination }, force, signal);
   if (list.type === ListType.Favorites) return TraktService.favorites({ pagination }, force, signal);
@@ -51,11 +53,11 @@ function fetchPage({ list, user, page, limit, force }: PageRequest, signal: Abor
     const query = { pagination, type: list.scope };
     return TraktService.collection(query, force, signal);
   }
-  return TraktService.list({ pagination, id: user, list_id: String(list.id) }, force, signal);
+  return TraktService.list({ pagination, ...listAddress(list) }, force, signal);
 }
 
 /** Keep the visible page independent from membership lookups in details panels. */
-export function useListPages({ activeList, pageSize, record }: ListSource) {
+export function useListPages({ activeList, pageSize, record, denied }: ListSource) {
   const { user, isAuthenticated } = useAuthSettingsStoreRefs();
   const { evicted } = useActivityStore();
   const rows = ref<PersonalListItem[]>([]);
@@ -167,6 +169,11 @@ export function useListPages({ activeList, pageSize, record }: ListSource) {
       return true;
     } catch (error) {
       if (controller.signal.aborted) return request.replacement ?? false;
+      const deniedAccess = isPrivateUserDenial(error) || (error instanceof TraktApiResponseError && [403, 404].includes(error.response.status));
+      if (list.type === ListType.Collaboration && deniedAccess) {
+        forget(list);
+        denied(list);
+      }
       if (current()) failed.value = true;
       const dictionary = errors[list.type] ?? {};
       dictionary[key] = ErrorCount.fromDictionary(dictionary, key, error);
@@ -209,7 +216,21 @@ export function useListPages({ activeList, pageSize, record }: ListSource) {
     return next;
   }
 
-  const listIdentity = (list: ListEntity) => JSON.stringify([user.value, list.type, String(list.id), list.owner?.username, list.scope]);
+  const listIdentity = (list: ListEntity) => JSON.stringify([user.value, listKey(list), list.scope]);
+
+  function forget(list: ListEntity) {
+    const identity = listIdentity(list);
+    pending.forEach(({ request }) => {
+      if (request.identity === identity) request.controller.abort();
+    });
+    refreshes.delete(identity);
+    if (selection?.identity !== identity) return;
+    detach();
+    rows.value = [];
+    pagination.value = {};
+    failed.value = true;
+  }
+
   async function fetchListItems(
     { page = 1, limit = pageSize.value, list = activeList.value }: ListQuery = {},
     { updateState = true, force = false, signal }: ReadOptions = {},
@@ -222,8 +243,8 @@ export function useListPages({ activeList, pageSize, record }: ListSource) {
     /** A refresh can leave stale cache entries for other page sizes and later pages. */
     const refresh = refreshes.get(identity);
     const fresh = refresh !== undefined && (requested > 1 || refresh.limit !== limit);
-    const reload = force || fresh || (updateState && !replacing && failed.value);
-    const query = { key, identity, list, page: requested, limit, user: user.value, force: reload };
+    const reload = list.type === ListType.Collaboration || force || fresh || (updateState && !replacing && failed.value);
+    const query = { key, identity, list, page: requested, limit, force: reload };
     if (!updateState) return subscribe(requestPage(query), signal);
     const current = foreground.value;
     if (current?.request.key === key && !current.request.controller.signal.aborted) return requestPage(query).task;
@@ -278,7 +299,7 @@ export function useListPages({ activeList, pageSize, record }: ListSource) {
   }
 
   const busy = (match: (list: ListEntity) => boolean) => Array.from(pending.values()).some(entry => match(entry.request.list));
-  const isListLoading = (id: ListEntity['id']) => computed(() => busy(list => String(list.id) === String(id)));
+  const isListLoading = (id: ListEntity['id']) => computed(() => busy(list => listKey(list) === String(id)));
   const readingType = (type: ListTypes) => busy(list => list.type === type);
   const loading = computed(() => Boolean(foreground.value));
   return {
@@ -294,6 +315,7 @@ export function useListPages({ activeList, pageSize, record }: ListSource) {
     fetchAll,
     refreshList,
     reconcileEdit,
+    forget,
     reset,
     dispose,
   };

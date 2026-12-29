@@ -29,7 +29,11 @@ const collectedShow = z
   .object({ last_collected_at: addedAt, show: showSummary })
   .transform(row => ({ ...row, type: 'show' as const, id: row.show.ids.trakt }));
 
-const list = z.object({ ids, name: z.string().min(1), user: z.object({ username: z.string().min(1) }) });
+const list = z.object({
+  ids,
+  name: z.string().min(1),
+  user: z.object({ username: z.string().trim().min(1), ids: z.object({ slug: z.string().trim().min(1) }).optional() }),
+});
 const score = z.object({ rating: z.literal([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]), rated_at: date });
 const rating = z.discriminatedUnion('type', [
   score.extend({ type: z.literal('movie'), movie: media }),

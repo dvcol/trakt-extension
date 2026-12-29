@@ -261,6 +261,16 @@ describe('personal page recovery', () => {
     expect(store.searchResults[0].movie?.title).toBe('Amber');
   });
 
+  it('#201 preserves the viewer session on a private owner denial', async () => {
+    expect.assertions(4);
+    const renew = vi.spyOn(TraktService, 'renewGrant');
+    transport.mockResolvedValueOnce(Response.json({}, { status: 401, headers: { 'X-Private-User': 'true' } }));
+    await expect(TraktService.list({ id: 'owner', list_id: '42' })).rejects.toMatchObject({ response: { status: 401 } });
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(renew).not.toHaveBeenCalled();
+    expect(useAuthSettingsStore().isAuthenticated).toBeTruthy();
+  });
+
   it('#203 never renews a profile for a rejected public search', async () => {
     expect.assertions(6);
     const store = useSearchStore();

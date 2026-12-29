@@ -5,7 +5,12 @@ import { NIcon, NSelect, NSwitch, type SelectOption } from 'naive-ui';
 import { type Component, computed, h, onBeforeMount, ref, watch } from 'vue';
 
 import SettingsFormItem from '~/components/views/settings/SettingsFormItem.vue';
-import { type ListEntity, ListType } from '~/models/list.model';
+import {
+  type ListEntity,
+  listKey,
+  listLabel,
+  matchesListPreference,
+} from '~/models/list.model';
 import { loadingHysteresisOptions } from '~/models/loading-hysteresis.model';
 import { NavbarPosition } from '~/models/navbar-position.model';
 import { pageSizeOptions, pageSizeOptionsWithZero } from '~/models/page-size.model';
@@ -50,17 +55,22 @@ const { getIcon, fetchLists } = useListsStore();
 const { myLists, listsLoading } = useListsStoreRefs();
 
 const selectedLists = computed({
-  get: () => loadLists.value.map(({ id }) => id),
+  get: () =>
+    myLists.value
+      .filter(list =>
+        loadLists.value.some(preference => matchesListPreference(preference, list)),
+      )
+      .map(listKey),
   set: selected => {
-    loadLists.value = myLists.value.filter(({ id }) => selected.includes(id));
+    loadLists.value = myLists.value.filter(list => selected.includes(listKey(list)));
   },
 });
 
 type ListOption = SelectOption & { source: ListEntity; icon: Component };
 const listOptions = computed<ListOption[]>(() =>
-  myLists.value.map((list, i) => ({
-    label: list.type === ListType.List ? list.name : i18n(list.name, 'list'),
-    value: list.id,
+  myLists.value.map(list => ({
+    label: listLabel(list) ?? i18n(list.name, 'list'),
+    value: listKey(list),
     source: list,
     icon: getIcon(list),
   })),

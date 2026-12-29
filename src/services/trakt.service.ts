@@ -515,12 +515,13 @@ export class TraktService {
     });
   }
 
-  static async lists(userId: string, collaboration?: boolean) {
+  static async lists(userId: string, collaboration?: boolean, force?: boolean) {
     const query = { id: userId };
     const response = await TraktService.readPersonal({
       source: collaboration ? 'collaborations' : 'lists',
       query,
       schema: lists,
+      force,
       request: (client, options) => (collaboration ? client.users.lists.collaborations(query, options) : client.users.lists.get(query, options)),
     });
     return response.data;
@@ -759,7 +760,8 @@ export class TraktService {
 
   static add = {
     watchlist: (payload: ListPayload) => postList(TraktService.profile, { resource: 'watchlist', operation: 'add', payload }),
-    list: (payload: PersonalListPayload) => postList(TraktService.profile, { resource: 'list', operation: 'add', payload }),
+    list: (payload: PersonalListPayload, current?: () => boolean) =>
+      postList(TraktService.profile, { resource: 'list', operation: 'add', payload }, current),
     history: (payload: ListPayload) => postList(TraktService.profile, { resource: 'history', operation: 'add', payload }),
     collection: (payload: ListPayload) => postList(TraktService.profile, { resource: 'collection', operation: 'add', payload }),
     favorites: (payload: ListPayload) => postList(TraktService.profile, { resource: 'favorites', operation: 'add', payload }),
@@ -767,7 +769,8 @@ export class TraktService {
 
   static remove = {
     watchlist: (payload: ListPayload) => postList(TraktService.profile, { resource: 'watchlist', operation: 'remove', payload }),
-    list: (payload: PersonalListPayload) => postList(TraktService.profile, { resource: 'list', operation: 'remove', payload }),
+    list: (payload: PersonalListPayload, current?: () => boolean) =>
+      postList(TraktService.profile, { resource: 'list', operation: 'remove', payload }, current),
     async history(payload: ListPayload | { ids: number[] } | { ids: [HistoryId] }) {
       if ('ids' in payload)
         return removeViewing(TraktService.profile, payload, import.meta.env.VITE_TRAKT_V2_HISTORY === 'true' && !TraktService.isStaging);

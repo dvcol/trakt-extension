@@ -16,7 +16,8 @@ import IconGridEmpty from '~/components/icons/IconGridEmpty.vue';
 import IconListEmpty from '~/components/icons/IconListEmpty.vue';
 import IconPlay from '~/components/icons/IconPlay.vue';
 import IconPlayFilled from '~/components/icons/IconPlayFilled.vue';
-import { type ListEntity, ListType } from '~/models/list.model';
+import { type ListEntity, listKey, listLabel } from '~/models/list.model';
+import { useListStore } from '~/stores/data/list.store';
 import { useListsStore, useListsStoreRefs } from '~/stores/data/lists.store';
 import { useI18n } from '~/utils/i18n.utils';
 
@@ -100,7 +101,8 @@ const collectionOptions = computed(() => {
   return _options;
 });
 
-const { lists, listsLoading } = useListsStoreRefs();
+const { isListUnavailable } = useListStore();
+const { myLists, listsLoading } = useListsStoreRefs();
 const { fetchLists, getIcon } = useListsStore();
 
 const listLoading = computed(() => {
@@ -108,17 +110,12 @@ const listLoading = computed(() => {
 });
 
 const listOptions = computed(() =>
-  lists.value
-    ?.filter(list =>
-      [ListType.List, ListType.Watchlist, ListType.Favorites]
-        .map(String)
-        .includes(list.type),
-    )
-    .map(list => ({
-      label: list.type === ListType.List ? list.name : i18n(list.name),
-      value: list.id,
-      icon: getIcon(list),
-    })),
+  myLists.value.map(list => ({
+    label: listLabel(list) ?? i18n(list.name),
+    value: listKey(list),
+    disabled: isListUnavailable(list),
+    icon: getIcon(list),
+  })),
 );
 
 const onCheckin = () => {

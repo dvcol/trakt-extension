@@ -134,6 +134,14 @@ describe('list write receipts', () => {
     }
   });
 
+  it('checks whether the selection still exists immediately before sending a list change', async () => {
+    expect.assertions(3);
+    const current = vi.fn(() => false);
+    await expect(TraktService.add.list(list, current)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(current).toHaveBeenCalledTimes(1);
+    expect(transport).not.toHaveBeenCalled();
+  });
+
   it('does not send if the initiating grant was replaced in another view', async () => {
     expect.assertions(2);
     await storage.sync.set(key, { trakt: grant('changed') });
