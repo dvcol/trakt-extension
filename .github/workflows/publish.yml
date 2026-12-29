@@ -68,13 +68,7 @@ jobs:
       - name: 🧪 Check the web app, package and release notes
         id: pages
         run: |
-          pnpm run test:pwa
-          pnpm run test:package
-          jq -e --arg tag "$TAG" '"v" + .version == $tag' dist/manifest.json
-          mkdir "$RUNNER_TEMP/release"
-          pnpm pack --out "$RUNNER_TEMP/release/library.tgz"
-          pnpm --silent run release:changelog > "$RUNNER_TEMP/release/notes.md"
-          head -n 1 "$RUNNER_TEMP/release/notes.md" | grep -F "[${TAG#v}]"
+          bash .github/scripts/stage-web.sh "$TAG" "$RUNNER_TEMP/release"
           printf 'name=pages-%s-%s\n' "$COMMIT" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
       # The extension build clears dist. Save this exact web tree before starting it.
@@ -89,15 +83,7 @@ jobs:
         run: pnpm run build
 
       - name: 🧪 Check the packaged extension
-        run: |
-          # Keep ZIP timestamps stable across same-tag retries.
-          export TZ=UTC
-          stamp=$(git show -s --format=%cd --date=format-local:%Y%m%d%H%M.%S HEAD)
-          find dist -type f -exec touch -t "$stamp" {} +
-          pnpm run pack:extension
-          pnpm run test:extension
-          cp dist/trakt-extension.zip "$RUNNER_TEMP/release/"
-          printf '%s %s\n' "$TAG" "$COMMIT" > "$RUNNER_TEMP/release/source"
+        run: bash .github/scripts/stage-extension.sh "$TAG" "$COMMIT" "$RUNNER_TEMP/release"
 
       - name: 📦 Save the checked release files
         id: files
@@ -131,12 +117,7 @@ jobs:
           path: ${{ runner.temp }}/release
 
       - name: 🔎 Verify the source and packed versions before any upload
-        run: |
-          bash .github/scripts/release-source.sh "$TAG" "$COMMIT"
-          cd "$RUNNER_TEMP/release"
-          test "$(cat source)" = "$TAG $COMMIT"
-          tar -xOzf library.tgz package/package.json | jq -e --arg tag "$TAG" '.name == "@dvcol/trakt-extension" and ("v" + .version == $tag)'
-          unzip -p trakt-extension.zip manifest.json | jq -e --arg tag "$TAG" '"v" + .version == $tag'
+        run: bash .github/scripts/verify-release.sh "$TAG" "$COMMIT" "$RUNNER_TEMP/release"
 
       - name: 🧱 Install locked Chrome uploader
         if: ${{ !inputs.skip-store }}

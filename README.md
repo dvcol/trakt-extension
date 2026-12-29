@@ -78,6 +78,8 @@ The [build workflow](.github/workflows/build.yml) uses [shared setup](https://gi
 
 ### Release and retry
 
+For a dry run, dispatch [Build](.github/workflows/build.yml) on the candidate branch and enable `rehearse-release`. The read-only job builds a local patch tag with a placeholder Trakt ID. It creates a second patch tag on the runner, checks that the later checkout and a mismatched tag fail, then rebuilds the first tag. It compares the saved web tree, packed library, notes and extension ZIP byte for byte. It uses no production credentials and uploads nothing.
+
 Run [Release](.github/workflows/release.yml) from `main`. Leave the tag empty for a new version. The [shared checks](https://github.com/dvcol/ci-tools/blob/v2.0.0/.github/workflows/package.yml) run first. The [shared version calculator](https://github.com/dvcol/ci-tools/blob/v2.0.0/version.ts) skips delivery when there are no releasable commits. The workflow rechecks the versioned packages before using the existing `CI_TOKEN` to push the release commit and its annotated tag together.
 
 The GitHub ZIP and npm archive come from that commit. Chrome receives an upload only. The store step needs `CHROME_WEB_STORE_PUBLISHER_ID` and the existing `CHROME_WEB_STORE_CLIENT_ID`, `CHROME_WEB_STORE_CLIENT_SECRET` and `CHROME_WEB_STORE_REFRESH_TOKEN` secrets. npm uses `NPM_TOKEN`. Use the separate skip options to omit either destination.

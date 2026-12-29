@@ -5,13 +5,18 @@ on:
     branches: [main]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, edited]
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      rehearse-release:
+        description: Build two copies of a runner-local release without uploading
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.rehearse-release && '-rehearsal' || '' }}
   cancel-in-progress: true
 
 env:
@@ -57,3 +62,59 @@ jobs:
         run: |
           printf '%s\n' "$TITLE" > "$RUNNER_TEMP/title"
           pnpm exec turbo run lint:commitlint -- --edit "$RUNNER_TEMP/title"
+
+  rehearsal:
+    name: 🧪 Rehearse a release without publishing
+    if: github.event_name == 'workflow_dispatch' && inputs.rehearse-release
+    runs-on: ubuntu-latest
+    steps:
+      - name: ⛙ Checkout full history for the local changelog
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 🧱 Install
+        uses: dvcol/ci-tools/actions/setup@a4b009a05ee794c64931cf7fbd276b9f9f560e62 # v2.0.0
+
+      - name: 🧪 Retry the first release after a second local bump
+        shell: bash
+        env:
+          VITE_TRAKT_PRODUCTION_ID: rehearsal-only
+        run: |
+          build_candidate() {
+            local directory="$RUNNER_TEMP/$1"
+            bash .github/scripts/release-source.sh "$tag" "$commit"
+            pnpm run build:web
+            bash .github/scripts/stage-web.sh "$tag" "$directory"
+            mv dist "$directory/pages"
+            pnpm run build
+            bash .github/scripts/stage-extension.sh "$tag" "$commit" "$directory"
+            bash .github/scripts/verify-release.sh "$tag" "$commit" "$directory"
+          }
+
+          git switch --detach
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          pnpm run release --release-as patch
+          tag="v$(jq -r .version package.json)"
+          commit=$(git rev-parse HEAD)
+          export RELEASE_REF="refs/tags/$tag"
+          build_candidate first
+
+          pnpm run release --release-as patch
+          next="v$(jq -r .version package.json)"
+          test "$(bash .github/scripts/release-source.sh "$tag")" = "$commit"
+          if bash .github/scripts/release-source.sh "$tag" "$commit"; then
+            echo "Accepted the later checkout for $tag" >&2
+            exit 1
+          fi
+
+          git switch --detach "$commit"
+          if bash .github/scripts/release-source.sh "$next" "$commit"; then
+            echo "Accepted the wrong tag $next" >&2
+            exit 1
+          fi
+          build_candidate retry
+          diff -qr "$RUNNER_TEMP/first" "$RUNNER_TEMP/retry"
+          echo "Verified identical web, library, notes and ZIP for $tag at $commit"
