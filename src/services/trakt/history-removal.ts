@@ -1,5 +1,5 @@
+import { validToken } from './grant-store';
 import { writeOnce } from './profile-write';
-import { projectGrant } from './v2-session';
 
 import type { ProfileClients } from './profile-clients';
 
@@ -18,20 +18,17 @@ async function invalidate(owner: ProfileClients) {
   if (effects.some(effect => effect.status === 'rejected')) Logger.warn('Unable to invalidate all viewing data');
 }
 
-/** Renewal is only safe before sending. Neither client may replay a write or switch transports after dispatch. */
-export async function removeViewing(owner: ProfileClients, payload: unknown, enabled: boolean) {
+/** Renewal is only safe before sending. Never replay a write after dispatch. */
+export async function removeViewing(owner: ProfileClients, payload: unknown) {
   const {
     ids: [id],
   } = singleViewing.parse(payload);
   return writeOnce(owner, {
     invalidate,
     async dispatch({ selected, signal, submit }) {
-      const grant = enabled && projectGrant(selected);
-      if (grant) {
-        const { postRemoval } = await import('./v2-api');
-        return postRemoval(owner, grant.access_token, String(id), signal, submit);
-      }
-      return owner.trakt.removeViewing(id, signal, submit);
+      if (!validToken(selected.access_token)) throw new Error('Missing Trakt authorization');
+      const { postRemoval } = await import('./v2-api');
+      return postRemoval(owner, selected.access_token, String(id), signal, submit);
     },
   });
 }

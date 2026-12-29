@@ -8,10 +8,6 @@ interface ImportMeta {
     VITE_WEB?: boolean;
     VITE_SOURCEMAP?: boolean;
 
-    VITE_TRAKT_V2_ACTIVITY?: string;
-    VITE_TRAKT_V2_WATCHING?: string;
-    VITE_TRAKT_V2_CALENDAR?: string;
-    VITE_TRAKT_V2_HISTORY?: string;
     VITE_TRAKT_PRODUCTION_ID: string;
     VITE_TRAKT_PRODUCTION_SECRET: string;
 

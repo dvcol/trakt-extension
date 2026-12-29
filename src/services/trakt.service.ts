@@ -51,7 +51,7 @@ import type { ImagePayload } from '~/models/poster.model';
 import type { RatingEdit } from '~/models/rating-edit.model';
 import type { SettingsAuth, UserSetting } from '~/models/trakt-service.model';
 import type { ProfileSnapshots, SnapshotSource } from '~/services/trakt/profile-snapshots';
-import type { ReadContext, ReadResult } from '~/services/trakt/v2-api';
+import type { ReadContext } from '~/services/trakt/v2-api';
 
 import { airingWindow, dayKey } from '~/models/calendar-day.model';
 import { matchesListPage, matchesMedia, listPage, lists, ratingPage, stats, collectionPage } from '~/models/personal-page.model';
@@ -60,13 +60,13 @@ import { parseUpNext, progressRows } from '~/models/progress.model';
 import { publicRating, type PublicRatingRequest } from '~/models/public-rating.model';
 import { ratingOutcome } from '~/models/rating-edit.model';
 import { searchPage } from '~/models/search-result.model';
-import { matchesViewing, watchingSnapshot, type Cancellation, type CheckinPayload, type PlaybackCommand } from '~/models/watching.model';
+import { matchesViewing, type Cancellation, type CheckinPayload, type PlaybackCommand } from '~/models/watching.model';
 import { ErrorService } from '~/services/error.service';
 import { LoadingBarService } from '~/services/loading-bar.service';
 import { Logger } from '~/services/logger.service';
 import { expired, validToken, withSessionTimeout } from '~/services/trakt/grant-store';
 import { removeViewing } from '~/services/trakt/history-removal';
-import { checkProfile, clearProfileCache, ProfileChanged, readProfile, removeLegacyCaches } from '~/services/trakt/profile-cache';
+import { checkProfile, clearProfileCache, ProfileChanged, removeLegacyCaches } from '~/services/trakt/profile-cache';
 import { ProfileClients } from '~/services/trakt/profile-clients';
 import { SnapshotInvalidated } from '~/services/trakt/profile-snapshots';
 import { isCheckinConflict, MANAGED_CHECKIN, snapshotRequest } from '~/services/trakt/profile-trakt-client';
@@ -96,10 +96,7 @@ function readOptions(options: Pick<RequestInit, 'cache'> = {}) {
 type SnapshotResponse = Pick<Response, 'json' | 'text' | 'status' | 'headers'> & { pagination?: unknown };
 type SnapshotRequest = (options: ReturnType<typeof readOptions>) => CancellablePromise<SnapshotResponse>;
 type DecodeBody = (response: SnapshotResponse) => Promise<unknown>;
-type SnapshotOptions = {
-  decode?: DecodeBody;
-  readV2?: (signal: AbortSignal, context: ReadContext) => Promise<ReadResult<unknown>>;
-};
+type SnapshotLoader = (signal: AbortSignal, context: ReadContext) => Promise<unknown>;
 
 type PersonalRead<Value extends object> = {
   source: keyof ProfileClients['snapshots'];
@@ -151,7 +148,7 @@ async function loadSnapshot(createRequest: SnapshotRequest, signal: AbortSignal,
 }
 
 /** Bind the initiating session before cache lookup. Only a cache miss needs a live grant. */
-function snapshotRead(owner: ProfileClients, createRequest: SnapshotRequest, { decode, readV2 }: SnapshotOptions = {}): SnapshotSource {
+function snapshotSource(owner: ProfileClients, load: SnapshotLoader): SnapshotSource {
   const session = useAuthSettingsStore();
   if (session.user !== owner.account || owner.signal.aborted) throw new ProfileChanged();
   const initial = session.auth?.trakt;
@@ -161,15 +158,14 @@ function snapshotRead(owner: ProfileClients, createRequest: SnapshotRequest, { d
       if (!initial || !session.isAuthenticated || owner.signal.aborted) throw new ProfileChanged();
       renewed = await renewRead(session, initial, signal, owner.signal);
     },
-    load: async signal => {
-      if (readV2) {
-        const result = await readV2(signal, { session, renewed });
-        if ('data' in result) return result.data;
-        renewed = result.renewed;
-      }
-      return readSession(() => loadSnapshot(createRequest, signal, decode), signal, { lifetime: owner.signal, session, renewed });
-    },
+    load: signal => load(signal, { session, renewed }),
   };
+}
+
+function snapshotRead(owner: ProfileClients, createRequest: SnapshotRequest) {
+  return snapshotSource(owner, (signal, context) =>
+    readSession(() => loadSnapshot(createRequest, signal), signal, { lifetime: owner.signal, ...context }),
+  );
 }
 
 const shouldEvict = (cache?: CacheResponse<unknown>, date?: string | number | Date): boolean => {
@@ -464,15 +460,10 @@ export class TraktService {
   static async history(query: TraktHistoryGetQuery, force?: boolean, signal?: AbortSignal, loaded?: LoadedHistory) {
     const owner = TraktService.profile;
     const input = snapshotRequest(query);
-    // The full feed and filtered history use different routes. Never silently drop a filter.
-    const options: SnapshotOptions = { decode: readViewingBody };
-    if (import.meta.env.VITE_TRAKT_V2_HISTORY === 'true' && !TraktService.isStaging && input.type === undefined && input.id === undefined) {
-      options.readV2 = async (lifetime, context) => {
-        const { readHistory } = await import('./trakt/v2-api');
-        return readHistory(owner, input, lifetime, context);
-      };
-    }
-    const source = snapshotRead(owner, init => owner.trakt.sync.history.get(input, init), options);
+    const source = snapshotSource(owner, async (active, context) => {
+      const { readHistory } = await import('./trakt/v2-api');
+      return readHistory(owner, input, active, context);
+    });
     return owner.history.read(input, source, force, signal, loaded);
   }
 
@@ -543,41 +534,10 @@ export class TraktService {
   static async calendar(query: CalendarQuery, type: CalendarFeed = 'shows', variant?: CalendarVariant, { force = false } = {}): Promise<unknown[]> {
     const input = type === 'shows' ? { ...query, ...airingWindow(query.start_date, query.days) } : { ...query };
     const owner = TraktService.profile;
-    let renewed = false;
-    if (import.meta.env.VITE_TRAKT_V2_CALENDAR === 'true' && !TraktService.isStaging) {
-      const lifetime = owner.calendar.signal;
-      const { readCalendar } = await import('./trakt/v2-api');
-      const result = await readCalendar(owner, input, type, lifetime, type === 'shows' ? variant : undefined);
-      if ('data' in result) return result.data;
-      renewed = result.renewed;
-    }
-    return readSession(
-      async () => {
-        return readProfile(owner, async () => {
-          const client = owner.trakt;
-          if (type === 'movies') {
-            const response = await client.calendars.my.movies.cached(input, readOptions({ cache: 'reload' }), { force });
-            return response.json();
-          }
-          if (variant === 'new') {
-            const response = await client.calendars.my.shows.new.cached(input, readOptions({ cache: 'reload' }), { force });
-            return response.json();
-          }
-          if (variant === 'premieres') {
-            const response = await client.calendars.my.shows.premieres.cached(input, readOptions({ cache: 'reload' }), { force });
-            return response.json();
-          }
-          if (variant === 'finales') {
-            const response = await client.calendars.my.shows.finales.cached(input, readOptions({ cache: 'reload' }), { force });
-            return response.json();
-          }
-          const response = await client.calendars.my.shows.get.cached(input, readOptions({ cache: 'reload' }), { force });
-          return response.json();
-        });
-      },
-      undefined,
-      { renewed, lifetime: owner.signal },
-    );
+    const lifetime = owner.calendar.signal;
+    const context = { session: useAuthSettingsStore(), renewed: false };
+    const { readCalendar } = await import('./trakt/v2-api');
+    return readCalendar({ owner, lifetime, context, query: input, type, force, variant: type === 'shows' ? variant : undefined });
   }
 
   static async search(query: TraktSearch, signal: AbortSignal) {
@@ -606,9 +566,10 @@ export class TraktService {
   static progress = {
     async upNext() {
       const { profile } = TraktService;
-      const session = useAuthSettingsStore();
-      const initial = session.auth?.trakt;
-      let renewed = false;
+      const source = snapshotSource(profile, async (active, context) => {
+        const { readUpNext } = await import('./trakt/v2-api');
+        return readUpNext(profile, active, context);
+      });
       return readWithDeadline(
         async signal => {
           const result = await profile.snapshots.upNext.read({
@@ -617,14 +578,7 @@ export class TraktService {
             retention: CacheRetention.Hour * 2,
             error: 'Invalid Up Next response',
             signal,
-            reconcile: async active => {
-              if (!initial || !session.isAuthenticated || profile.signal.aborted) throw new ProfileChanged();
-              renewed = await renewRead(session, initial, active, profile.signal);
-            },
-            load: async active => {
-              const { readUpNext } = await import('./trakt/v2-api');
-              return readUpNext(profile, active, { session, renewed });
-            },
+            ...source,
           });
           return progressRows(result);
         },
@@ -738,29 +692,9 @@ export class TraktService {
 
   static async activity(signal?: AbortSignal) {
     const owner = this.profile;
-    let renewed = false;
-    if (import.meta.env.VITE_TRAKT_V2_ACTIVITY === 'true' && !this.isStaging) {
-      const { readActivity } = await import('./trakt/v2-api');
-      const result = await readActivity(owner, signal);
-      if (owner.signal.aborted || signal?.aborted) throw new DOMException('Activity cancelled', 'AbortError');
-      if ('data' in result) return result.data;
-      renewed = result.renewed;
-    }
-    return readSession(
-      async () => {
-        const request = owner.trakt.sync.lastActivities(undefined, readOptions());
-        const cancel = () => request.cancel();
-        signal?.addEventListener('abort', cancel, { once: true });
-        try {
-          const response = await request;
-          return await response.json();
-        } finally {
-          signal?.removeEventListener('abort', cancel);
-        }
-      },
-      signal,
-      { renewed, lifetime: owner.signal },
-    );
+    const context = { session: useAuthSettingsStore(), renewed: false };
+    const { readActivity } = await import('./trakt/v2-api');
+    return readActivity(owner, context, signal);
   }
 
   static add = {
@@ -777,8 +711,7 @@ export class TraktService {
     list: (payload: PersonalListPayload, current?: () => boolean) =>
       postList(TraktService.profile, { resource: 'list', operation: 'remove', payload }, current),
     async history(payload: ListPayload | { ids: number[] } | { ids: [HistoryId] }) {
-      if ('ids' in payload)
-        return removeViewing(TraktService.profile, payload, import.meta.env.VITE_TRAKT_V2_HISTORY === 'true' && !TraktService.isStaging);
+      if ('ids' in payload) return removeViewing(TraktService.profile, payload);
       return postList(TraktService.profile, { resource: 'history', operation: 'remove', payload });
     },
     collection: (payload: ListPayload) => postList(TraktService.profile, { resource: 'collection', operation: 'remove', payload }),
@@ -821,34 +754,9 @@ export class TraktService {
     },
     watching: async (id: string, extended?: boolean, signal?: AbortSignal) => {
       const owner = TraktService.profile;
-      let renewed = false;
-      if (import.meta.env.VITE_TRAKT_V2_WATCHING === 'true' && !TraktService.isStaging) {
-        const { readWatching } = await import('./trakt/v2-api');
-        const result = await readWatching(owner, id, extended, signal);
-        if (owner.signal.aborted || signal?.aborted) throw new DOMException('Watching cancelled', 'AbortError');
-        if ('data' in result) return result.data;
-        renewed = result.renewed;
-      }
-      return readSession(
-        async () => {
-          const request = owner.trakt.users.watching(
-            { id, extended: extended ? TraktApiExtended.Full : undefined },
-            readOptions({ cache: 'no-store' }),
-          );
-          const cancel = () => request.cancel();
-          signal?.addEventListener('abort', cancel, { once: true });
-          try {
-            const response = await request;
-            if (response.status === 204) return;
-            if (response.status !== 200) throw new Error('Unexpected Trakt watching status');
-            return watchingSnapshot.parse(await readViewingBody(response));
-          } finally {
-            signal?.removeEventListener('abort', cancel);
-          }
-        },
-        signal,
-        { renewed, lifetime: owner.signal },
-      );
+      const context = { session: useAuthSettingsStore(), renewed: false };
+      const { readWatching } = await import('./trakt/v2-api');
+      return readWatching(owner, context, id, extended, signal);
     },
     checkin: async (query: CheckinPayload, scope: PlaybackCommand) => {
       const owner = TraktService.profile;
@@ -1083,15 +991,7 @@ export class TraktService {
         TraktService.traktClient.users.lists.collaborations.cached.evict(),
         TraktService.evict.list(),
       ]),
-    calendar: () =>
-      Promise.all([
-        TraktService.profile.calendar.clear(),
-        TraktService.traktClient.calendars.my.movies.cached.evict(),
-        TraktService.traktClient.calendars.my.shows.new.cached.evict(),
-        TraktService.traktClient.calendars.my.shows.premieres.cached.evict(),
-        TraktService.traktClient.calendars.my.shows.finales.cached.evict(),
-        TraktService.traktClient.calendars.my.shows.get.cached.evict(),
-      ]),
+    calendar: () => TraktService.profile.calendar.clear(),
     progress: {
       all: () =>
         Promise.all([
