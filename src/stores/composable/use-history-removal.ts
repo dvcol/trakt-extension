@@ -3,6 +3,7 @@ import { computed, type Ref, shallowRef, toRaw } from 'vue';
 import { historyId, type HistoryPlay } from '~/models/history-page.model';
 import { removalOutcome } from '~/models/history-removal.model';
 import { NotificationService } from '~/services/notification.service';
+import { ProfileChanged } from '~/services/trakt/profile-cache';
 import { TraktService } from '~/services/trakt.service';
 import { useActivityStore } from '~/stores/data/activity.store';
 import { useI18n } from '~/utils/i18n.utils';
@@ -42,7 +43,13 @@ export function useHistoryRemoval(view: HistoryView) {
     const current = () => editing.value === request;
     const i18n = useI18n('common', 'notification');
     try {
-      const result = await TraktService.remove.history({ ids: [play.id] }).catch(() => undefined);
+      let result: unknown;
+      try {
+        result = await TraktService.remove.history({ ids: [play.id] }, current);
+      } catch (error) {
+        if (error instanceof ProfileChanged) return;
+        // A lost receipt leaves the result unconfirmed. Reconcile from the provider below.
+      }
       if (!current()) return;
       const outcome = removalOutcome(play, result);
       activity.evicted.progress = true;

@@ -72,7 +72,7 @@ import { checkProfile, clearProfileCache, ProfileChanged, removeLegacyCaches } f
 import { ProfileClients } from '~/services/trakt/profile-clients';
 import { SnapshotInvalidated } from '~/services/trakt/profile-snapshots';
 import { isCheckinConflict, MANAGED_CHECKIN, snapshotRequest } from '~/services/trakt/profile-trakt-client';
-import { postList, editRating, ratingSnapshots, type ListPayload, type PersonalListPayload } from '~/services/trakt/profile-write';
+import { postList, editRating, ratingSnapshots, type ListPayload, type ListPost, type PersonalListPayload } from '~/services/trakt/profile-write';
 import { renewRead } from '~/services/trakt/session-read';
 import { DeviceClient, exchangeToken } from '~/services/trakt/token';
 import { tmdbClientSettings } from '~/settings/tmdb.api';
@@ -643,25 +643,31 @@ export class TraktService {
     return readActivity(owner, context, signal);
   }
 
+  /** Resolve the active profile when the user submits, including edits that must wait for quota. */
+  private static listActions(operation: ListPost['operation']) {
+    const action = (resource: 'watchlist' | 'collection' | 'favorites') => (payload: ListPayload, current?: () => boolean) =>
+      postList(TraktService.profile, { resource, operation, payload }, current);
+    return {
+      watchlist: action('watchlist'),
+      collection: action('collection'),
+      favorites: action('favorites'),
+      list: (payload: PersonalListPayload, current?: () => boolean) =>
+        postList(TraktService.profile, { resource: 'list', operation, payload }, current),
+    };
+  }
+
   static add = {
-    watchlist: (payload: ListPayload) => postList(TraktService.profile, { resource: 'watchlist', operation: 'add', payload }),
-    list: (payload: PersonalListPayload, current?: () => boolean) =>
-      postList(TraktService.profile, { resource: 'list', operation: 'add', payload }, current),
-    history: (payload: ListPayload) => postList(TraktService.profile, { resource: 'history', operation: 'add', payload }),
-    collection: (payload: ListPayload) => postList(TraktService.profile, { resource: 'collection', operation: 'add', payload }),
-    favorites: (payload: ListPayload) => postList(TraktService.profile, { resource: 'favorites', operation: 'add', payload }),
+    ...this.listActions('add'),
+    history: (payload: ListPayload, current?: () => boolean) =>
+      postList(TraktService.profile, { resource: 'history', operation: 'add', payload }, current),
   };
 
   static remove = {
-    watchlist: (payload: ListPayload) => postList(TraktService.profile, { resource: 'watchlist', operation: 'remove', payload }),
-    list: (payload: PersonalListPayload, current?: () => boolean) =>
-      postList(TraktService.profile, { resource: 'list', operation: 'remove', payload }, current),
-    async history(payload: ListPayload | { ids: number[] } | { ids: [HistoryId] }) {
-      if ('ids' in payload) return removeViewing(TraktService.profile, payload);
-      return postList(TraktService.profile, { resource: 'history', operation: 'remove', payload });
+    ...this.listActions('remove'),
+    async history(payload: ListPayload | { ids: number[] } | { ids: [HistoryId] }, current?: () => boolean) {
+      if ('ids' in payload) return removeViewing(TraktService.profile, payload, current);
+      return postList(TraktService.profile, { resource: 'history', operation: 'remove', payload }, current);
     },
-    collection: (payload: ListPayload) => postList(TraktService.profile, { resource: 'collection', operation: 'remove', payload }),
-    favorites: (payload: ListPayload) => postList(TraktService.profile, { resource: 'favorites', operation: 'remove', payload }),
   };
 
   static releases = {

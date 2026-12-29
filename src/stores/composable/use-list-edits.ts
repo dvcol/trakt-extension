@@ -13,6 +13,7 @@ import {
 } from '~/models/list.model';
 import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
+import { ProfileChanged } from '~/services/trakt/profile-cache';
 import { TraktService } from '~/services/trakt.service';
 import { useI18n } from '~/utils/i18n.utils';
 
@@ -30,18 +31,18 @@ function submit({ list, itemType, targets, remove, timestamp }: ListEdit, curren
   const request = { [group]: entries };
   switch (list.type) {
     case ListType.Watchlist:
-      return service.watchlist(request);
+      return service.watchlist(request, current);
     case ListType.Favorites:
-      return service.favorites(request);
+      return service.favorites(request, current);
     case ListType.List:
     case ListType.Collaboration:
       return service.list({ ...listAddress(list), ...request }, current);
     case ListType.History:
-      if (remove) return TraktService.remove.history(request);
-      return TraktService.add.history({ [group]: entries.map(entry => ({ ...entry, watched_at: timestamp })) });
+      if (remove) return TraktService.remove.history(request, current);
+      return TraktService.add.history({ [group]: entries.map(entry => ({ ...entry, watched_at: timestamp })) }, current);
     case ListType.Collection:
-      if (remove) return TraktService.remove.collection(request);
-      return TraktService.add.collection({ [group]: entries.map(entry => ({ ...entry, collected_at: timestamp })) });
+      if (remove) return TraktService.remove.collection(request, current);
+      return TraktService.add.collection({ [group]: entries.map(entry => ({ ...entry, collected_at: timestamp })) }, current);
     default:
       throw new Error('Unsupported list type');
   }
@@ -109,7 +110,8 @@ export function useListEdits({ isAuthenticated, isListUnavailable, apply, reconc
       let body: unknown;
       try {
         body = await submit(edit, () => pending.has(edit));
-      } catch {
+      } catch (error) {
+        if (error instanceof ProfileChanged) return;
         if (pending.has(edit)) Logger.warn('Trakt did not confirm the list change');
       }
       if (!pending.has(edit)) return;
