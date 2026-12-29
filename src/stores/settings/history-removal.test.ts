@@ -13,9 +13,10 @@ import { removalOutcome } from '~/models/history-removal.model';
 import { MOVIE, deferred } from '~/regression/fixtures';
 import { ErrorService } from '~/services/error.service';
 import { NotificationService } from '~/services/notification.service';
-import { SnapshotInvalidated } from '~/services/trakt/profile-snapshots';
+import { ProfileSnapshots, SnapshotInvalidated } from '~/services/trakt/profile-snapshots';
 import { TraktService } from '~/services/trakt.service';
 import { useHistoryRemoval } from '~/stores/composable/use-history-removal';
+import { useActivityStore } from '~/stores/data/activity.store';
 import { useProgressStore } from '~/stores/data/progress.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
 
@@ -26,7 +27,7 @@ const transport = vi.hoisted(() => {
 });
 vi.mock('~/utils/i18n.utils', () => ({ useI18n: () => (key: string) => key }));
 vi.mock('~/services/logger.service', () => ({ Logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
-vi.mock('~/services/notification.service', () => ({ NotificationService: { error: vi.fn() } }));
+vi.mock('~/services/notification.service', () => ({ NotificationService: { error: vi.fn(), message: { warning: vi.fn() } } }));
 vi.mock('~/stores/data/simkl.store', () => ({ useSimklStore: () => ({}) }));
 
 const account = 'first';
@@ -94,8 +95,8 @@ describe('single-viewing removal', () => {
     expect(transport).not.toHaveBeenCalled();
   });
 
-  it('drops a queued single-play removal after the History view resets', async () => {
-    expect.assertions(5);
+  it.each(['reset', 'peer edit'] as const)('drops a queued single-play removal after a %s', async reason => {
+    expect.assertions(6);
     const play = { type: 'movie', movie: MOVIE, id: '9007199254740993', watched_at: '2026-03-01T04:05:06Z' } as const;
     const history = ref([play]);
     const reload = vi.fn();
@@ -111,13 +112,45 @@ describe('single-viewing removal', () => {
       expect(view.removing.value).toBe(play.id);
       expect(reserve).toHaveBeenCalledTimes(1);
     } finally {
-      view.cancel();
+      const activity = useActivityStore();
+      const interrupt = {
+        reset: view.cancel,
+        'peer edit': () => {
+          activity.invalidateHistory();
+          // The replacement page has already arrived by the time quota is available.
+          activity.evicted.history = false;
+        },
+      };
+      interrupt[reason]();
       held.resolve();
       await edit;
     }
     expect(transport).not.toHaveBeenCalled();
+    expect(view.removing.value).toBeUndefined();
     expect(reload).not.toHaveBeenCalled();
     expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it('notifies the initiating account even if its History cache cannot be cleared', async () => {
+    expect.assertions(5);
+    const opened = vi.fn();
+    const sent = vi.fn();
+    const closed = vi.fn();
+    class Channel {
+      constructor(name: string) {
+        opened(name);
+      }
+      postMessage = sent;
+      close = closed;
+    }
+    vi.stubGlobal('BroadcastChannel', Channel);
+    vi.spyOn(ProfileSnapshots.prototype, 'clear').mockRejectedValueOnce(new Error('Unavailable storage'));
+    transport.mockResolvedValueOnce(success());
+    await expect(remove()).resolves.toStrictEqual(receipt);
+    expect(opened).toHaveBeenCalledWith('trakt-extension.history.production.first');
+    expect(sent).toHaveBeenCalledExactlyOnceWith(expect.any(String));
+    expect(closed).toHaveBeenCalledTimes(1);
+    expect(transport).toHaveBeenCalledTimes(1);
   });
 
   it('keeps an explicit whole-title operation separate', async () => {

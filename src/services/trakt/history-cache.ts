@@ -1,3 +1,4 @@
+import { announceHistoryEdit } from './history-edits';
 import { ProfileSnapshots, type SnapshotSource } from './profile-snapshots';
 
 import type { ProfileClients } from './profile-clients';
@@ -5,14 +6,20 @@ import type { ProfileClients } from './profile-clients';
 import { parseHistoryPage, type HistoryQuery, type LoadedHistory } from '~/models/history-page.model';
 
 export class HistoryCache {
+  private readonly owner: ProfileClients;
   private readonly pages: ProfileSnapshots;
 
   constructor(owner: ProfileClients) {
+    this.owner = owner;
     this.pages = new ProfileSnapshots(owner, 'history');
   }
 
-  invalidateAfterEdit() {
-    return this.pages.invalidateAfterEdit();
+  async invalidateAfterEdit() {
+    try {
+      await this.pages.invalidateAfterEdit();
+    } finally {
+      announceHistoryEdit(this.owner);
+    }
   }
 
   clear(clearAll?: () => Promise<unknown>) {
