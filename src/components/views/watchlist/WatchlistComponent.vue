@@ -88,7 +88,6 @@ const list = useListScroll<AnyList, AnyListDateTypes>(
 const paginated = addLoadMore(list, pagination, searchList);
 const listItems = computed(() => (listFailure.value ? list.value : paginated.value));
 const failureMessage = computed(() => {
-  if (listLoading.value) return i18n('retrying');
   if (listFailure.value?.changed) return i18n('changed');
   return i18n(confirmed.value.length ? 'incomplete' : 'load');
 });
@@ -153,6 +152,7 @@ useActiveAndDocumentVisible({
       :empty="!list.length"
       :loading="listLoading"
       :progress="listLoading"
+      :progress-message="i18n('retrying')"
       :retry-label="i18n('retry')"
       @retry="retryList"
     />

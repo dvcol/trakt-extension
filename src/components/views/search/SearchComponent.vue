@@ -48,10 +48,7 @@ useActiveAndDocumentVisible({ onVisible: refreshSearch });
 const list = useListScroll<SearchResult>(searchResults);
 
 const rows = addLoadMore(list, pagination, search);
-const failureMessage = computed(() => {
-  if (loading.value) return i18n('retrying');
-  return i18n(list.value.length ? 'incomplete' : 'load');
-});
+const failureMessage = computed(() => i18n(list.value.length ? 'incomplete' : 'load'));
 
 const nextPage = ({ page }: { page: number }) => {
   if (failed.value || loading.value || page < 2) return Promise.resolve(false);
@@ -76,6 +73,7 @@ const { onItemClick } = usePanelItem();
       :empty="!list.length"
       :loading="loading"
       :progress="loading"
+      :progress-message="i18n('retrying')"
       :retry-label="i18n('retry')"
       @retry="refreshSearch"
     />
