@@ -332,7 +332,7 @@ describe('#283 confirmation belongs to the displayed check-in', () => {
     const cancelling = action === 'cancel';
     const result = cancelling ? store.cancel() : store.checkin({ movie: { ids: { trakt: 42 } } });
     await expect(result).rejects.toMatchObject({ name: 'AbortError' });
-    expect(methods()).toStrictEqual(cancelling ? ['GET'] : []);
+    expect(methods()).toStrictEqual([]);
     expect(success).not.toHaveBeenCalled();
     expect(failure.mock.calls.map(([message]) => message)).toStrictEqual([cancelling ? 'cancel_checkin_failed' : 'checkin_failed']);
   });

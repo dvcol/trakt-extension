@@ -1,4 +1,3 @@
-import { TraktApiResponseError } from '@dvcol/trakt-http-client/models';
 import { HttpError } from '@dvcol/trakt-v2';
 import { createPinia, disposePinia, getActivePinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -556,22 +555,78 @@ describe('foreground session recovery', () => {
     expect(session.auth?.trakt).toStrictEqual(grant('replacement'));
   });
 
+  const watching = {
+    type: 'movie',
+    movie: { title: 'Moonrise', ids: { trakt: 42 } },
+    action: 'checkin',
+    started_at: '2026-12-27T11:00:00Z',
+    expires_at: '2026-12-27T13:00:00Z',
+  } as const;
+  const start = { movie: watching.movie };
+  const confirmation = { account, target: viewingTarget(watching), ownsSession: () => true, current: () => true };
+
+  it.each([
+    { action: 'start', status: 201 },
+    { action: 'start', status: 409 },
+    { action: 'cancel', status: 204 },
+  ])('drops a check-in $action reply after sign-out during HTTP $status', async ({ action, status }) => {
+    expect.assertions(2);
+    vi.spyOn(TraktService.checkin, 'watching').mockResolvedValueOnce(watching);
+    transport.mockImplementationOnce(async () => {
+      await storage.sync.remove(key);
+      return new Response(null, { status });
+    });
+    const scope = { account, signal: new AbortController().signal };
+    const pending = action === 'cancel' ? TraktService.checkin.cancel(confirmation, scope) : TraktService.checkin.checkin(start, scope);
+    const [result] = await Promise.allSettled([pending]);
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ status: 'rejected', reason: { name: 'AbortError' } });
+  });
+
+  it.each([
+    { name: 'movie and episode', input: { movie: { ids: { trakt: 42 } }, episode: { ids: { trakt: 10 } } } },
+    { name: 'fractional id', input: { episode: { ids: { trakt: 1.5 } } } },
+    { name: 'rounded id', input: { movie: { ids: { trakt: Number.MAX_SAFE_INTEGER + 1 } } } },
+  ])('rejects a check-in with $name before dispatch', async ({ input }) => {
+    expect.assertions(2);
+    transport.mockResolvedValueOnce(new Response(null, { status: 201 }));
+    const [result] = await Promise.allSettled([TraktService.checkin.checkin(input, { account, signal: new AbortController().signal })]);
+    expect(transport).not.toHaveBeenCalled();
+    expect(result.status).toBe('rejected');
+  });
+
+  it('keeps message and sharing settings while sending only the Trakt identity', async () => {
+    expect.assertions(5);
+    const cancel = vi.fn(() => new Promise<void>(() => {}));
+    const stream = new ReadableStream({ cancel });
+    transport.mockResolvedValueOnce(new Response(stream, { status: 201 }));
+    const options = { message: 'Film night', sharing: { mastodon: true, twitter: false } };
+    const movie = { title: 'Moonrise', ids: { trakt: 42, tmdb: 77 } };
+    await expect(TraktService.checkin.checkin({ movie, ...options }, { account, signal: new AbortController().signal })).resolves.toBeUndefined();
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(transport).toHaveBeenCalledTimes(1);
+    const [, init] = transport.mock.calls[0];
+    expect(init).toMatchObject({ method: 'POST', redirect: 'error', cache: 'no-store' });
+    expect(JSON.parse(String(init?.body))).toStrictEqual({ movie: { ids: { trakt: 42 } }, ...options });
+  });
+
+  it('renews an expired check-in before sending it once', async () => {
+    expect.assertions(3);
+    vi.setSystemTime(Date.now() + 3600001);
+    const renew = vi.spyOn(TraktService, 'renewGrant').mockResolvedValueOnce(grant('renewed'));
+    transport.mockResolvedValueOnce(new Response(null, { status: 201 }));
+    await TraktService.checkin.checkin({ movie: { ids: { trakt: 42 } } }, { account, signal: new AbortController().signal });
+    expect(renew).toHaveBeenCalledTimes(1);
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(new Headers(transport.mock.calls[0][1]?.headers).get('authorization')).toBe('Bearer renewed');
+  });
+
   it('never retries a rejected mutation', async () => {
     expect.assertions(4);
     const refresh = vi.spyOn(TraktService, 'renewGrant');
-    const watching = {
-      type: 'movie',
-      movie: { title: 'Moonrise', ids: { trakt: 42 } },
-      action: 'checkin',
-      started_at: '2026-12-27T11:00:00Z',
-      expires_at: '2026-12-27T13:00:00Z',
-    } as const;
     vi.spyOn(TraktService.checkin, 'watching').mockResolvedValueOnce(watching);
     transport.mockResolvedValueOnce(unauthorized());
-    const confirmation = { account, target: viewingTarget(watching), ownsSession: () => true, current: () => true };
-    await expect(TraktService.checkin.cancel(confirmation, { account, signal: new AbortController().signal })).rejects.toBeInstanceOf(
-      TraktApiResponseError,
-    );
+    await expect(TraktService.checkin.cancel(confirmation, { account, signal: new AbortController().signal })).rejects.toBeInstanceOf(HttpError);
     expect(ErrorService.errors).toHaveLength(1);
     expect(transport).toHaveBeenCalledTimes(1);
     expect(refresh).not.toHaveBeenCalled();

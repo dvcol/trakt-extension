@@ -1,6 +1,5 @@
 import { z } from 'zod';
 
-import type { TraktApiIds, TraktCheckinRequest } from '@dvcol/trakt-http-client/models';
 import type { ListScrollItem } from '~/models/list-scroll.model';
 
 import { compareInstants } from '~/utils/date.utils';
@@ -32,11 +31,18 @@ const watchingSnapshot = z
 type Watching = z.infer<typeof watchingSnapshot>;
 export { watchingSnapshot, type Watching };
 
-/** v1 intersects partial IDs with the full movie type. A Trakt ID alone identifies a check-in. */
-export type CheckinIds = Pick<TraktApiIds, 'trakt'> & Partial<TraktApiIds>;
-export type CheckinPayload =
-  | TraktCheckinRequest
-  | (Pick<TraktCheckinRequest, 'sharing' | 'message'> & ({ movie: { ids: CheckinIds } } | { episode: { ids: CheckinIds } }));
+// A check-in selects exactly one title. Only the Trakt ID from the displayed item belongs in the request.
+const checkinMedia = z.object({ ids: z.object({ trakt: z.int().positive() }) });
+const checkinOptions = {
+  sharing: z.strictObject({ twitter: z.boolean().optional(), tumblr: z.boolean().optional(), mastodon: z.boolean().optional() }).optional(),
+  message: z.string().optional(),
+};
+export const checkinRequest = z.union([
+  z.strictObject({ movie: checkinMedia, ...checkinOptions }),
+  z.strictObject({ episode: checkinMedia, ...checkinOptions }),
+]);
+export type CheckinIds = z.infer<typeof checkinMedia>['ids'];
+export type CheckinPayload = z.infer<typeof checkinRequest>;
 
 type ViewingMedia = {
   type: 'movie' | 'episode';

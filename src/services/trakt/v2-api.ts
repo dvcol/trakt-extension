@@ -21,7 +21,7 @@ import { activitySnapshot } from '~/models/activity.model';
 import { matchesBatch } from '~/models/pagination.model';
 import { upNextPage } from '~/models/progress.model';
 import { searchType, type SearchQuery } from '~/models/search-result.model';
-import { watchingSnapshot } from '~/models/watching.model';
+import { watchingSnapshot, type CheckinPayload } from '~/models/watching.model';
 
 import { ErrorService } from '~/services/error.service';
 import { traktClientSettings } from '~/settings/trakt.api';
@@ -416,14 +416,15 @@ function readHistory(owner: ProfileClients, query: TraktHistoryGetQuery, signal:
 }
 
 /** Reserve quota before the host's final grant check. No write can trigger a session retry. */
-async function writeApi(owner: ProfileClients, { selected, signal, submit }: WriteContext, send: typeof fetch = fetch) {
+async function writeApi(owner: ProfileClients, { selected, signal, submit }: WriteContext, options?: Pick<RequestContext, 'fetch' | 'decode'>) {
+  const send = options?.fetch ?? fetchTrakt;
   checkEndpoint(owner);
   const token = selected.access_token;
   if (!validToken(token)) throw new Error('Missing Trakt authorization');
   return createTraktApi({
     clientId: traktClientSettings.client_id,
     limits: await owner.trakt.limits(),
-    decode: readWriteReceipt,
+    decode: options?.decode ?? readWriteReceipt,
     session: {
       getSignal: () => signal,
       getToken: () => token,
@@ -435,9 +436,35 @@ async function writeApi(owner: ProfileClients, { selected, signal, submit }: Wri
   });
 }
 
+/** The check-in status acknowledges the write. Never wait for a 201 body before refreshing Watching. */
+async function discardAcknowledgement(response: Response) {
+  if (response.body && !response.body.locked) response.body.cancel().catch(() => undefined);
+}
+
+/** Only POST 409 can start the explicit replacement flow. Keep its unread response for the expiry check. */
+async function writeCheckin(owner: ProfileClients, context: WriteContext, change: { start: CheckinPayload } | { cancel: true }) {
+  const { checkin } = await writeApi(owner, context, { decode: discardAcknowledgement });
+  const options = { cache: 'no-store' } as const;
+  try {
+    if ('start' in change) {
+      const result = await checkin.start(change.start, options);
+      if (result.status !== 201) throw new Error('Unexpected Trakt check-in status');
+      return;
+    }
+    const result = await checkin.delete(options);
+    if (result.status !== 204) throw new Error('Unexpected Trakt cancellation status');
+  } catch (error) {
+    if (error instanceof HttpError) {
+      if ('start' in change && error.response.status === 409) return error.response;
+      ErrorService.registerError(new Error(`Trakt check-in returned HTTP ${error.response.status}`));
+    }
+    throw error;
+  }
+}
+
 /** A selected viewing has exactly one attempt. Reconciliation belongs to a subsequent read. */
 async function postRemoval(owner: ProfileClients, context: WriteContext, id: string): Promise<unknown> {
-  const client = await writeApi(owner, context);
+  const client = await writeApi(owner, context, { fetch });
   const response = await client.history.removePlays([id]);
   if (response.status !== 200) throw new Error('Unexpected Trakt removal status');
   return response.data;
@@ -451,7 +478,7 @@ function isTitleGroup(payload: ListPayload): payload is HistoryTitles {
 
 /** Route one list edit. Owner and list identifiers belong in the path only. */
 async function writeList(owner: ProfileClients, context: WriteContext, change: ListPost): Promise<unknown> {
-  const { sync, history, users } = await writeApi(owner, context, fetchTrakt);
+  const { sync, history, users } = await writeApi(owner, context);
   const options = { cache: 'no-store' } as const;
   const add = change.operation === 'add';
   function send() {
@@ -487,7 +514,7 @@ async function writeList(owner: ProfileClients, context: WriteContext, change: L
 
 /** An edit requires a complete receipt for the selected operation. */
 async function postRating(owner: ProfileClients, context: WriteContext, action: RatingEdit['action']): Promise<unknown> {
-  const { sync } = await writeApi(owner, context, fetchTrakt);
+  const { sync } = await writeApi(owner, context);
   const options = { cache: 'no-store' } as const;
   if (action.operation === 'remove') {
     const response = await sync.ratingsRemove(action.query, options);
@@ -500,6 +527,7 @@ async function postRating(owner: ProfileClients, context: WriteContext, action: 
 }
 
 export {
+  writeCheckin,
   writeList,
   postRating,
   postRemoval,
