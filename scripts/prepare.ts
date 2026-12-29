@@ -6,7 +6,7 @@ import fs from 'fs-extra';
 
 import { validateMessages } from './catalog';
 import { devOrigin, extensionIcon, manifest } from './manifest';
-import { base, isDev, resolveParent } from './utils';
+import { base, catalogPath, isDev, resolveParent } from './utils';
 
 const entry = '<script type="module" src="./main.ts"></script>';
 
@@ -22,15 +22,14 @@ async function prepareView(view: string, server: string): Promise<void> {
 
 /** Publish only a complete catalog so failed watch runs leave the last valid translations available. */
 async function prepareMessages(): Promise<void> {
-  const destination = resolveParent('dist/_locales/en/messages.json');
-  const output = `${destination}.${process.pid}.tmp`;
+  const output = `${catalogPath}.${process.pid}.tmp`;
   try {
     // Filesystem traversal order must not change catalog bytes between release attempts.
     const cwd = resolveParent();
     const files = await Array.fromAsync(glob('src/i18n/en/**/*.json', { cwd }));
     const { merged } = await mergeJson({ cwd, filesToMerge: files.toSorted(), output });
     validateMessages(merged);
-    await fs.rename(output, destination);
+    await fs.rename(output, catalogPath);
   } finally {
     await fs.rm(output, { force: true });
   }
