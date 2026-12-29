@@ -59,7 +59,7 @@ export const useWatchingStore = defineStore(watchingKey, () => {
     interval: polling,
     restore,
     profile: account => TraktService.checkin.lifetime(account),
-    read: (account, signal) => TraktService.checkin.watching(account, undefined, signal),
+    read: ({ account, signal }) => TraktService.checkin.watching(account, undefined, signal),
     apply: data => {
       watching.value = data;
       unconfirmed.value = false;

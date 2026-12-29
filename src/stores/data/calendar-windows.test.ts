@@ -105,6 +105,7 @@ describe('calendar windows', () => {
     disposePinia(pinia);
     vi.useRealTimers();
     vi.unstubAllEnvs();
+    vi.restoreAllMocks();
     vi.resetAllMocks();
   });
 
@@ -557,6 +558,80 @@ describe('calendar windows', () => {
       window.dispatchEvent(new Event('offline'));
       window.dispatchEvent(new Event('online'));
     };
+
+    it('#471 loads a window once when the first focus follows a hidden start', async () => {
+      expect.assertions(3);
+      const { view, reads, rows } = await setup();
+      const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+      const wrapper = mount(view);
+      try {
+        await vi.advanceTimersByTimeAsync(1);
+        expect(reads()).toHaveLength(0);
+        hidden.mockReturnValue(false);
+        window.dispatchEvent(new Event('focus'));
+        await vi.advanceTimersByTimeAsync(10);
+        window.dispatchEvent(new Event('focus'));
+        await vi.advanceTimersByTimeAsync(10);
+        expect(reads()).toStrictEqual(['2026-12-20']);
+        expect(dates(rows())).toStrictEqual(sequence('2026-12-20', 14));
+      } finally {
+        wrapper.unmount();
+      }
+    });
+
+    it('#471 advances once on focus after sleep without visibility events and respects a pinned day', async () => {
+      expect.assertions(7);
+      const { store, view, rows, reads } = await setup();
+      const wrapper = mount(view);
+      try {
+        await vi.advanceTimersByTimeAsync(1);
+        window.dispatchEvent(new Event('focus'));
+        await vi.advanceTimersByTimeAsync(1);
+        expect(reads()).toStrictEqual(['2026-12-20']);
+        vi.setSystemTime(new Date(2026, 11, 28, 8));
+        window.dispatchEvent(new Event('focus'));
+        window.dispatchEvent(new Event('focus'));
+        await vi.advanceTimersByTimeAsync(10);
+        expect(dayKey(store.center)).toBe('2026-12-28');
+        expect(dates(rows())).toStrictEqual(sequence('2026-12-21', 14));
+        store.clearState(new Date(2026, 11, 14), false);
+        await vi.advanceTimersByTimeAsync(1);
+        vi.setSystemTime(new Date(2026, 11, 29, 8));
+        window.dispatchEvent(new Event('focus'));
+        await vi.advanceTimersByTimeAsync(10);
+        expect(store.today).toBe('2026-12-29');
+        expect(dayKey(store.center)).toBe('2026-12-14');
+        expect(reads()).toStrictEqual(['2026-12-20', '2026-12-21', '2026-12-07']);
+      } finally {
+        wrapper.unmount();
+      }
+      vi.setSystemTime(new Date(2026, 11, 30, 8));
+      window.dispatchEvent(new Event('focus'));
+      expect(store.today).toBe('2026-12-29');
+    });
+
+    it('#471 recovers a failed window when focus reveals a missed online event', async () => {
+      expect.assertions(4);
+      const network = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+      const { store, view, reads, provider } = await setup();
+      provider.mockRejectedValueOnce(new Error('offline'));
+      const wrapper = mount(view);
+      try {
+        await vi.advanceTimersByTimeAsync(1);
+        expect(store.failed).toBe('reload');
+        network.mockReturnValue(true);
+        window.dispatchEvent(new Event('focus'));
+        await vi.advanceTimersByTimeAsync(10);
+        expect(store.failed).toBeUndefined();
+        expect(reads()).toHaveLength(2);
+        window.dispatchEvent(new Event('online'));
+        window.dispatchEvent(new Event('focus'));
+        await vi.advanceTimersByTimeAsync(10);
+        expect(reads()).toHaveLength(2);
+      } finally {
+        wrapper.unmount();
+      }
+    });
 
     it('recovers the failed day once after a visible reconnect', async () => {
       expect.assertions(6);

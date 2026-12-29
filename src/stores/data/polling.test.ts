@@ -62,6 +62,93 @@ describe('foreground activity and watching', () => {
     vi.resetAllMocks();
   });
 
+  it.each(['focus', 'pageshow'])('#471 catches up once on %s after a sleep without visibility or network events', async event => {
+    expect.assertions(6);
+    await start();
+    await vi.advanceTimersByTimeAsync(500);
+    window.dispatchEvent(new Event(event));
+    expect([activity.mock.calls.length, watching.mock.calls.length]).toStrictEqual([1, 1]);
+    vi.setSystemTime(new Date(second.all));
+    window.dispatchEvent(new Event(event));
+    await vi.advanceTimersByTimeAsync(500);
+    expect([activity.mock.calls.length, watching.mock.calls.length]).toStrictEqual([2, 2]);
+    window.dispatchEvent(new Event('focus'));
+    window.dispatchEvent(new Event('pageshow'));
+    await vi.advanceTimersByTimeAsync(500);
+    expect([activity.mock.calls.length, watching.mock.calls.length]).toStrictEqual([2, 2]);
+    expect(vi.getTimerCount()).toBe(2);
+    await vi.advanceTimersByTimeAsync(60000);
+    expect([activity.mock.calls.length, watching.mock.calls.length]).toStrictEqual([3, 4]);
+    useActivityStore().destroyActivityStore();
+    useWatchingStore().destroyWatchingStore();
+    vi.setSystemTime(Date.now() + 86400000);
+    window.dispatchEvent(new Event(event));
+    await vi.advanceTimersByTimeAsync(60000);
+    expect([activity.mock.calls.length, watching.mock.calls.length]).toStrictEqual([3, 4]);
+  });
+
+  it.each([
+    { event: 'response', wait: 1 },
+    { event: 'timeout', wait: 15000 },
+  ])('#471 replaces an expired poll when its $event arrives before focus', async ({ wait }) => {
+    expect.assertions(5);
+    const previous = Promise.withResolvers<typeof first>();
+    activity.mockReturnValueOnce(previous.promise).mockResolvedValue(second);
+    await start();
+    vi.setSystemTime(Date.now() + 20000);
+    await vi.advanceTimersByTimeAsync(wait);
+    previous.resolve(first);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(useActivityStore().loading).toBeFalsy();
+    expect(useActivityStore().activity.first).toBeUndefined();
+    window.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(activity).toHaveBeenCalledTimes(2);
+    expect(useActivityStore().activity.first).toStrictEqual(second);
+    window.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(activity).toHaveBeenCalledTimes(2);
+  });
+
+  it('#471 replaces reads past their deadline while sleep has suspended the timeout', async () => {
+    expect.assertions(5);
+    const oldActivity = Promise.withResolvers<typeof first>();
+    const oldViewing = Promise.withResolvers<typeof currentMovie>();
+    activity.mockReturnValueOnce(oldActivity.promise).mockResolvedValue(second);
+    watching.mockReturnValueOnce(oldViewing.promise).mockResolvedValue({ ...currentMovie, expires_at: '2026-12-29T00:00:00Z' });
+    await start();
+    vi.setSystemTime(new Date(second.all));
+    window.dispatchEvent(new Event('focus'));
+    window.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(500);
+    expect([activity.mock.calls.length, watching.mock.calls.length]).toStrictEqual([2, 2]);
+    expect(useWatchingStore().loading).toBeFalsy();
+    expect(useActivityStore().loading).toBeFalsy();
+    oldActivity.resolve(first);
+    oldViewing.resolve(currentMovie);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(useActivityStore().activity.first).toStrictEqual(second);
+    expect(useWatchingStore().watching?.expires_at).toBe('2026-12-29T00:00:00Z');
+  });
+
+  it('#471 checks each schedule independently and leaves disabled schedules stopped', async () => {
+    expect.assertions(3);
+    await start();
+    vi.setSystemTime(Date.now() + 32000);
+    window.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(500);
+    expect([activity.mock.calls.length, watching.mock.calls.length]).toStrictEqual([1, 2]);
+    useActivityStore().polling = 0;
+    useWatchingStore().polling = 0;
+    await vi.advanceTimersByTimeAsync(1000);
+    vi.setSystemTime(new Date(second.all));
+    window.dispatchEvent(new Event('focus'));
+    window.dispatchEvent(new Event('pageshow'));
+    await vi.advanceTimersByTimeAsync(60000);
+    expect([activity.mock.calls.length, watching.mock.calls.length]).toStrictEqual([1, 2]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('#205 re-arms both schedules after failure, hide and resume', async () => {
     expect.assertions(5);
     activity.mockRejectedValueOnce(new Error('offline'));
