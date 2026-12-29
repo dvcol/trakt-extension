@@ -13,8 +13,6 @@ import type { RateLimit } from '@dvcol/trakt-v2';
 
 import type { CheckinPayload } from '~/models/watching.model';
 
-import { historyId, type HistoryId } from '~/models/history-page.model';
-
 export const MANAGED_CHECKIN = Symbol('check-in');
 
 export function isCheckinConflict(error: unknown): error is TraktApiResponseError {
@@ -60,18 +58,9 @@ export class ProfileTraktClient extends TraktClient {
     return this.budget;
   }
 
-  get sharedQuota() {
-    const enabled =
-      import.meta.env.VITE_TRAKT_V2_ACTIVITY === 'true' ||
-      import.meta.env.VITE_TRAKT_V2_WATCHING === 'true' ||
-      import.meta.env.VITE_TRAKT_V2_CALENDAR === 'true' ||
-      import.meta.env.VITE_TRAKT_V2_HISTORY === 'true';
-    return enabled && !this.isStaging;
-  }
-
   /** Reserve before the final profile check and keep cancellation active until the receipt is parsed. */
   async postList({ resource, operation, payload }: ListPost, signal: AbortSignal, submit: SubmitOnce) {
-    if (this.sharedQuota) await (await this.limits()).reserve(false, signal);
+    await (await this.limits()).reserve(false, signal);
     const endpoint = resource === 'list' ? this.users.list.items : this.sync[resource];
     const { method, url, opts, body } = endpoint[operation];
     return submit(async () => {
@@ -88,28 +77,9 @@ export class ProfileTraktClient extends TraktClient {
     });
   }
 
-  /** The v1 SDK accepts only number[]. Use its authenticated route and serialize one validated integer without rounding it. */
-  async removeViewing(id: HistoryId, signal: AbortSignal, submit: SubmitOnce): Promise<unknown> {
-    const body = `{"ids":[${historyId.parse(id)}]}`;
-    if (this.sharedQuota) await (await this.limits()).reserve(false, signal);
-    const { method, url, opts } = this.sync.history.remove;
-    return submit(async () => {
-      const request = super._call({ method, url, opts }, {}, { body, cache: 'no-store', redirect: 'error' });
-      const cancel = () => request.cancel();
-      signal.addEventListener('abort', cancel, { once: true });
-      try {
-        const response = await request;
-        if (response.status !== 200) throw new Error('Unexpected Trakt removal status');
-        return await readWriteReceipt(response);
-      } finally {
-        signal.removeEventListener('abort', cancel);
-      }
-    });
-  }
-
   /** A 201 acknowledges the write. A subsequent body or polling failure must never prompt a second POST. */
   async startViewing(query: CheckinPayload, signal: AbortSignal, submit: SubmitOnce) {
-    if (this.sharedQuota) await (await this.limits()).reserve(false, signal);
+    await (await this.limits()).reserve(false, signal);
     return submit(async () => {
       const { method, url, opts, body } = this.checkin.add;
       const options = { cache: 'no-store', redirect: 'error', [MANAGED_CHECKIN]: true } as const;
@@ -130,7 +100,7 @@ export class ProfileTraktClient extends TraktClient {
 
   /** DELETE /checkin has no viewing ID. Confirm the provider still has the same play after any quota wait. */
   async cancelViewing(signal: AbortSignal, submit: (send: () => Promise<Response>) => Promise<Response | undefined>) {
-    if (this.sharedQuota) await (await this.limits()).reserve(false, signal);
+    await (await this.limits()).reserve(false, signal);
     return submit(async () => {
       const { method, url, opts } = this.checkin.delete;
       const request = super._call({ method, url, opts }, {}, { cache: 'no-store', redirect: 'error' });
@@ -147,8 +117,6 @@ export class ProfileTraktClient extends TraktClient {
   }
 
   protected override _call<P extends RecursiveRecord, O extends BaseTemplateOptions>(template: BaseTemplate<P, O>, params?: P, init?: BaseInit) {
-    if (!this.sharedQuota) return super._call(template, params, init);
-
     const input = snapshotRequest(params);
     const options = init && { ...init, headers: init.headers ? { ...init.headers } : undefined };
     const view = new AbortController();

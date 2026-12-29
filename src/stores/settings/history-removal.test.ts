@@ -1,4 +1,3 @@
-import { TraktApiResponseError } from '@dvcol/trakt-http-client/models';
 import { HttpError, RateLimit } from '@dvcol/trakt-v2';
 import { createPinia, disposePinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -101,25 +100,16 @@ describe('single-viewing removal', () => {
     expect(transport.mock.calls[0][1]?.body).toBe(JSON.stringify({ movies }));
   });
 
-  it.each(['legacy', 'staging'] as const)('selects v1 before sending for %s sessions', async mode => {
+  it('sends an exact viewing ID with an older saved session', async () => {
     expect.assertions(3);
-    vi.stubEnv('VITE_TRAKT_V2_HISTORY', 'true');
-    const setup = {
-      legacy: () => useAuthSettingsStore().setAuth({ trakt: { access_token: 'legacy', refresh_token: 'legacy', expires: Date.now() + 3600000 } }),
-      staging: async () => vi.spyOn(TraktService, 'isStaging', 'get').mockReturnValue(true),
-    };
-    await setup[mode]();
+    await useAuthSettingsStore().setAuth({ trakt: { access_token: 'legacy', refresh_token: 'legacy', expires: Date.now() + 3600000 } });
     transport.mockResolvedValueOnce(denied());
-    await expect(remove()).rejects.toBeInstanceOf(TraktApiResponseError);
+    await expect(remove()).rejects.toBeInstanceOf(HttpError);
     expect(transport).toHaveBeenCalledTimes(1);
     expect(transport.mock.calls[0][1]?.body).toBe('{"ids":[9007199254740993]}');
   });
 
-  describe.each([false, true])('v2 enabled = %s', enabled => {
-    beforeEach(() => {
-      vi.stubEnv('VITE_TRAKT_V2_HISTORY', String(enabled));
-    });
-
+  describe('confirmed viewing identity', () => {
     it.each([
       { movies: '1', episodes: '0', rejected: '', outcome: 'confirmed' },
       { movies: '1.0000000000000001', episodes: '0', rejected: '', outcome: 'unknown' },
@@ -161,7 +151,7 @@ describe('single-viewing removal', () => {
       expect.assertions(3);
       const renew = vi.spyOn(TraktService, 'renewGrant');
       transport.mockResolvedValueOnce(Response.json({}, { status }));
-      await expect(remove()).rejects.toBeInstanceOf(enabled ? HttpError : TraktApiResponseError);
+      await expect(remove()).rejects.toBeInstanceOf(HttpError);
       expect(transport).toHaveBeenCalledTimes(1);
       expect(renew).not.toHaveBeenCalled();
     });
@@ -170,7 +160,7 @@ describe('single-viewing removal', () => {
       vi.setSystemTime(Date.now() + 43200000);
       const renew = vi.spyOn(TraktService, 'renewGrant').mockResolvedValue(grant('renewed'));
       transport.mockResolvedValueOnce(denied());
-      await expect(remove()).rejects.toBeInstanceOf(enabled ? HttpError : TraktApiResponseError);
+      await expect(remove()).rejects.toBeInstanceOf(HttpError);
       expect(renew).toHaveBeenCalledTimes(1);
       expect(transport).toHaveBeenCalledTimes(1);
       expect(new Headers(transport.mock.calls[0][1]?.headers).get('authorization')).toBe('Bearer renewed');
@@ -190,7 +180,7 @@ describe('single-viewing removal', () => {
     });
     it.each(['switch', 'rotation', 'timeout'] as const)('rechecks the initiating grant after a quota wait interrupted by %s', async event => {
       expect.assertions(3);
-      vi.stubEnv('VITE_TRAKT_V2_ACTIVITY', 'true');
+
       const gate = deferred<void>();
       const reserve = vi.spyOn(RateLimit.prototype, 'reserve').mockReturnValueOnce(gate.promise);
       const cancelled = remove().catch((error: unknown) => error);
