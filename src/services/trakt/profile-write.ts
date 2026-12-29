@@ -68,7 +68,11 @@ export async function writeOnce(owner: ProfileClients, write: ProfileWrite) {
     throw error;
   } finally {
     owner.signal.removeEventListener('abort', close);
-    if (sent && 'invalidate' in write) await write.invalidate(owner);
+    if (sent && 'invalidate' in write) {
+      await write.invalidate(owner);
+      // Even if the response was lost, a signed-out view must not publish or refresh the result.
+      await checkProfile(owner, { requireSaved: true });
+    }
   }
 }
 
@@ -97,7 +101,10 @@ export function postList(owner: ProfileClients, input: ListPost, currentEdit?: (
   const change = snapshotRequest(input);
   return writeOnce(owner, {
     currentEdit,
-    dispatch: ({ signal, submit }) => owner.trakt.postList(change, signal, submit),
+    async dispatch(context) {
+      const { writeList } = await import('./v2-api');
+      return writeList(owner, context, change);
+    },
     async invalidate(profile) {
       const results = await Promise.allSettled(affectedPages(profile, change).map(page => page.invalidateAfterEdit()));
       if (results.some(result => result.status === 'rejected')) Logger.warn('Unable to invalidate all affected list pages');

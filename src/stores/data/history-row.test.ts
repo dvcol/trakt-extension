@@ -124,7 +124,7 @@ describe('history row action', () => {
         removeHistory.mockResolvedValueOnce(receipt);
         row.click();
         await row.result();
-        expect(removeHistory.mock.calls).toStrictEqual([[{ ids: [previous.id] }]]);
+        expect(removeHistory.mock.calls).toStrictEqual([[{ ids: [previous.id] }, expect.any(Function)]]);
         expect(useHistoryStore().history).toStrictEqual([latest]);
         expect(history).toHaveBeenCalledTimes(2);
         expect(history.mock.calls[1][1]).toBeTruthy();

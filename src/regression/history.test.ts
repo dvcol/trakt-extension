@@ -106,7 +106,7 @@ describe('history and progress', () => {
       const [click] = wrapper.emitted<[{ request: Promise<void> }]>('onClick') ?? [];
       await click[0].request;
       expect(failure).not.toHaveBeenCalled();
-      expect(removeHistory.mock.calls).toStrictEqual([[{ ids: [playId] }]]);
+      expect(removeHistory.mock.calls).toStrictEqual([[{ ids: [playId] }, expect.any(Function)]]);
       expect(store.history.map(row => row.id)).toStrictEqual([survivor.id]);
       expect(watched).toHaveBeenCalledTimes(1);
     } finally {

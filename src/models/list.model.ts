@@ -1,5 +1,3 @@
-import type { TraktApiIds } from '@dvcol/trakt-http-client/models';
-
 import type { ListScrollItemType } from '~/models/list-scroll.model';
 import type { PersonalListItem } from '~/models/personal-page.model';
 
@@ -93,7 +91,8 @@ export type ListItemTypes = 'show' | 'season' | 'episode' | 'movie';
 export const isListItemType = (type?: string): type is ListItemTypes => !!type && ['show', 'season', 'episode', 'movie'].includes(type);
 export const canFavorite = (type?: string) => type === 'show' || type === 'movie';
 
-export type AddOrRemoveIds = Pick<TraktApiIds, 'trakt'> | Pick<TraktApiIds, 'trakt'>[];
+type MediaId = { trakt: number };
+export type AddOrRemoveIds = MediaId | MediaId[];
 
 export type AddOrRemoveListQuery = {
   list: ListEntity;

@@ -442,7 +442,7 @@ describe('trakt reads', () => {
     expect(request.aborted).toBeTruthy();
   });
 
-  it('uses the v1 mutation payload captured at invocation', async () => {
+  it('uses the v2 mutation payload captured at invocation', async () => {
     expect.assertions(2);
     const body = { movies: [{ ids: { trakt: 11, slug: 'demo', imdb: 'tt1000011', tmdb: 111 } }] };
     transport.mockResolvedValueOnce(Response.json({ added: { movies: 1 } }));

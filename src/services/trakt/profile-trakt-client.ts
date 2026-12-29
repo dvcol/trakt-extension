@@ -3,9 +3,7 @@ import { TraktClient } from '@dvcol/trakt-http-client';
 import { TraktApiResponseError } from '@dvcol/trakt-http-client/models';
 import { getActivePinia, type Pinia } from 'pinia';
 
-import { readWriteReceipt } from './write-receipt';
-
-import type { ListPost, SubmitOnce } from './profile-write';
+import type { SubmitOnce } from './profile-write';
 import type { BaseInit, BaseTemplate, BaseTemplateOptions } from '@dvcol/base-http-client';
 import type { RecursiveRecord } from '@dvcol/common-utils';
 import type { TraktApiParams, TraktApiRequest, TraktApiTemplate } from '@dvcol/trakt-http-client/models';
@@ -56,25 +54,6 @@ export class ProfileTraktClient extends TraktClient {
       quotas.set(scope, byAccount);
     } else this.budget ??= new RateLimit();
     return this.budget;
-  }
-
-  /** Reserve before the final profile check and keep cancellation active until the receipt is parsed. */
-  async postList({ resource, operation, payload }: ListPost, signal: AbortSignal, submit: SubmitOnce) {
-    await (await this.limits()).reserve(false, signal);
-    const endpoint = resource === 'list' ? this.users.list.items : this.sync[resource];
-    const { method, url, opts, body } = endpoint[operation];
-    return submit(async () => {
-      const request = super._call({ method, url, opts, body }, payload, { cache: 'no-store', redirect: 'error' });
-      const cancel = () => request.cancel();
-      signal.addEventListener('abort', cancel, { once: true });
-      try {
-        const response = await request;
-        if (response.status !== 200 && !(operation === 'add' && response.status === 201)) throw new Error('Unexpected Trakt list status');
-        return await readWriteReceipt(response);
-      } finally {
-        signal.removeEventListener('abort', cancel);
-      }
-    });
   }
 
   /** A 201 acknowledges the write. A subsequent body or polling failure must never prompt a second POST. */
