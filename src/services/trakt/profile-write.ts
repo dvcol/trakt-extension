@@ -67,7 +67,7 @@ export type ListPost = { operation: 'add' | 'remove' } & (
 /** Invalidate the submitting profile even after a switch or a lost response. */
 function affectedPages({ history, snapshots }: ProfileClients, { resource, payload }: ListPost) {
   if (resource === 'history') {
-    return [history, snapshots.onDeck, snapshots.stats, 'movies' in payload ? snapshots.watchedMovies : snapshots.watchedShows];
+    return [history, snapshots.upNext, snapshots.stats, 'movies' in payload ? snapshots.watchedMovies : snapshots.watchedShows];
   }
   if (resource === 'collection') {
     return [snapshots.collection, snapshots.stats, 'movies' in payload ? snapshots.collectedMovies : snapshots.collectedShows];

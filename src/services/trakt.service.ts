@@ -56,7 +56,7 @@ import type { ReadContext, ReadResult } from '~/services/trakt/v2-api';
 import { airingWindow, dayKey } from '~/models/calendar-day.model';
 import { matchesListPage, matchesMedia, listPage, lists, ratingPage, stats, collectionPage } from '~/models/personal-page.model';
 import { parseMovieProgress, parseShowProgress } from '~/models/progress-snapshot.model';
-import { parseOnDeck } from '~/models/progress.model';
+import { parseUpNext, progressRows } from '~/models/progress.model';
 import { publicRating, type PublicRatingRequest } from '~/models/public-rating.model';
 import { ratingOutcome } from '~/models/rating-edit.model';
 import { searchPage } from '~/models/search-result.model';
@@ -85,7 +85,7 @@ import { useExtensionSettingsStore } from '~/stores/settings/extension.store';
 import { useUserSettingsStore } from '~/stores/settings/user.store';
 import { CachePrefix, TraktChromeCacheStore } from '~/utils/cache.utils';
 import { readWithDeadline } from '~/utils/read-deadline';
-import { cancellablePaginatedWriteJson, fetchOnDeck, getSessionUser } from '~/utils/trakt-service.utils';
+import { cancellablePaginatedWriteJson } from '~/utils/trakt-service.utils';
 
 // The v1 client copies request options into its call event. Symbol keys stay out of HTTP headers and serialized cache keys.
 const MANAGED_READ = Symbol('session read');
@@ -203,8 +203,8 @@ type Retention = Record<keyof SettingsAuth, number>;
 
 /** Scope cache invalidation to the dispatched write even if the user has since selected another account. */
 async function invalidatePlayback(owner: ProfileClients, includeHistory: boolean) {
-  const { onDeck, watchedMovies, watchedShows } = owner.snapshots;
-  const changes = [onDeck.invalidateAfterEdit(), watchedMovies.invalidateAfterEdit(), watchedShows.invalidateAfterEdit()];
+  const { upNext, watchedMovies, watchedShows } = owner.snapshots;
+  const changes = [upNext.invalidateAfterEdit(), watchedMovies.invalidateAfterEdit(), watchedShows.invalidateAfterEdit()];
   if (includeHistory) changes.push(owner.history.invalidateAfterEdit());
   const results = await Promise.allSettled(changes);
   // Legacy SDK cleanup can stall in browser storage. The new snapshots already have bounded invalidation.
@@ -604,24 +604,29 @@ export class TraktService {
   }
 
   static progress = {
-    async onDeck() {
+    async upNext() {
       const { profile } = TraktService;
+      const session = useAuthSettingsStore();
+      const initial = session.auth?.trakt;
+      let renewed = false;
       return readWithDeadline(
         async signal => {
-          const sessionUser = await getSessionUser();
-          const result = await profile.snapshots.onDeck.read({
-            key: JSON.stringify(sessionUser ?? null),
-            parse: parseOnDeck,
+          const result = await profile.snapshots.upNext.read({
+            key: 'episodes',
+            parse: parseUpNext,
             retention: CacheRetention.Hour * 2,
-            error: 'Invalid On Deck response',
+            error: 'Invalid Up Next response',
             signal,
+            reconcile: async active => {
+              if (!initial || !session.isAuthenticated || profile.signal.aborted) throw new ProfileChanged();
+              renewed = await renewRead(session, initial, active, profile.signal);
+            },
             load: async active => {
-              const call = fetchOnDeck(sessionUser, active);
-              const [response] = await Promise.all([call, TraktService.loadingBar(call, { signal: active })]);
-              return response;
+              const { readUpNext } = await import('./trakt/v2-api');
+              return readUpNext(profile, active, { session, renewed });
             },
           });
-          return result.data;
+          return progressRows(result);
         },
         profile.signal,
         15000,
@@ -1090,7 +1095,7 @@ export class TraktService {
     progress: {
       all: () =>
         Promise.all([
-          TraktService.profile.snapshots.onDeck.clear(),
+          TraktService.profile.snapshots.upNext.clear(),
           TraktService.profile.snapshots.watchedShows.clear(),
           TraktService.traktClient.shows.progress.watched.cached.evict(),
           TraktService.profile.snapshots.watchedMovies.clear(),
@@ -1098,21 +1103,21 @@ export class TraktService {
         ]),
       show: () =>
         Promise.all([
-          // Progress on deck
-          TraktService.profile.snapshots.onDeck.clear(),
+          // Up Next
+          TraktService.profile.snapshots.upNext.clear(),
           // Progress for watched episodes
           TraktService.profile.snapshots.watchedShows.clear(),
           TraktService.traktClient.shows.progress.watched.cached.evict(),
         ]),
       movie: () =>
         Promise.all([
-          // Progress on deck
-          TraktService.profile.snapshots.onDeck.clear(),
+          // Up Next
+          TraktService.profile.snapshots.upNext.clear(),
           // Progress for watched episodes
           TraktService.profile.snapshots.watchedMovies.clear(),
           TraktService.traktClient.sync.watched.cached.evict(),
         ]),
-      deck: () => TraktService.profile.snapshots.onDeck.clear(),
+      upNext: () => TraktService.profile.snapshots.upNext.clear(),
     },
     collection: {
       all: () => Promise.all([TraktService.evict.collection.show(), TraktService.profile.snapshots.collectedMovies.clear()]),

@@ -81,7 +81,7 @@ const manifest: WebManifest = {
     service_worker: 'scripts/background.js',
     type: 'module',
   },
-  permissions: ['storage', 'tabs', 'contextMenus', 'cookies', 'sidePanel'],
+  permissions: ['storage', 'tabs', 'contextMenus', 'sidePanel'],
   web_accessible_resources: [
     {
       resources: ['/views/options/index.html'],

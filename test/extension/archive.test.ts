@@ -39,7 +39,7 @@ const productionManifest = {
   options_ui: { page: 'views/options/index.html', open_in_tab: true },
   side_panel: { default_path: 'views/panel/index.html' },
   background: { service_worker: worker, type: 'module' },
-  permissions: ['storage', 'tabs', 'contextMenus', 'cookies', 'sidePanel'],
+  permissions: ['storage', 'tabs', 'contextMenus', 'sidePanel'],
   web_accessible_resources: [
     {
       resources: ['/views/options/index.html'],

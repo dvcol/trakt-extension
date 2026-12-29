@@ -82,22 +82,4 @@ export class NotificationService {
     });
     return notification;
   }
-
-  static userMismatch({ user, session }: { user: string; session: string }) {
-    const i18n = useI18n('notification');
-    const notification = this.notification.warning({
-      title: 'Warning: user mismatch',
-      description: `Displaying ${session} instead of ${user}`,
-      content: 'Current user does not match the session. \nPlease log out and log in from trakt.tv.',
-      meta: new Date().toLocaleDateString(),
-      action: renderButton(i18n('sign_out'), {
-        type: 'warning',
-        onClick: () => {
-          createTab({ url: ExternaLinks.trakt.signOut });
-          notification.destroy();
-        },
-      }),
-    });
-    return notification;
-  }
 }
