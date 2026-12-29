@@ -4,8 +4,7 @@ import { capitalizeEachWord, deCapitalise } from '@dvcol/common-utils/common/str
 import { NFlex } from 'naive-ui';
 import { computed, type PropType, toRefs } from 'vue';
 
-import type { SimklIdsExtended } from '@dvcol/simkl-http-client/models';
-import type { TraktApiIds, TraktMovieExtended } from '@dvcol/trakt-http-client/models';
+import type { MovieDetail } from '~/models/media-detail.model';
 
 import PanelAlias from '~/components/common/panel/PanelAlias.vue';
 
@@ -17,7 +16,7 @@ import { useI18n } from '~/utils/i18n.utils';
 
 const props = defineProps({
   movie: {
-    type: Object as PropType<TraktMovieExtended>,
+    type: Object as PropType<MovieDetail>,
     required: false,
   },
   watchedDate: {
@@ -86,7 +85,7 @@ const ids = computed(() => {
   return {
     ...simklMovie.value?.ids,
     ...movie.value?.ids,
-  } as Partial<TraktApiIds & SimklIdsExtended>;
+  };
 });
 
 const genres = computed(() => {
@@ -104,7 +103,7 @@ const year = computed(() => {
 
 const status = computed(() => {
   if (!movie?.value) return;
-  return capitalizeEachWord(movie.value?.status) || '-';
+  return capitalizeEachWord(movie.value?.status ?? '') || '-';
 });
 
 const country = computed(() => {

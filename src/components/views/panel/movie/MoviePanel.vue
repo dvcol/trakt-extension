@@ -229,7 +229,11 @@ const route = useRoute();
 onMounted(() => {
   const force = route.query.force === 'true';
   usePanelLists(force);
-  watch(movieId, id => fetchMovie(id, force), { immediate: true });
+  watch(
+    movieId,
+    id => fetchMovie(id, force).catch(() => Logger.warn('Unable to refresh movie')),
+    { immediate: true },
+  );
   fetchMovieWatched(force).catch(() => Logger.warn('Unable to refresh watched movies'));
   fetchMovieCollected(force).catch(() =>
     Logger.warn('Unable to refresh collected movies'),

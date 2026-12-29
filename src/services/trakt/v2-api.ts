@@ -352,7 +352,7 @@ function readExportPage(owner: ProfileClients, signal: AbortSignal, context: Rea
   );
 }
 
-/** Public scores must never consume the account's refresh token. */
+/** Public details and ratings never consume the account's refresh token. */
 async function readPublic(owner: ProfileClients, signal: AbortSignal, request: LibraryRequest): Promise<unknown> {
   const client = await publicApi(owner);
   const response = await request(client, { signal, cache: 'no-store' });

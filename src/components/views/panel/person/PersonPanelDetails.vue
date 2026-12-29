@@ -3,7 +3,7 @@ import { capitalizeEachWord } from '@dvcol/common-utils/common/string';
 import { NFlex } from 'naive-ui';
 import { computed, type PropType, toRefs } from 'vue';
 
-import type { TraktPersonExtended } from '@dvcol/trakt-http-client/models';
+import type { PersonDetail } from '~/models/media-detail.model';
 import type { TagLink } from '~/models/tag.model';
 
 import PanelLinks from '~/components/common/panel/PanelLinks.vue';
@@ -19,7 +19,7 @@ import { useI18n } from '~/utils/i18n.utils';
 
 const props = defineProps({
   person: {
-    type: Object as PropType<TraktPersonExtended>,
+    type: Object as PropType<PersonDetail>,
     required: false,
   },
 });

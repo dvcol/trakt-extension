@@ -1,9 +1,6 @@
 <script lang="ts" setup>
 import { computed, type PropType, toRefs } from 'vue';
 
-import type { SimklIdsExtended } from '@dvcol/simkl-http-client/models';
-import type { TraktApiIds } from '@dvcol/trakt-http-client/models';
-
 import TextField from '~/components/common/typography/TextField.vue';
 
 import {
@@ -14,6 +11,7 @@ import {
 } from '~/models/link.model';
 import {
   DataSource,
+  type DataSources,
   getIconFromSource,
   getLabelKeyFromSource,
   getSortedDataSources,
@@ -27,7 +25,7 @@ import { useI18n } from '~/utils/i18n.utils';
 
 const props = defineProps({
   ids: {
-    type: Object as PropType<Partial<TraktApiIds & SimklIdsExtended>>,
+    type: Object as PropType<Partial<Record<DataSources | 'slug', string | number>>>,
     required: false,
   },
   mode: {

@@ -10,6 +10,7 @@ import PanelPoster from '~/components/common/panel/PanelPoster.vue';
 import PersonPanelDetails from '~/components/views/panel/person/PersonPanelDetails.vue';
 import PersonPanelOverview from '~/components/views/panel/person/PersonPanelOverview.vue';
 
+import { Logger } from '~/services/logger.service';
 import { ResolveExternalLinks } from '~/settings/external.links';
 import { usePersonStore } from '~/stores/data/person.store';
 import { useI18n } from '~/utils/i18n.utils';
@@ -49,7 +50,11 @@ const titleUrl = computed(() => {
 const route = useRoute();
 onMounted(() => {
   const force = route.query.force === 'true';
-  watch(personId, async id => fetchPerson(id, force), { immediate: true });
+  watch(
+    personId,
+    id => fetchPerson(id, force).catch(() => Logger.warn('Unable to refresh person')),
+    { immediate: true },
+  );
 });
 </script>
 
