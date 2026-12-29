@@ -15,6 +15,7 @@ export const MessageType = {
 export type MessageTypes = (typeof MessageType)[keyof typeof MessageType];
 
 export type BadgeUpdatePayload = {
+  requestId?: string;
   title?: string;
   text?: string;
   color?: string;

@@ -3,7 +3,7 @@ import { createPinia, disposePinia, setActivePinia, storeToRefs } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { nextTick, ref, watch } from 'vue';
 
-import { deferred, expectedOutcome, MOVIE } from './fixtures';
+import { deferred, MOVIE } from './fixtures';
 
 import type { Pinia } from 'pinia';
 import type { CalendarQuery } from '~/models/calendar.model';
@@ -100,7 +100,7 @@ describe('calendar', () => {
         held.resolve([{ ...episode, first_aired: '2026-12-27T18:00:00Z' }]);
         await vi.advanceTimersByTimeAsync(1);
       }
-      expect(sendMessage.mock.calls.at(-1)?.[0].payload.text).toBe(expectedOutcome({ baseline: '1', target: '' }));
+      expect(sendMessage.mock.calls.at(-1)?.[0].payload).toMatchObject({ text: '', title: '' });
     });
   });
 
