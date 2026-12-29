@@ -94,13 +94,26 @@ async function startWorker(directory: string): Promise<Handlers> {
   const setBadgeText = vi.fn();
   const listeners = new Set<(message: unknown) => Promise<void> | undefined>();
   const onMessage = { addListener: listeners.add.bind(listeners) };
-  const storage = { local: {}, sync: {}, session: {} };
+  const requestId = 'current';
+  const values: Record<string, unknown> = {
+    'badge.request': { requests: [{ id: requestId, expires: Date.now() + 60000 }] },
+  };
+  const session = {
+    get: async (key: string) => ({ [key]: values[key] }),
+    set: async (changes: Record<string, unknown>) => {
+      Object.assign(values, changes);
+    },
+  };
+  const storage = { local: {}, sync: {}, session };
   vi.stubGlobal('chrome', { runtime: { id: 'test', onInstalled, onMessage }, contextMenus: { onClicked }, storage, action: { setBadgeText } });
   await import(pathToFileURL(path.join(directory, worker)).href);
   await Promise.all(
     [...listeners].map(async listener => {
-      await listener({ type: 'other', payload: { text: 'wrong' } });
-      await listener({ type: 'badge-update', payload: { text: '7' } });
+      await listener({ type: 'other', payload: { text: 'wrong', requestId } });
+      await listener({ type: 'badge-update', payload: { text: 'unclaimed' } });
+      await listener({ type: 'badge-update', payload: { text: 'stale', requestId: 'old' } });
+      await listener({ type: 'badge-update', payload: { text: '7', requestId } });
+      await listener({ type: 'badge-update', payload: { text: 'replay', requestId } });
     }),
   );
   return {
