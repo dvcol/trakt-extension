@@ -5,8 +5,8 @@ import { computed, type ComputedRef, type PropType, toRefs } from 'vue';
 
 import { type RouteLocationRaw, RouterLink, useRoute } from 'vue-router';
 
-import type { TraktEpisodeShort } from '@dvcol/trakt-http-client/models';
 import type { ShowProgress } from '~/models/list-scroll.model';
+import type { EpisodeDetail } from '~/models/media-detail.model';
 import type { ShowSeasons } from '~/stores/data/show.store';
 
 import ButtonLink from '~/components/common/buttons/ButtonLink.vue';
@@ -23,7 +23,7 @@ const props = defineProps({
     required: false,
   },
   episodes: {
-    type: Array as PropType<TraktEpisodeShort[]>,
+    type: Array as PropType<EpisodeDetail[]>,
     required: false,
   },
   progress: {

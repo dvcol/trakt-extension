@@ -446,8 +446,10 @@ onMounted(() => {
     [showId, seasonNb, episodeNb],
     ([_showId, _seasonNb, _episodeNb]) => {
       if (_showId !== undefined) {
-        fetchShow(_showId, force);
-        fetchShowSeasons(_showId, force);
+        fetchShow(_showId, force).catch(() => Logger.warn('Unable to refresh show'));
+        fetchShowSeasons(_showId, force).catch(() =>
+          Logger.warn('Unable to refresh seasons'),
+        );
         fetchShowProgress(_showId, { force }).catch(() =>
           Logger.warn('Unable to refresh show progress'),
         );
@@ -456,11 +458,15 @@ onMounted(() => {
         );
 
         if (_seasonNb !== undefined) {
-          fetchShowSeasonEpisodes(_showId, _seasonNb, force);
+          fetchShowSeasonEpisodes(_showId, _seasonNb, force).catch(() =>
+            Logger.warn('Unable to refresh season episodes'),
+          );
         }
 
         if (_seasonNb !== undefined && _episodeNb !== undefined) {
-          fetchShowEpisode(_showId, _seasonNb, _episodeNb, force);
+          fetchShowEpisode(_showId, _seasonNb, _episodeNb, force).catch(() =>
+            Logger.warn('Unable to refresh episode'),
+          );
         }
       }
     },

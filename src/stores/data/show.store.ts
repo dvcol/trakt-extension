@@ -1,9 +1,7 @@
 import { defineStore, storeToRefs } from 'pinia';
 
-import { reactive } from 'vue';
-
 import type { BaseCacheOption } from '@dvcol/base-http-client';
-import type { TraktEpisodeExtended, TraktEpisodeShort, TraktSeasonExtended, TraktShowExtended } from '@dvcol/trakt-http-client/models';
+import type { SeasonDetail } from '~/models/media-detail.model';
 
 import type { ProgressShow } from '~/models/progress-snapshot.model';
 
@@ -12,25 +10,11 @@ import { ErrorService } from '~/services/error.service';
 import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
 import { TraktService } from '~/services/trakt.service';
-import { useProgressSnapshots } from '~/stores/composable/use-progress-snapshots';
+import { useResourceSnapshots } from '~/stores/composable/use-resource-snapshots';
 import { useSimklStore, useSimklStoreRefs } from '~/stores/data/simkl.store';
-import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { parseInstant } from '~/utils/date.utils';
-import { ErrorCount, type ErrorDictionary } from '~/utils/retry.utils';
-import { clearProxy } from '~/utils/vue.utils';
 
-export type ShowSeasons = Record<number, TraktSeasonExtended>;
-
-type ShowDictionary = Record<string, TraktShowExtended>;
-type ShowSeasonDictionary = Record<string, ShowSeasons>;
-type ShowSeasonEpisodesDictionary = Record<string, Record<number, TraktEpisodeShort[]>>;
-type ShowEpisodeDictionary = Record<string, Record<number, Record<number, TraktEpisodeExtended>>>;
-type LoadingDictionary = Record<string, boolean>;
-type SeasonEpisodesLoadingDictionary = Record<string, Record<number, boolean>>;
-type EpisodeLoadingDictionary = Record<string, Record<number, Record<number, boolean>>>;
-
-type SeasonEpisodesErrorDictionary = Record<string, Record<number, ErrorCount>>;
-type EpisodeErrorDictionary = Record<string, Record<number, Record<number, ErrorCount>>>;
+export type ShowSeasons = Record<number, SeasonDetail>;
 
 const watchProgressToListProgress = (progress: ProgressShow, id: string | number, type: ShowProgressTypes): ShowProgress => {
   const watched = type === ShowProgressType.Watched;
@@ -77,32 +61,54 @@ const watchProgressToListProgress = (progress: ProgressShow, id: string | number
 };
 
 export const useShowStore = defineStore('data.show', () => {
-  const shows = reactive<ShowDictionary>({});
-  const showsSeasons = reactive<ShowSeasonDictionary>({});
-  const showsSeasonEpisodes = reactive<ShowSeasonEpisodesDictionary>({});
-  const showsEpisodes = reactive<ShowEpisodeDictionary>({});
-  const watched = useProgressSnapshots({
+  const { simklEnabled } = useSimklStoreRefs();
+  const { fetchShow: fetchSimklShow, fetchAnime: fetchSimklAnime } = useSimklStore();
+  const shows = useResourceSnapshots({
+    label: 'show',
+    read: (id, options, signal) => TraktService.show.summary(id, options.force, signal),
+    notify: (error, id) => NotificationService.error(`Failed to fetch show '${id}'.`, error),
+    published(show, options) {
+      if (!simklEnabled.value || !show.ids.imdb) return;
+      const fetchDetails = show.genres?.includes('anime') ? fetchSimklAnime : fetchSimklShow;
+      fetchDetails(show.ids.imdb, options.force).catch(() => Logger.warn('Unable to fetch Simkl show'));
+    },
+  });
+  const seasons = useResourceSnapshots({
+    label: 'show seasons',
+    async read(id, options, signal): Promise<ShowSeasons> {
+      const entries = await TraktService.show.seasons(id, options.force, signal);
+      return Object.fromEntries(entries.map(season => [season.number, season]));
+    },
+    notify: (error, id) => NotificationService.error(`Failed to fetch show seasons '${id}'.`, error),
+  });
+  const seasonEpisodes = useResourceSnapshots({
+    label: 'season episodes',
+    read: ([id, season]: [string, number], options, signal) => TraktService.show.season(id, season, options.force, signal),
+    notify: (error, [id, season]) => NotificationService.error(`Failed to fetch show '${id}', season '${season}'.`, error),
+  });
+  const episodes = useResourceSnapshots({
+    label: 'episode',
+    read: ([id, season, episode]: [string, number, number], options, signal) =>
+      TraktService.show.episode({ id, season, episode }, options.force, signal),
+    notify: (error, [id, season, episode]) =>
+      NotificationService.error(`Failed to fetch show '${id}', season '${season}', episode '${episode}'.`, error),
+  });
+  const watched = useResourceSnapshots({
+    retryAfterEdit: true,
     label: 'show progress',
     read: (id, options, signal) => TraktService.progress.show.watched(id, options, signal),
   });
-  const collected = useProgressSnapshots({
+  const collected = useResourceSnapshots({
+    retryAfterEdit: true,
     label: 'show collection progress',
     read: (id, options, signal) => TraktService.progress.show.collection(id, options, signal),
   });
 
-  const showsLoading = reactive<LoadingDictionary>({});
-  const showsSeasonsLoading = reactive<LoadingDictionary>({});
-  const showsSeasonEpisodesLoading = reactive<SeasonEpisodesLoadingDictionary>({});
-  const showsEpisodesLoading = reactive<EpisodeLoadingDictionary>({});
-  const showsError = reactive<ErrorDictionary>({});
-  const showsSeasonsError = reactive<ErrorDictionary>({});
-  const showsSeasonEpisodesError = reactive<SeasonEpisodesErrorDictionary>({});
-  const showsEpisodesError = reactive<EpisodeErrorDictionary>({});
   ErrorService.registerDictionary('show', {
-    shows: showsError,
-    seasons: showsSeasonsError,
-    seasonEpisodes: showsSeasonEpisodesError,
-    episodes: showsEpisodesError,
+    shows: shows.errors,
+    seasons: seasons.errors,
+    seasonEpisodes: seasonEpisodes.errors,
+    episodes: episodes.errors,
     watched: watched.errors,
     collected: collected.errors,
   });
@@ -113,183 +119,29 @@ export const useShowStore = defineStore('data.show', () => {
   };
 
   const clearState = () => {
-    clearProxy(shows);
-    clearProxy(showsSeasons);
-    clearProxy(showsSeasonEpisodes);
-    clearProxy(showsEpisodes);
-
-    clearProxy(showsLoading);
-    clearProxy(showsSeasonsLoading);
-    clearProxy(showsSeasonEpisodesLoading);
-    clearProxy(showsEpisodesLoading);
-
-    clearProxy(showsError);
-    clearProxy(showsSeasonsError);
-    clearProxy(showsSeasonEpisodesError);
-    clearProxy(showsEpisodesError);
-
+    shows.clear();
+    seasons.clear();
+    seasonEpisodes.clear();
+    episodes.clear();
     clearProgressState();
   };
 
-  const { simklEnabled } = useSimklStoreRefs();
-  const { fetchShow: fetchSimklShow, fetchAnime: fetchSimklAnime } = useSimklStore();
-  const { isAuthenticated } = useAuthSettingsStoreRefs();
-  const fetchShow = async (id: string, force?: boolean) => {
-    if (!isAuthenticated.value) {
-      Logger.error('Cannot fetch show, user is not authenticated');
-      return;
-    }
-    if (showsLoading[id]) {
-      Logger.warn('Already fetching show', id);
-      return;
-    }
-
-    Logger.debug('Fetching Show', id);
-
-    showsLoading[id] = true;
-    try {
-      shows[id] = await TraktService.show.summary(id, force);
-
-      if (simklEnabled.value && shows[id].ids.imdb) {
-        if (shows[id].genres.includes('anime')) await fetchSimklAnime(shows[id].ids.imdb, force);
-        else await fetchSimklShow(shows[id].ids.imdb, force);
-      }
-
-      delete showsError[id];
-    } catch (e) {
-      Logger.error('Failed to fetch show', id);
-      NotificationService.error(`Failed to fetch show '${id}'.`, e);
-      showsError[id] = ErrorCount.fromDictionary(showsError, id, e);
-      throw e;
-    } finally {
-      showsLoading[id] = false;
-    }
-  };
-
+  const fetchShow = (id: string, force?: boolean) => shows.load(id, { force });
   const fetchShowProgress = (id: string, options?: BaseCacheOption) => watched.load(id, options);
   const fetchShowCollectionProgress = (id: string, options?: BaseCacheOption) => collected.load(id, options);
+  const fetchShowSeasons = (id: string, force?: boolean) => seasons.load(id, { force });
+  const fetchShowSeasonEpisodes = (id: string, season: number, force?: boolean) => seasonEpisodes.load([id, season], { force });
+  const fetchShowEpisode = (id: string, season: number, episode: number, force?: boolean) => episodes.load([id, season, episode], { force });
 
-  const fetchShowSeasons = async (id: string, force?: boolean) => {
-    if (!isAuthenticated.value) {
-      Logger.error('Cannot fetch show seasons, user is not authenticated');
-      return;
-    }
-    if (showsSeasonsLoading[id]) {
-      Logger.warn('Already fetching show seasons', id);
-      return;
-    }
-
-    Logger.debug('Fetching Show Seasons', id);
-
-    showsSeasonsLoading[id] = true;
-    try {
-      const seasons = await TraktService.show.seasons(id, force);
-      showsSeasons[id] = seasons.reduce<ShowSeasonDictionary[number]>((acc, season) => {
-        acc[season.number] = season;
-        return acc;
-      }, {});
-      delete showsSeasonsError[id];
-    } catch (e) {
-      Logger.error('Failed to fetch show seasons', id);
-      NotificationService.error(`Failed to fetch show seasons '${id}'.`, e);
-      showsSeasonsError[id] = ErrorCount.fromDictionary(showsSeasonsError, id, e);
-      throw e;
-    } finally {
-      showsSeasonsLoading[id] = false;
-    }
-  };
-
-  const fetchShowSeasonEpisodes = async (id: string, season: number, force?: boolean) => {
-    if (!isAuthenticated.value) {
-      Logger.error('Cannot fetch show season episodes, user is not authenticated');
-      return;
-    }
-    if (showsSeasonEpisodesLoading[id]?.[season]) {
-      Logger.warn('Already fetching show season episodes', id, season);
-      return;
-    }
-
-    Logger.debug('Fetching Show Season Episodes', id, season);
-
-    if (!showsSeasonEpisodesLoading[id]) showsSeasonEpisodesLoading[id] = {};
-    showsSeasonEpisodesLoading[id][season] = true;
-    try {
-      const episodes = await TraktService.show.season(id, season, force);
-      if (!showsSeasonEpisodes[id]) showsSeasonEpisodes[id] = {};
-      showsSeasonEpisodes[id][season] = episodes;
-      delete showsSeasonEpisodesError[id]?.[season];
-    } catch (e) {
-      Logger.error('Failed to fetch show season episodes', id, season);
-      NotificationService.error(`Failed to fetch show season episodes '${id}', season '${season}'.`, e);
-      showsSeasonEpisodesError[id] = {
-        ...showsSeasonEpisodesError[id],
-        [season]: ErrorCount.fromDictionary(showsSeasonEpisodesError[id], season, e),
-      };
-      throw e;
-    } finally {
-      showsSeasonEpisodesLoading[id][season] = false;
-    }
-  };
-
-  const fetchShowEpisode = async (id: string, season: number, episode: number, force?: boolean) => {
-    if (!isAuthenticated.value) {
-      Logger.error('Cannot fetch show episodes, user is not authenticated');
-      return;
-    }
-    if (showsEpisodesLoading[id]?.[season]?.[episode]) {
-      Logger.warn('Already fetching show episodes', id, season, episode);
-      return;
-    }
-
-    Logger.debug('Fetching Show Episodes', id, season, episode);
-
-    if (!showsEpisodesLoading[id]) showsEpisodesLoading[id] = {};
-    if (!showsEpisodesLoading[id][season]) showsEpisodesLoading[id][season] = {};
-    showsEpisodesLoading[id][season][episode] = true;
-    try {
-      if (!showsEpisodes[id]) showsEpisodes[id] = {};
-      if (!showsEpisodes[id][season]) showsEpisodes[id][season] = {};
-      showsEpisodes[id][season][episode] = await TraktService.show.episode({ id, season, episode }, force);
-      delete showsEpisodesError[id]?.[season]?.[episode];
-    } catch (e) {
-      Logger.error('Failed to fetch show episodes', id, season, episode);
-      NotificationService.error(`Failed to fetch show episodes '${id}', season '${season}', episode '${episode}'.`, e);
-      showsEpisodesError[id] = {
-        ...showsEpisodesError[id],
-        [season]: {
-          ...showsEpisodesError[id]?.[season],
-          [episode]: ErrorCount.fromDictionary(showsEpisodesError[id]?.[season], episode, e),
-        },
-      };
-      throw e;
-    } finally {
-      showsEpisodesLoading[id][season][episode] = false;
-    }
-  };
-
-  const getShowLoading = (id: number | string) => showsLoading[id.toString()];
-  const getShow = (id: number | string) => {
-    if (showsLoading[id.toString()]) return undefined;
-    return shows[id.toString()];
-  };
-
-  const getSeasonsLoading = (id: number | string) => showsSeasonsLoading[id.toString()];
-  const getShowSeasons = (id: number | string) => {
-    if (showsSeasonsLoading[id.toString()]) return undefined;
-    return showsSeasons[id.toString()];
-  };
-
-  const getSeasonEpisodesLoading = (id: number | string, season: number) => showsSeasonEpisodesLoading[id.toString()]?.[season];
-  const getShowSeasonEpisodes = (id: number | string, season: number) => {
-    if (showsSeasonEpisodesLoading[id.toString()]?.[season]) return undefined;
-    return showsSeasonEpisodes[id.toString()]?.[season];
-  };
-
-  const getEpisodesLoading = (id: number | string, season: number, episode: number) => showsEpisodesLoading[id.toString()]?.[season]?.[episode];
-  const getShowEpisode = ({ id, season, episode }: { id: number | string; season: number; episode: number }) => {
-    if (showsEpisodesLoading[id.toString()]?.[season]?.[episode]) return undefined;
-    return showsEpisodes[id.toString()]?.[season]?.[episode];
-  };
+  const getShowLoading = (id: number | string) => shows.loading(String(id));
+  const getShow = (id: number | string) => shows.get(String(id));
+  const getSeasonsLoading = (id: number | string) => seasons.loading(String(id));
+  const getShowSeasons = (id: number | string) => seasons.get(String(id));
+  const getSeasonEpisodesLoading = (id: number | string, season: number) => seasonEpisodes.loading([String(id), season]);
+  const getShowSeasonEpisodes = (id: number | string, season: number) => seasonEpisodes.get([String(id), season]);
+  const getEpisodesLoading = (id: number | string, season: number, episode: number) => episodes.loading([String(id), season, episode]);
+  const getShowEpisode = ({ id, season, episode }: { id: number | string; season: number; episode: number }) =>
+    episodes.get([String(id), season, episode]);
 
   const getShowProgressLoading = (id: number | string) => watched.loading(String(id));
   const getShowWatchedProgress = (id: number | string) => {
@@ -306,6 +158,10 @@ export const useShowStore = defineStore('data.show', () => {
   };
 
   const initShowStore = (signal?: AbortSignal) => {
+    shows.init(signal);
+    seasons.init(signal);
+    seasonEpisodes.init(signal);
+    episodes.init(signal);
     watched.init(signal);
     collected.init(signal);
   };

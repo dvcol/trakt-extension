@@ -5,16 +5,15 @@ import { NFlex } from 'naive-ui';
 import { computed, type PropType, toRefs } from 'vue';
 
 import type {
-  TraktEpisodeExtended,
-  TraktSeasonExtended,
-  TraktShowExtended,
-} from '@dvcol/trakt-http-client/models';
-
-import type {
   EpisodeProgress,
   SeasonProgress,
   ShowProgress,
 } from '~/models/list-scroll.model';
+import type {
+  EpisodeDetail,
+  SeasonDetail,
+  ShowDetail,
+} from '~/models/media-detail.model';
 
 import PanelAlias from '~/components/common/panel/PanelAlias.vue';
 
@@ -26,15 +25,15 @@ import { useI18n } from '~/utils/i18n.utils';
 
 const props = defineProps({
   episode: {
-    type: Object as PropType<TraktEpisodeExtended>,
+    type: Object as PropType<EpisodeDetail>,
     required: false,
   },
   season: {
-    type: Object as PropType<TraktSeasonExtended>,
+    type: Object as PropType<SeasonDetail>,
     required: false,
   },
   show: {
-    type: Object as PropType<TraktShowExtended>,
+    type: Object as PropType<ShowDetail>,
     required: false,
   },
   mode: {
@@ -150,7 +149,7 @@ const year = computed(() => {
 
 const status = computed(() => {
   if (!show?.value) return;
-  return capitalizeEachWord(show.value?.status) || '-';
+  return capitalizeEachWord(show.value?.status ?? '') || '-';
 });
 
 const airedEpisodes = computed(() => {

@@ -19,21 +19,21 @@ function started(value: unknown) {
     return value.started;
 }
 
+const publicGroups = ['public-ratings', 'search', 'movie-lookup', 'movies', 'people', 'shows', 'seasons', 'episodes'] as const;
+const publicSources = new Set<string>(publicGroups);
 type SnapshotGroup =
+  | (typeof publicGroups)[number]
   | 'history'
   | 'movie-watched'
   | 'movie-collected'
   | 'show-watched'
   | 'show-collected'
   | 'watchlist'
-  | 'search'
-  | 'movie-lookup'
   | 'favorites'
   | 'collection'
   | 'lists'
   | 'collaborations'
   | 'list-items'
-  | 'public-ratings'
   | 'ratings'
   | 'ratings-movies'
   | 'ratings-shows'
@@ -51,6 +51,7 @@ type SnapshotRead<Value extends object> = SnapshotSource & {
   key: string;
   pages?: { key: string; first: boolean };
   parse: (value: unknown) => Value | undefined;
+  stale?: (snapshot: Value, cachedAt: number) => boolean;
   error: string;
   force?: boolean;
   retention?: number;
@@ -73,7 +74,7 @@ export class ProfileSnapshots {
 
   constructor(owner: ProfileClients, source: SnapshotGroup) {
     this.owner = owner;
-    this.requiresGrant = !['public-ratings', 'search', 'movie-lookup'].includes(source);
+    this.requiresGrant = !publicSources.has(source);
     this.lock = `trakt-extension.${source}.${owner.account}`;
     this.prefix = `${source}:${owner.trakt.isStaging ? 'staging' : 'production'}:`;
     this.revisionKey = `meta:${this.prefix}revision`;
@@ -167,7 +168,18 @@ export class ProfileSnapshots {
     }
   }
 
-  async read<Value extends object>({ key: id, pages, load, reconcile, parse, error, force, retention, signal }: SnapshotRead<Value>): Promise<Value> {
+  async read<Value extends object>({
+    key: id,
+    pages,
+    load,
+    reconcile,
+    parse,
+    stale,
+    error,
+    force,
+    retention,
+    signal,
+  }: SnapshotRead<Value>): Promise<Value> {
     const { revision } = this;
     const current = () => !this.owner.signal.aborted && !signal?.aborted && revision === this.revision;
     const check = () => {
@@ -202,7 +214,9 @@ export class ProfileSnapshots {
           if (age < 0 || age >= ttl || typeof entry.evictAt !== 'number' || !(entry.evictAt > Date.now())) return savedEntry;
           const boundary = await firstPageVersion(stamp);
           if (boundary !== undefined && (savedEntry.previous === undefined || savedEntry.previous < boundary)) return savedEntry;
-          return { ...savedEntry, snapshot: parse(entry.value) };
+          const snapshot = parse(entry.value);
+          if (snapshot && stale?.(snapshot, entry.cachedAt)) return savedEntry;
+          return { ...savedEntry, snapshot };
         });
       };
       const lookup = async () => {

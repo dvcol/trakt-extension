@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { sentenceCase } from '@dvcol/common-utils/common/string';
-import {
-  type TraktEpisodeExtended,
-  type TraktSeasonExtended,
-  type TraktShowExtended,
-} from '@dvcol/trakt-http-client/models';
+
 import { computed, onMounted, type PropType, toRefs, watch } from 'vue';
 
 import PanelStatistics from '~/components/common/panel/PanelStatistics.vue';
 import PanelTrailers from '~/components/common/panel/PanelTrailers.vue';
+import {
+  type EpisodeDetail,
+  type SeasonDetail,
+  type ShowDetail,
+} from '~/models/media-detail.model';
 import { episodeIndex } from '~/models/media-summary.model';
 import {
   RatingType,
@@ -38,15 +39,15 @@ const i18n = useI18n('panel', 'statistics');
 
 const props = defineProps({
   episode: {
-    type: Object as PropType<TraktEpisodeExtended>,
+    type: Object as PropType<EpisodeDetail>,
     required: false,
   },
   season: {
-    type: Object as PropType<TraktSeasonExtended>,
+    type: Object as PropType<SeasonDetail>,
     required: false,
   },
   show: {
-    type: Object as PropType<TraktShowExtended>,
+    type: Object as PropType<ShowDetail>,
     required: false,
   },
   mode: {

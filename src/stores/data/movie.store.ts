@@ -1,8 +1,6 @@
 import { defineStore, storeToRefs } from 'pinia';
 
-import { computed, reactive, ref, watch, onScopeDispose } from 'vue';
-
-import type { TraktMovieExtended } from '@dvcol/trakt-http-client/models';
+import { computed, ref, watch, onScopeDispose } from 'vue';
 
 import type { ProgressMovie } from '~/models/progress-snapshot.model';
 
@@ -11,20 +9,14 @@ import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
 import { TraktService } from '~/services/trakt.service';
 import { libraryPreferences } from '~/stores/composable/library-preferences';
-import { useProgressSnapshots } from '~/stores/composable/use-progress-snapshots';
+import { useResourceSnapshots } from '~/stores/composable/use-resource-snapshots';
 import { useSimklStore, useSimklStoreRefs } from '~/stores/data/simkl.store';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
-import { ErrorCount, type ErrorDictionary } from '~/utils/retry.utils';
-import { clearProxy } from '~/utils/vue.utils';
-
-type MovieDictionary = Record<string, TraktMovieExtended>;
 
 function movieSnapshot(rows: readonly ProgressMovie[]) {
   return new Map(rows.map(row => [String(row.movie.ids.trakt), row]));
 }
-
-type LoadingDictionary = Record<string, boolean>;
 
 type MovieState = {
   init: boolean;
@@ -35,25 +27,35 @@ const MovieStoreConstants = {
 };
 
 export const useMovieStore = defineStore(MovieStoreConstants.Store, () => {
-  const movies = reactive<MovieDictionary>({});
-  const watched = useProgressSnapshots({
+  const { simklEnabled } = useSimklStoreRefs();
+  const { fetchMovie: fetchSimklMovie } = useSimklStore();
+  const movies = useResourceSnapshots({
+    label: 'movie',
+    read: (id, options, signal) => TraktService.movie(id, options.force, signal),
+    notify: (error, id) => NotificationService.error(`Failed to fetch movie '${id}'.`, error),
+    published(movie, options) {
+      if (!simklEnabled.value || !movie.ids.imdb) return;
+      fetchSimklMovie(movie.ids.imdb, options.force).catch(() => Logger.warn('Unable to fetch Simkl movie'));
+    },
+  });
+  const watched = useResourceSnapshots({
+    retryAfterEdit: true,
     label: 'watched movies',
     read: async (_id, options, signal) => movieSnapshot(await TraktService.progress.movie.watched(options.force, signal)),
     notify: error => NotificationService.error('Failed to fetch watched movies', error),
   });
-  const collected = useProgressSnapshots({
+  const collected = useResourceSnapshots({
+    retryAfterEdit: true,
     label: 'collected movies',
     read: async (_id, options, signal) => movieSnapshot(await TraktService.progress.movie.collection(options.force, signal)),
     notify: error => NotificationService.error('Failed to fetch collected movies', error),
   });
   const init = ref(false);
 
-  const loading = reactive<LoadingDictionary>({});
   const loadingWatched = computed(() => watched.loading('all'));
   const loadingCollected = computed(() => collected.loading('all'));
 
-  const movieErrors = reactive<ErrorDictionary>({});
-  ErrorService.registerDictionary('movie', { movies: movieErrors, watched: watched.errors, collected: collected.errors });
+  ErrorService.registerDictionary('movie', { movies: movies.errors, watched: watched.errors, collected: collected.errors });
 
   const saveState = async () =>
     storage.local.set<MovieState>(MovieStoreConstants.Store, {
@@ -72,47 +74,16 @@ export const useMovieStore = defineStore(MovieStoreConstants.Store, () => {
 
   const clearState = () => {
     cancelRestore();
-    clearProxy(movies);
-    clearProxy(loading);
+    movies.clear();
     clearProgressState();
-    clearProxy(movieErrors);
   };
 
-  const { simklEnabled } = useSimklStoreRefs();
-  const { fetchMovie: fetchSimklMovie } = useSimklStore();
   const { user, isAuthenticated } = useAuthSettingsStoreRefs();
   watch([user, isAuthenticated], cancelRestore, { flush: 'sync' });
   onScopeDispose(cancelRestore);
-  const fetchMovie = async (id: string | number, force?: boolean) => {
-    if (!isAuthenticated.value) {
-      Logger.error('Cannot fetch movie, user is not authenticated');
-      return;
-    }
-    if (loading[id]) {
-      Logger.warn('Already fetching movie', id);
-      return;
-    }
-
-    Logger.debug('Fetching movie', id);
-
-    loading[id] = true;
-
-    try {
-      movies[id] = await TraktService.movie(id, force);
-      if (simklEnabled.value && movies[id]?.ids?.imdb) await fetchSimklMovie(movies[id].ids.imdb, force);
-      delete movieErrors[id.toString()];
-    } catch (error) {
-      Logger.error('Failed to fetch movie', id);
-      NotificationService.error(`Failed to fetch movie '${id}'.`, error);
-      movieErrors[id.toString()] = ErrorCount.fromDictionary(movieErrors, id.toString(), error);
-      throw error;
-    } finally {
-      loading[id] = false;
-    }
-  };
-
-  const getMovieLoading = (id: string | number) => computed(() => loading[id.toString()]);
-  const getMovie = (id: string | number) => computed(() => movies[id.toString()]);
+  const fetchMovie = (id: string | number, force?: boolean) => movies.load(String(id), { force });
+  const getMovieLoading = (id: string | number) => computed(() => movies.loading(String(id)));
+  const getMovie = (id: string | number) => computed(() => movies.get(String(id)));
 
   const fetchMovieWatched = (force?: boolean) => watched.load('all', { force });
   const fetchMovieCollected = (force?: boolean) => collected.load('all', { force });
@@ -128,6 +99,7 @@ export const useMovieStore = defineStore(MovieStoreConstants.Store, () => {
 
   const initMovieStore = async (signal?: AbortSignal) => {
     if (signal?.aborted) return;
+    movies.init(signal);
     watched.init(signal);
     collected.init(signal);
     const owner = revision;

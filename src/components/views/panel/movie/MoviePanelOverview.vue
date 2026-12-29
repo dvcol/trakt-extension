@@ -2,13 +2,13 @@
 import { deCapitalise } from '@dvcol/common-utils/common/string';
 import { computed, type PropType, toRefs } from 'vue';
 
-import type { TraktMovieExtended } from '@dvcol/trakt-http-client/models';
+import type { MovieDetail } from '~/models/media-detail.model';
 
 import PanelOverview from '~/components/common/panel/PanelOverview.vue';
 
 const props = defineProps({
   movie: {
-    type: Object as PropType<TraktMovieExtended>,
+    type: Object as PropType<MovieDetail>,
     required: false,
   },
 });

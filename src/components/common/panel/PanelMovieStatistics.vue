@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { sentenceCase } from '@dvcol/common-utils/common/string';
-import { type TraktMovieExtended } from '@dvcol/trakt-http-client/models';
 
 import { computed, onMounted, type PropType, toRefs, watch } from 'vue';
 
 import PanelStatistics from '~/components/common/panel/PanelStatistics.vue';
 import PanelTrailers from '~/components/common/panel/PanelTrailers.vue';
+import { type MovieDetail } from '~/models/media-detail.model';
 import { RatingType, type RatingItem, type ScoreInput } from '~/models/rating.model';
 import {
   DataSource,
@@ -27,7 +27,7 @@ const i18n = useI18n('panel', 'statistics');
 
 const props = defineProps({
   movie: {
-    type: Object as PropType<TraktMovieExtended>,
+    type: Object as PropType<MovieDetail>,
     required: false,
   },
   movieLoading: {
