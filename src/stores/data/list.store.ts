@@ -1,46 +1,28 @@
 import { defineStore, storeToRefs } from 'pinia';
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, onScopeDispose, reactive, ref, watch } from 'vue';
 
-import type {
-  TraktApiIds,
-  TraktCollectionGetQuery,
-  TraktFavoriteGetQuery,
-  TraktListItemsGetQuery,
-  TraktWatchlistGetQuery,
-} from '@dvcol/trakt-http-client/models';
+import type { TraktApiIds } from '@dvcol/trakt-http-client/models';
 
 import type { AddOrRemoveListQuery, AnyList, AnyListDateTypes, ListEntity, ListItemTypes, ListTypes } from '~/models/list.model';
 
-import type { StorePagination } from '~/models/pagination.model';
-
-import { ListScrollItemType } from '~/models/list-scroll.model';
 import { ListType } from '~/models/list.model';
 import { PageSize } from '~/models/page-size.model';
-import { ErrorService } from '~/services/error.service';
 import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
 import { TraktService } from '~/services/trakt.service';
-import { useActivityStore } from '~/stores/data/activity.store';
+import { useListPages } from '~/stores/composable/use-list-pages';
 import { useListsStoreRefs } from '~/stores/data/lists.store';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
 import { useI18n } from '~/utils/i18n.utils';
-import { ErrorCount, type ErrorDictionary } from '~/utils/retry.utils';
-import { debounceLoading, useBelowThreshold, useLoadingPlaceholder, useSearchFilter } from '~/utils/store.utils';
+import { useBelowThreshold, useSearchFilter } from '~/utils/store.utils';
 import { clearProxy } from '~/utils/vue.utils';
 
 type MinimalItem = Partial<Record<ListItemTypes, { ids: Pick<TraktApiIds, 'trakt'> }>>;
 
 type ListDictionary = Record<string, Partial<Record<ListItemTypes, Record<string, boolean>>>>;
-type ListDictionaryLoading = Record<string, boolean>;
-
-type ListErrorDictionary = Partial<Record<ListEntity['type'], ErrorDictionary>>;
-
 type ListTypeLoading = Partial<Record<ListTypes, boolean>>;
 type ListDictionaryItemLoading = Partial<Record<ListTypes, Partial<Record<ListItemTypes, Record<string, boolean>>>>>;
-
-type ListItemQuery = TraktWatchlistGetQuery | TraktFavoriteGetQuery | TraktCollectionGetQuery | TraktListItemsGetQuery;
-type ListQuery = { page?: number; limit?: number; list?: ListEntity };
 
 const ListStoreConstants = {
   Store: 'data.list',
@@ -55,41 +37,20 @@ export const anyListDateGetter = (item: AnyList) => {
 };
 
 export const useListStore = defineStore(ListStoreConstants.Store, () => {
-  const firstLoad = ref(true);
-  const loading = ref(true);
   const pageSize = ref(PageSize.p100);
-  const pagination = ref<StorePagination>({});
 
   const typeLoading = reactive<ListTypeLoading>({});
   const typeItemLoading = reactive<ListDictionaryItemLoading>({});
 
-  const listItems = ref<AnyList[]>([]);
   const searchList = ref('');
   const threshold = ref(4);
 
   const listDictionary = reactive<ListDictionary>({});
-  const listDictionaryLoading = reactive<ListDictionaryLoading>({});
-
-  const listErrors = reactive<ListErrorDictionary>({});
-  ErrorService.registerDictionary('list', listErrors);
-
   const saveState = async () => storage.local.set(ListStoreConstants.LocalPageSize, pageSize.value);
   const restoreState = async () => {
     const restored = await storage.local.get<number>(ListStoreConstants.LocalPageSize);
     if (restored === pageSize.value) return;
     if (restored !== undefined) pageSize.value = restored;
-  };
-
-  const clearState = () => {
-    listItems.value = [];
-    pagination.value = {};
-    searchList.value = '';
-
-    clearProxy(typeLoading);
-    clearProxy(typeItemLoading);
-
-    clearProxy(listDictionary);
-    clearProxy(listDictionaryLoading);
   };
 
   const updateDictionary = (list: ListEntity, item: MinimalItem, remove?: boolean) => {
@@ -114,98 +75,29 @@ export const useListStore = defineStore(ListStoreConstants.Store, () => {
 
   const { activeList } = useListsStoreRefs();
 
-  const belowThreshold = useBelowThreshold(threshold, pagination);
-  const loadingPlaceholder = useLoadingPlaceholder<AnyList>(pageSize);
-  const filteredListItems = useSearchFilter<AnyListDateTypes, AnyList>(listItems, searchList, anyListDateGetter);
-
   const { user, isAuthenticated } = useAuthSettingsStoreRefs();
-
-  const fetchItems = async (list: ListEntity, query: ListItemQuery = {}, force?: boolean) => {
-    let _query = { ...query };
-    let response;
-
-    try {
-      if (list.type === ListType.Watchlist) {
-        response = await TraktService.watchlist(_query as TraktWatchlistGetQuery, force);
-        delete listErrors[list.type]?.[JSON.stringify(_query)];
-      } else if (list.type === ListType.Favorites) {
-        response = await TraktService.favorites(_query as TraktFavoriteGetQuery, force);
-        delete listErrors[list.type]?.[JSON.stringify(_query)];
-      } else if (list.type === ListType.Collection && list.scope) {
-        _query.type = list.scope;
-        response = await TraktService.collection(_query as TraktCollectionGetQuery, force);
-        delete listErrors[list.type]?.[JSON.stringify(_query)];
-      } else if (list.id !== undefined) {
-        _query = { ..._query, id: user.value, list_id: list.id.toString() } as TraktListItemsGetQuery;
-        response = await TraktService.list(_query as TraktListItemsGetQuery, force);
-        delete listErrors[list.type]?.[JSON.stringify(_query)];
-      }
-    } catch (e) {
-      if (!listErrors[list.type]) listErrors[list.type] = {};
-      listErrors[list.type]![JSON.stringify(_query)] = ErrorCount.fromDictionary(listErrors[list.type]!, JSON.stringify(_query), e);
-      throw e;
-    }
-
-    if (!response) throw new Error('Invalid list type');
-
-    return response;
-  };
-
-  const { evicted } = useActivityStore();
-  const fetchListItems = async (
-    { page, limit = pageSize.value, list = activeList.value }: ListQuery = {},
-    { parallel = false, updateState = true, force }: { parallel?: boolean; updateState?: boolean; force?: boolean } = {},
-  ) => {
-    if (!isAuthenticated.value) {
-      Logger.error('Cannot fetch list, user is not authenticated');
-      return;
-    }
-    if (!firstLoad.value && !parallel && loading.value) {
-      Logger.warn('Already fetching list');
-      return;
-    }
-    if (firstLoad.value) firstLoad.value = false;
-
-    Logger.debug('Fetching List', { list, page, limit });
-
-    if (!parallel) loading.value = true;
-    typeLoading[list.type] = true;
-    listDictionaryLoading[list.id.toString()] = true;
-
-    let clearLoading: (() => void) | undefined;
-    if (updateState) clearLoading = debounceLoading(listItems, loadingPlaceholder, { clear: !page, time: 1000 }).clearLoading;
-
-    try {
-      const response = await fetchItems(list, { pagination: { page, limit } }, force);
-      const newData = response.data;
-      newData.forEach(item => {
+  const pages = useListPages({
+    activeList,
+    pageSize,
+    record(list, rows) {
+      rows.forEach(item => {
         if (item.type !== 'person') updateDictionary(list, item);
       });
-      if (updateState) {
-        pagination.value = response.pagination ?? {};
-        listItems.value = page ? [...listItems.value.filter(l => l.type !== ListScrollItemType.Loading), ...newData] : newData;
-      }
-      evicted.watchlist = false;
-    } catch (e) {
-      Logger.error('Failed to fetch list');
-      NotificationService.error(`Failed to fetch list '${list}'`, e);
-      if (updateState) listItems.value = listItems.value.filter(l => l.type !== ListScrollItemType.Loading);
-      throw e;
-    } finally {
-      clearLoading?.();
-      if (!parallel) loading.value = false;
-      typeLoading[list.type] = false;
-      listDictionaryLoading[list.id.toString()] = false;
-    }
+    },
+  });
+  const canLoad = useBelowThreshold(threshold, pages.pagination);
+  const belowThreshold = computed(() => !pages.failed.value && canLoad.value);
+  const filteredListItems = useSearchFilter<AnyListDateTypes, AnyList>(pages.visible, searchList, anyListDateGetter);
+
+  const clearState = () => {
+    pages.reset();
+    searchList.value = '';
+    clearProxy(typeLoading);
+    clearProxy(typeItemLoading);
+    clearProxy(listDictionary);
   };
 
-  const fetchAll = async (lists: ListEntity[], query?: Omit<ListQuery, 'list'>, force?: boolean) => {
-    if (!lists.length) return;
-    loading.value = true;
-    await Promise.all(lists.map(list => fetchListItems({ list, ...query }, { parallel: true, updateState: false, force })));
-    loading.value = false;
-  };
-
+  watch([user, isAuthenticated], clearState, { flush: 'sync' });
   const i18n = useI18n('common', 'notification');
 
   const setItemListLoading = ({
@@ -303,45 +195,60 @@ export const useListStore = defineStore(ListStoreConstants.Store, () => {
     }
   };
 
-  const isListLoading = (listId: ListEntity['id']) => computed(() => listDictionaryLoading[listId.toString()]);
   const isItemInList = (listId: ListEntity['id'], itemType: ListItemTypes, itemId: string | number) =>
     listDictionary[listId.toString()]?.[itemType]?.[itemId.toString()];
 
   const isItemListLoading = ({ listType, itemType, itemId }: { listType: ListTypes; itemType: ListItemTypes; itemId: string | number }) =>
     typeItemLoading[listType]?.[itemType]?.[itemId];
 
-  const isListTypeLoading = (listType: ListTypes) => computed(() => typeLoading[listType]);
+  const isListTypeLoading = (listType: ListTypes) => computed(() => pages.readingType(listType) || typeLoading[listType] === true);
+
+  let ready = false;
+  let lifetime: AbortSignal | undefined;
+  let disposed = false;
+  function dispose() {
+    disposed = true;
+    ready = false;
+    lifetime?.removeEventListener('abort', dispose);
+    pages.dispose();
+    clearState();
+  }
+  onScopeDispose(dispose);
+  watch(
+    [pageSize, activeList],
+    ([size], [priorSize]) => {
+      if (!ready) return;
+      searchList.value = '';
+      if (size !== priorSize) saveState().catch(error => Logger.error('Failed to save list page size', error));
+      return pages.refreshList();
+    },
+    { flush: 'sync' },
+  );
 
   const initListStore = async (signal?: AbortSignal) => {
+    if (disposed || signal?.aborted) return;
+    lifetime?.removeEventListener('abort', dispose);
+    lifetime = signal;
+    lifetime?.addEventListener('abort', dispose, { once: true });
     await restoreState();
-    if (signal?.aborted) return;
-
-    watch(pageSize, async () => {
-      await fetchListItems();
-      searchList.value = '';
-      await saveState();
-    });
-
-    watch(activeList, async () => {
-      await fetchListItems();
-      searchList.value = '';
-    });
+    if (!disposed) ready = true;
   };
 
   return {
-    listLoading: loading,
-    listItems,
-    pagination,
+    listLoading: pages.loading,
+    listItems: pages.rows,
+    pagination: pages.pagination,
     pageSize,
     searchList,
     clearState,
     belowThreshold,
-    loadingPlaceholder,
-    fetchListItems,
-    fetchAll,
+    loadingPlaceholder: pages.placeholders,
+    fetchListItems: pages.fetchListItems,
+    fetchAll: pages.fetchAll,
+    refreshList: pages.refreshList,
     filteredListItems,
     initListStore,
-    isListLoading,
+    isListLoading: pages.isListLoading,
     isItemInList,
     isListTypeLoading,
     isItemListLoading,

@@ -370,6 +370,23 @@ describe('personal page recovery', () => {
     }
   });
 
+  it.each(['page', 'limit', 'duplicate'])('rejects a mismatched list %s before it reaches the cache', async mismatch => {
+    expect.assertions(3);
+    const item = { id: 42, type: 'movie', movie: { title: 'Moon', ids: { trakt: 1 } } };
+    const pagination = {
+      ...headers,
+      'X-Pagination-Page-Count': '2',
+      'X-Pagination-Page': mismatch === 'page' ? '2' : '1',
+      'X-Pagination-Limit': mismatch === 'limit' ? '5' : '10',
+    };
+    const invalid = mismatch === 'duplicate' ? [item, item] : [item];
+    transport.mockResolvedValueOnce(Response.json(invalid, { headers: pagination })).mockResolvedValueOnce(version('watchlist', 17));
+    const read = () => TraktService.watchlist({ pagination: { page: 1, limit: 10 } });
+    await expect(read()).rejects.toThrow('Invalid watchlist response');
+    await expect(read()).resolves.toMatchObject({ data: [{ id: 17 }] });
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps collection membership with missing dates and a partial pagination header', async () => {
     expect.assertions(5);
     const movie = { title: 'Moon', ids: { trakt: 1 } };

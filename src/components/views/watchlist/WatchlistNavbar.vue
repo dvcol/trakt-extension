@@ -54,7 +54,6 @@ const listOptions = computed<ListOption[]>(() =>
     value: list.id,
     source: list,
     icon: getIcon(list),
-    disabled: listLoading.value,
   })),
 );
 

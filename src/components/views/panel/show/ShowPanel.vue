@@ -447,7 +447,7 @@ onMounted(() => {
   const force = route.query.force === 'true';
   watch(
     [showId, seasonNb, episodeNb],
-    ([_showId, _seasonNb, _episodeNb]) => {
+    ([_showId, _seasonNb, _episodeNb], _previous, cleanup) => {
       if (_showId !== undefined) {
         fetchShow(_showId, force);
         fetchShowSeasons(_showId, force);
@@ -468,14 +468,17 @@ onMounted(() => {
       }
 
       if (shouldFetchLists.value) {
+        const listReads = new AbortController();
+        cleanup(() => listReads.abort());
         fetchAll(
           myLists.value.filter(_active =>
             loadLists.value?.find(_list => _list.id === _active.id),
           ),
           {
             limit: loadListsPageSize.value,
+            signal: listReads.signal,
           },
-        );
+        ).catch(() => Logger.warn('Unable to prefetch show lists'));
       }
     },
     { immediate: true },

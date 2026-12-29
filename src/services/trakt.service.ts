@@ -25,6 +25,7 @@ import type { CancellablePromise } from '@dvcol/common-utils/http/fetch';
 import type { SimklUserSettings } from '@dvcol/simkl-http-client/models';
 import type {
   TraktAuthenticationApprove,
+  TraktApiParamsPagination,
   TraktCollectionGetQuery,
   TraktCollectionRequest,
   TraktDeviceAuthentication,
@@ -60,7 +61,7 @@ import type { ProfileSnapshots, SnapshotSource } from '~/services/trakt/profile-
 import type { ReadContext, ReadResult } from '~/services/trakt/v2-api';
 
 import { airingWindow, dayKey } from '~/models/calendar-day.model';
-import { matchesMedia, listPage, lists, ratingPage, stats, collectionPage } from '~/models/personal-page.model';
+import { matchesListPage, matchesMedia, listPage, lists, ratingPage, stats, collectionPage } from '~/models/personal-page.model';
 import { parseMovieProgress, parseShowProgress } from '~/models/progress-snapshot.model';
 import { parseOnDeck } from '~/models/progress.model';
 import { publicRating, type PublicRatingRequest } from '~/models/public-rating.model';
@@ -465,34 +466,37 @@ export class TraktService {
     return owner.history.read(input, source, force, signal, loaded);
   }
 
-  static async watchlist(query: TraktWatchlistGetQuery, force?: boolean) {
+  static async watchlist(query: TraktWatchlistGetQuery, force?: boolean, signal?: AbortSignal) {
     const input = snapshotRequest(query);
     return TraktService.readPersonal({
       source: 'watchlist',
       query: input,
-      schema: listPage.refine(matchesMedia(input.type)),
+      schema: listPage.refine(matchesMedia(input.type)).refine(matchesListPage(input.pagination)),
+      signal,
       force,
       request: (client, options) => client.sync.watchlist.get(input, options),
     });
   }
 
-  static async favorites(query: TraktFavoriteGetQuery, force?: boolean) {
+  static async favorites(query: TraktFavoriteGetQuery, force?: boolean, signal?: AbortSignal) {
     const input = snapshotRequest(query);
     return TraktService.readPersonal({
       source: 'favorites',
       query: input,
-      schema: listPage.refine(matchesMedia(input.type)),
+      schema: listPage.refine(matchesMedia(input.type)).refine(matchesListPage(input.pagination)),
+      signal,
       force,
       request: (client, options) => client.sync.favorites.get(input, options),
     });
   }
 
-  static async collection(query: TraktCollectionGetQuery, force?: boolean) {
+  static async collection(query: TraktCollectionGetQuery & TraktApiParamsPagination, force?: boolean, signal?: AbortSignal) {
     const input = snapshotRequest(query);
     return TraktService.readPersonal({
       source: 'collection',
       query: input,
-      schema: collectionPage.refine(matchesMedia(input.type)),
+      schema: collectionPage.refine(matchesMedia(input.type)).refine(matchesListPage(input.pagination)),
+      signal,
       force,
       request: (client, options) => client.sync.collection.get(input, options),
     });
@@ -509,12 +513,13 @@ export class TraktService {
     return response.data;
   }
 
-  static async list(query: TraktListItemsGetQuery, force?: boolean) {
+  static async list(query: TraktListItemsGetQuery, force?: boolean, signal?: AbortSignal) {
     const input = snapshotRequest(query);
     return TraktService.readPersonal({
       source: 'listItems',
       query: input,
-      schema: listPage.refine(matchesMedia(input.type)),
+      schema: listPage.refine(matchesMedia(input.type)).refine(matchesListPage(input.pagination)),
+      signal,
       force,
       request: (client, options) => client.users.list.items.get(input, options),
     });

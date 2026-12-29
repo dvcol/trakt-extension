@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { deCapitalise } from '@dvcol/common-utils/common/string';
 import { NFlex } from 'naive-ui';
-import { computed, onMounted, toRefs, watch } from 'vue';
+import { computed, onMounted, onScopeDispose, toRefs, watch } from 'vue';
 
 import { useRoute } from 'vue-router';
 
@@ -235,6 +235,8 @@ const onCheckin = async (_cancel: boolean) => {
 };
 
 const route = useRoute();
+const listReads = new AbortController();
+onScopeDispose(() => listReads.abort());
 onMounted(() => {
   const force = route.query.force === 'true';
   watch(movieId, id => fetchMovie(id, force), { immediate: true });
@@ -250,9 +252,10 @@ onMounted(() => {
       ),
       {
         limit: loadListsPageSize.value,
+        signal: listReads.signal,
       },
       force,
-    );
+    ).catch(() => Logger.warn('Unable to prefetch movie lists'));
   }
 });
 </script>

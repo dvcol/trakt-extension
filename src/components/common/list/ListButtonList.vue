@@ -58,7 +58,7 @@ const emit = defineEmits<{
 
 const { disabled, disableFetch, item, list, loading } = toRefs(props);
 
-const { isItemListLoading, addToOrRemoveFromList, isItemInList, fetchListItems } =
+const { isItemListLoading, addToOrRemoveFromList, isItemInList, refreshList } =
   useListStore();
 
 const isLoading = computed(() => {
@@ -100,10 +100,15 @@ const onClick = () => {
   emit('onClick', { query, request });
 };
 
-watch(disabled, () => {
+watch(disabled, (_disabled, _previous, cleanup) => {
   if (disabled.value || disableFetch.value) return;
   if (!list.value) return;
-  return fetchListItems({ list: list.value }, { parallel: false, updateState: false });
+  const request = new AbortController();
+  cleanup(() => request.abort());
+  return refreshList(
+    { list: list.value },
+    { signal: request.signal, updateState: false },
+  );
 });
 </script>
 
