@@ -22,7 +22,7 @@ import {
 
 import { useRoute } from 'vue-router';
 
-import type { TraktSearchType } from '@dvcol/trakt-http-client/models';
+import type { SearchType } from '~/models/search-result.model';
 
 import ButtonLinkExternal from '~/components/common/buttons/ButtonLinkExternal.vue';
 import NavbarPageSizeSelect from '~/components/common/navbar/NavbarPageSizeSelect.vue';
@@ -67,7 +67,7 @@ const { fetchSearchResults, addToHistory, recordBlur } = useSearchStore();
 const { search, types, query, pageSize, loading, history, selectionVersion } =
   useSearchStoreRefs();
 
-const typeOptions = ref<TraktSearchType[]>(SupportedSearchType);
+const typeOptions = ref<SearchType[]>(SupportedSearchType);
 
 const { user, isAuthenticated } = useAuthSettingsStoreRefs();
 const {
@@ -133,7 +133,7 @@ const selectedValues = computed({
   },
 });
 
-const getIcon = (type: TraktSearchType) => {
+const getIcon = (type: SearchType) => {
   switch (type) {
     case 'movie':
       return IconMovie;
@@ -154,7 +154,7 @@ type SearchOption<T extends string = string> = SelectOption & {
   value: T;
   icon: Component;
 };
-const searchOptions = computed<SearchOption<TraktSearchType>[]>(() =>
+const searchOptions = computed<SearchOption<SearchType>[]>(() =>
   typeOptions.value.map(type => ({
     label: i18n(type, 'navbar', 'search', 'type'),
     value: type,

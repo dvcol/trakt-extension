@@ -10,12 +10,14 @@ import { readWriteReceipt } from './write-receipt';
 import type { ProfileClients } from './profile-clients';
 import type { SubmitOnce } from './profile-write';
 import type { TraktHistoryGetQuery } from '@dvcol/trakt-http-client/models';
+import type { Trakt } from '@dvcol/trakt-v2';
 import type { CalendarFeed, CalendarQuery, CalendarVariant } from '~/models/calendar.model';
 
 import type { useAuthSettingsStore } from '~/stores/settings/auth.store';
 
 import { activitySnapshot } from '~/models/activity.model';
 import { upNextPage, type UpNextPage } from '~/models/progress.model';
+import { searchType, type SearchQuery } from '~/models/search-result.model';
 import { watchingSnapshot } from '~/models/watching.model';
 
 import { ErrorService } from '~/services/error.service';
@@ -177,19 +179,84 @@ function readCalendar({ owner, lifetime, context, query, type, variant, force }:
   );
 }
 
-/** Reject partial headers and non-decimal values before the snapshot schema checks ranges and page identity. */
-function pagination(headers: Headers, requested: boolean) {
+/** Keep the PWA's configured public API proxy so pagination headers remain visible across origins. */
+function fetchSearch(input: RequestInfo | URL, init?: RequestInit) {
+  const { corsProxy, corsPrefix } = traktClientSettings;
+  if (!corsProxy) return fetch(input, init);
+  const endpoint = new URL(input instanceof Request ? input.url : input);
+  const proxy = new URL(corsProxy);
+  proxy.pathname = corsPrefix ? `/${corsPrefix}${endpoint.pathname}` : endpoint.pathname;
+  proxy.search = endpoint.search;
+  return fetch(proxy, init);
+}
+
+/** Search shares the profile quota and cancellation, but never sends or renews a bearer token. */
+async function publicSearch(owner: ProfileClients) {
+  checkEndpoint(owner);
+  const client = createTraktApi({
+    clientId: traktClientSettings.client_id,
+    limits: await owner.trakt.limits(),
+    decode: readViewingBody,
+    fetch: fetchSearch,
+    session: {
+      getSignal: () => owner.signal,
+      getToken: () => undefined,
+      async refresh() {
+        throw new Error('Public search cannot refresh a session');
+      },
+    },
+  });
+  return client.search;
+}
+
+/** The SDK accepts each non-repeating permutation as a literal path. */
+function isSearchPath(path: string): path is NonNullable<Parameters<Trakt['search']['query']>[0]> {
+  const types = path.split(',');
+  return types.length === new Set(types).size && types.every(type => searchType.safeParse(type).success);
+}
+
+const SEARCH_OPERATORS = /[+&|!{}[\]()^"~*?:/\\-]/gu;
+
+/** Send all selected media types in one request so Trakt ranks and paginates them together. */
+async function readSearch(owner: ProfileClients, input: SearchQuery, signal: AbortSignal): Promise<unknown> {
+  const path = input.type.length ? [...new Set(input.type)].join(',') : null;
+  if (path !== null && !isSearchPath(path)) throw new TypeError('Invalid search types');
+  const query = input.escape ? input.query.replace(SEARCH_OPERATORS, '\\$&') : input.query;
+  const search = await publicSearch(owner);
+  const response = await search.query(path, { query, ...input.pagination }, { signal, cache: 'no-store' });
+  if (response.status !== 200) throw new Error('Incomplete search response');
+  return { data: response.data, pagination: paginationHeaders(response.headers, 'Invalid search pagination') };
+}
+
+/** Only request movies because the same TMDB number can also identify a show. */
+async function readMovieLookup(owner: ProfileClients, tmdb: number, signal: AbortSignal): Promise<unknown> {
+  const search = await publicSearch(owner);
+  const response = await search.lookup('tmdb', String(tmdb), { type: 'movie' }, { signal, cache: 'no-store' });
+  if (response.status !== 200) throw new Error('Incomplete movie lookup');
+  return { data: response.data };
+}
+
+/** Search can omit counts. Let its page schema validate the remaining cursor before publication. */
+function paginationHeaders(headers: Headers, error: string) {
   function count(header: string) {
     const value = headers.get(header);
     if (value === null) return;
-    if (!/^(?:0|[1-9][0-9]*)$/u.test(value)) throw new Error('Invalid Trakt pagination');
+    if (!/^(?:0|[1-9][0-9]*)$/u.test(value)) throw new Error(error);
     return Number(value);
   }
   const page = count('X-Pagination-Page');
   const pageCount = count('X-Pagination-Page-Count');
   const itemCount = count('X-Pagination-Item-Count');
   const limit = count('X-Pagination-Limit');
-  if (!requested && page === undefined && pageCount === undefined && itemCount === undefined && limit === undefined) return;
+  if (page === undefined && pageCount === undefined && itemCount === undefined && limit === undefined) return;
+  return { page, pageCount, itemCount, limit };
+}
+
+/** History and Up Next require a complete cursor whenever pagination is present. */
+function pagination(headers: Headers, requested: boolean) {
+  const meta = paginationHeaders(headers, 'Invalid Trakt pagination');
+  if (!requested && !meta) return;
+  const { page, pageCount, itemCount, limit } = meta ?? {};
   if (page === undefined || pageCount === undefined || itemCount === undefined || limit === undefined) throw new Error('Invalid Trakt pagination');
   return { page, pageCount, itemCount, limit };
 }
@@ -293,4 +360,4 @@ async function postRemoval(owner: ProfileClients, token: string, id: string, sig
   return response.data;
 }
 
-export { postRemoval, readActivity, readWatching, readCalendar, readHistory, readUpNext, type ReadContext };
+export { postRemoval, readActivity, readWatching, readCalendar, readHistory, readMovieLookup, readSearch, readUpNext, type ReadContext };
