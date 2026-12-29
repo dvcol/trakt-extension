@@ -15,7 +15,7 @@ import {
 } from '@dvcol/tmdb-http-client/models';
 import { TraktClient } from '@dvcol/trakt-http-client';
 
-import { TraktApiExtended, TraktApiResponseError } from '@dvcol/trakt-http-client/models';
+import { TraktApiExtended, TraktApiResponseError, TraktExpiredTokenError } from '@dvcol/trakt-http-client/models';
 
 import { createTab } from '@dvcol/web-extension-utils/chrome/tabs';
 
@@ -25,7 +25,6 @@ import type { CancellablePromise } from '@dvcol/common-utils/http/fetch';
 import type { SimklUserSettings } from '@dvcol/simkl-http-client/models';
 import type {
   TraktAuthenticationApprove,
-  TraktApiParamsPagination,
   TraktCollectionGetQuery,
   TraktDeviceAuthentication,
   TraktEpisodeExtended,
@@ -38,7 +37,6 @@ import type {
   TraktRatingTypes,
   TraktSeasonExtended,
   TraktShowExtended,
-  TraktSyncRatingRequest,
   TraktWatchlistGetQuery,
 } from '@dvcol/trakt-http-client/models';
 
@@ -49,7 +47,7 @@ import type { ImagePayload } from '~/models/poster.model';
 import type { RatingEdit } from '~/models/rating-edit.model';
 import type { SettingsAuth, UserSetting } from '~/models/trakt-service.model';
 import type { ProfileSnapshots, SnapshotSource } from '~/services/trakt/profile-snapshots';
-import type { ReadContext } from '~/services/trakt/v2-api';
+import type { LibraryRead, ReadContext } from '~/services/trakt/v2-api';
 
 import { airingWindow, dayKey } from '~/models/calendar-day.model';
 import { matchesListPage, matchesMedia, listPage, lists, ratingPage, stats, collectionPage } from '~/models/personal-page.model';
@@ -64,12 +62,25 @@ import { LoadingBarService } from '~/services/loading-bar.service';
 import { Logger } from '~/services/logger.service';
 import { expired, validToken, withSessionTimeout } from '~/services/trakt/grant-store';
 import { removeViewing } from '~/services/trakt/history-removal';
+import {
+  collection,
+  listCatalog,
+  listItems,
+  personalRatings,
+  publicRatings,
+  rankedList,
+  type WatchlistQuery,
+  type FavoritesQuery,
+  type CollectionQuery,
+  type ListItemsQuery,
+  type RatingsQuery,
+} from '~/services/trakt/library';
 import { checkProfile, clearProfileCache, ProfileChanged, removeLegacyCaches } from '~/services/trakt/profile-cache';
 import { ProfileClients } from '~/services/trakt/profile-clients';
 import { SnapshotInvalidated } from '~/services/trakt/profile-snapshots';
 import { isCheckinConflict, MANAGED_CHECKIN, snapshotRequest } from '~/services/trakt/profile-trakt-client';
 import { postList, type ListPayload, type PersonalListPayload } from '~/services/trakt/profile-write';
-import { isSessionRejection, readSession, renewRead } from '~/services/trakt/session-read';
+import { renewRead } from '~/services/trakt/session-read';
 import { DeviceClient, exchangeToken } from '~/services/trakt/token';
 import { tmdbClientSettings } from '~/settings/tmdb.api';
 import { tmdbUsedApi } from '~/settings/tmdb.used.api';
@@ -84,14 +95,6 @@ import { CachePrefix, TraktChromeCacheStore } from '~/utils/cache.utils';
 import { readWithDeadline } from '~/utils/read-deadline';
 import { cancellablePaginatedWriteJson } from '~/utils/trakt-service.utils';
 
-// The v1 client copies request options into its call event. Symbol keys stay out of HTTP headers and serialized cache keys.
-const MANAGED_READ = Symbol('session read');
-function readOptions(options: Pick<RequestInit, 'cache'> = {}) {
-  return { ...options, [MANAGED_READ]: true };
-}
-
-type SnapshotResponse = Pick<Response, 'json' | 'text' | 'status' | 'headers'> & { pagination?: unknown };
-type SnapshotRequest = (options: ReturnType<typeof readOptions>) => CancellablePromise<SnapshotResponse>;
 type SnapshotLoader = (signal: AbortSignal, context: ReadContext) => Promise<unknown>;
 
 type PersonalRead<Value extends object> = {
@@ -101,7 +104,7 @@ type PersonalRead<Value extends object> = {
   listPageNumber?: number;
   schema: ZodType<Value>;
   signal?: AbortSignal;
-  request: (client: TraktClient, options: ReturnType<typeof readOptions>) => ReturnType<SnapshotRequest>;
+  request: LibraryRead;
   force?: boolean;
   retention?: number;
 };
@@ -118,50 +121,33 @@ async function invalidateRatings(profile: ProfileClients, type: TraktRatingTypes
   if (outcomes.some(result => result.status === 'rejected')) Logger.warn('Failed to invalidate personal ratings');
 }
 
-/** Keep cancellation active until the response body has finished loading. */
-async function loadSnapshot(createRequest: SnapshotRequest, signal: AbortSignal) {
-  const request = createRequest(readOptions({ cache: 'no-store' }));
-  const cancel = () => request.cancel();
-  signal.addEventListener('abort', cancel, { once: true });
-  try {
-    const response = await request;
-    const data: unknown = await response.json();
-    const { pagination } = response;
-    /** A missing count header becomes zero in v1 when other pagination headers exist. */
-    if (
-      pagination &&
-      typeof pagination === 'object' &&
-      'itemCount' in pagination &&
-      pagination.itemCount === 0 &&
-      !response.headers.has('X-Pagination-Item-Count')
-    ) {
-      return { data, pagination: { ...pagination, itemCount: undefined } };
-    }
-    return { data, pagination };
-  } finally {
-    signal.removeEventListener('abort', cancel);
-  }
+/** Count renewals from the start of the read, including time spent waiting for cached data. */
+function readContext(): ReadContext {
+  const session = useAuthSettingsStore();
+  return { session, renewed: session.trackRenewal() };
 }
 
 /** Bind the initiating session before cache lookup. Only a cache miss needs a live grant. */
 function snapshotSource(owner: ProfileClients, load: SnapshotLoader): SnapshotSource {
-  const session = useAuthSettingsStore();
+  const context = readContext();
+  const { session } = context;
   if (session.user !== owner.account || owner.signal.aborted) throw new ProfileChanged();
   const initial = session.auth?.trakt;
-  let renewed = false;
   return {
     reconcile: async signal => {
       if (!initial || !session.isAuthenticated || owner.signal.aborted) throw new ProfileChanged();
-      renewed = await renewRead(session, initial, signal, owner.signal);
+      await renewRead(session, initial, signal, owner.signal);
     },
-    load: signal => load(signal, { session, renewed }),
+    load: signal => load(signal, context),
   };
 }
 
-function snapshotRead(owner: ProfileClients, createRequest: SnapshotRequest) {
-  return snapshotSource(owner, (signal, context) =>
-    readSession(() => loadSnapshot(createRequest, signal), signal, { lifetime: owner.signal, ...context }),
-  );
+/** Only load the v2 transport on a cache miss. */
+function snapshotRead(owner: ProfileClients, request: LibraryRead) {
+  return snapshotSource(owner, async (signal, context) => {
+    const { readLibrary } = await import('./trakt/v2-api');
+    return readLibrary(owner, signal, context, request);
+  });
 }
 
 const shouldEvict = (cache?: CacheResponse<unknown>, date?: string | number | Date): boolean => {
@@ -199,9 +185,6 @@ async function invalidatePlayback(owner: ProfileClients, includeHistory: boolean
   const changes = [upNext.invalidateAfterEdit(), watchedMovies.invalidateAfterEdit(), watchedShows.invalidateAfterEdit()];
   if (includeHistory) changes.push(owner.history.invalidateAfterEdit());
   const results = await Promise.allSettled(changes);
-  // Legacy SDK cleanup can stall in browser storage. The new snapshots already have bounded invalidation.
-  owner.trakt.shows.progress.watched.cached.evict().catch(() => Logger.warn('Unable to evict legacy episode progress'));
-  owner.trakt.sync.watched.cached.evict().catch(() => Logger.warn('Unable to evict legacy movie progress'));
   if (includeHistory) owner.trakt.sync.history.get.cached.evict().catch(() => Logger.warn('Unable to evict legacy history'));
   if (results.some(result => result.status === 'rejected')) Logger.warn('Unable to invalidate all playback data');
 }
@@ -258,7 +241,7 @@ export class TraktService {
     const { profile } = this;
     const session = useAuthSettingsStore();
     if (!session.isAuthenticated || !session.auth?.trakt) throw new ProfileChanged();
-    const read = snapshotRead(profile, options => request(profile.trakt, options));
+    const read = snapshotRead(profile, request);
     const listKey = JSON.stringify({ ...query, pagination: undefined });
     const pages = listPageNumber === undefined ? undefined : { key: listKey, first: listPageNumber === 1 };
     return readWithDeadline(
@@ -349,22 +332,14 @@ export class TraktService {
     await profiles.setUserSetting(undefined, account);
   }
 
-  static async loadingBar<T>(
-    query: Promise<T> | CancellablePromise<T>,
-    { sessionRead, checkin, signal }: { sessionRead?: boolean; checkin?: boolean; signal?: AbortSignal } = {},
-  ) {
+  static async loadingBar<T>(query: Promise<T> | CancellablePromise<T>, { checkin, signal }: { checkin?: boolean; signal?: AbortSignal } = {}) {
     const { loadingHysteresis } = useExtensionSettingsStore();
     if (loadingHysteresis >= 0) LoadingBarService.start(loadingHysteresis);
     try {
       await query;
       if (loadingHysteresis >= 0) LoadingBarService.finish();
     } catch (error) {
-      if (
-        signal?.aborted ||
-        ('signal' in query && query.signal.aborted) ||
-        (sessionRead && isSessionRejection(error)) ||
-        (checkin && isCheckinConflict(error))
-      ) {
+      if (signal?.aborted || ('signal' in query && query.signal.aborted) || (checkin && isCheckinConflict(error))) {
         if (loadingHysteresis >= 0) LoadingBarService.finish();
         return;
       }
@@ -394,7 +369,7 @@ export class TraktService {
       this.traktClient.onCall(async call => {
         Logger.debug('TraktClient.onCall');
         const { init } = call.request;
-        await this.loadingBar(call.query, { signal, sessionRead: !!init && MANAGED_READ in init, checkin: !!init && MANAGED_CHECKIN in init });
+        await this.loadingBar(call.query, { signal, checkin: !!init && MANAGED_CHECKIN in init });
       }),
       this.simklClient.onAuthChange(async () => {
         Logger.debug('SimklClient.onAuthChange');
@@ -463,7 +438,7 @@ export class TraktService {
     return owner.history.read(input, source, force, signal, loaded);
   }
 
-  static async watchlist(query: TraktWatchlistGetQuery, force?: boolean, signal?: AbortSignal) {
+  static async watchlist(query: WatchlistQuery, force?: boolean, signal?: AbortSignal) {
     const input = snapshotRequest(query);
     return TraktService.readPersonal({
       source: 'watchlist',
@@ -472,11 +447,11 @@ export class TraktService {
       schema: listPage.refine(matchesMedia(input.type)).refine(matchesListPage(input.pagination)),
       signal,
       force,
-      request: (client, options) => client.sync.watchlist.get(input, options),
+      request: rankedList('watchlist', input),
     });
   }
 
-  static async favorites(query: TraktFavoriteGetQuery, force?: boolean, signal?: AbortSignal) {
+  static async favorites(query: FavoritesQuery, force?: boolean, signal?: AbortSignal) {
     const input = snapshotRequest(query);
     return TraktService.readPersonal({
       source: 'favorites',
@@ -485,11 +460,11 @@ export class TraktService {
       schema: listPage.refine(matchesMedia(input.type)).refine(matchesListPage(input.pagination)),
       signal,
       force,
-      request: (client, options) => client.sync.favorites.get(input, options),
+      request: rankedList('favorites', input),
     });
   }
 
-  static async collection(query: TraktCollectionGetQuery & TraktApiParamsPagination, force?: boolean, signal?: AbortSignal) {
+  static async collection(query: CollectionQuery, force?: boolean, signal?: AbortSignal) {
     const input = snapshotRequest(query);
     return TraktService.readPersonal({
       source: 'collection',
@@ -498,23 +473,24 @@ export class TraktService {
       schema: collectionPage.refine(matchesMedia(input.type)).refine(matchesListPage(input.pagination)),
       signal,
       force,
-      request: (client, options) => client.sync.collection.get(input, options),
+      request: collection(input),
     });
   }
 
   static async lists(userId: string, collaboration?: boolean, force?: boolean) {
-    const query = { id: userId };
+    // Older personal catalogs may contain only page one. Collaboration responses are unpaginated.
+    const query = collaboration ? { id: userId } : { id: userId, complete: true };
     const response = await TraktService.readPersonal({
       source: collaboration ? 'collaborations' : 'lists',
       query,
       schema: lists,
       force,
-      request: (client, options) => (collaboration ? client.users.lists.collaborations(query, options) : client.users.lists.get(query, options)),
+      request: listCatalog(userId, collaboration),
     });
     return response.data;
   }
 
-  static async list(query: TraktListItemsGetQuery, force?: boolean, signal?: AbortSignal) {
+  static async list(query: ListItemsQuery, force?: boolean, signal?: AbortSignal) {
     const input = snapshotRequest(query);
     return TraktService.readPersonal({
       source: 'listItems',
@@ -523,7 +499,7 @@ export class TraktService {
       schema: listPage.refine(matchesMedia(input.type)).refine(matchesListPage(input.pagination)),
       signal,
       force,
-      request: (client, options) => client.users.list.items.get(input, options),
+      request: listItems(input),
     });
   }
 
@@ -531,7 +507,7 @@ export class TraktService {
     const input = type === 'shows' ? { ...query, ...airingWindow(query.start_date, query.days) } : { ...query };
     const owner = TraktService.profile;
     const lifetime = owner.calendar.signal;
-    const context = { session: useAuthSettingsStore(), renewed: false };
+    const context = readContext();
     const { readCalendar } = await import('./trakt/v2-api');
     return readCalendar({ owner, lifetime, context, query: input, type, force, variant: type === 'shows' ? variant : undefined });
   }
@@ -586,7 +562,7 @@ export class TraktService {
         const result = await profile.snapshots.watchedShows.read({
           key: String(showId),
           parse: parseShowProgress,
-          ...snapshotRead(profile, init => profile.trakt.shows.progress.watched({ id: showId, specials: true, count_specials: true }, init)),
+          ...snapshotRead(profile, ({ shows }, init) => shows.progressWatched(String(showId), { specials: true, count_specials: true }, init)),
           error: 'Invalid show watched progress',
           force: options?.force,
           retention: options?.retention,
@@ -599,7 +575,7 @@ export class TraktService {
         const result = await profile.snapshots.collectedShows.read({
           key: String(showId),
           parse: parseShowProgress,
-          ...snapshotRead(profile, init => profile.trakt.shows.progress.collection({ id: showId, specials: true, count_specials: true }, init)),
+          ...snapshotRead(profile, ({ shows }, init) => shows.progressCollection(String(showId), { specials: true, count_specials: true }, init)),
           error: 'Invalid show collection progress',
           force: options?.force,
           retention: options?.retention,
@@ -614,7 +590,7 @@ export class TraktService {
         const result = await profile.snapshots.watchedMovies.read({
           key: 'all',
           parse: parseMovieProgress,
-          ...snapshotRead(profile, init => profile.trakt.sync.watched({ type: 'movies' }, init)),
+          ...snapshotRead(profile, ({ sync }, options) => sync.watched('movies', undefined, options)),
           error: 'Invalid movie watched progress',
           force,
           signal,
@@ -624,9 +600,10 @@ export class TraktService {
       async collection(force?: boolean, signal?: AbortSignal) {
         const { profile } = TraktService;
         const result = await profile.snapshots.collectedMovies.read({
-          key: 'all',
+          // The old 'all' entry cannot distinguish a complete set from the first page.
+          key: 'complete',
           parse: parseMovieProgress,
-          ...snapshotRead(profile, init => profile.trakt.sync.collection.get({ type: 'movies' }, init)),
+          ...snapshotRead(profile, { pages: pagination => collection({ type: 'movies', pagination }) }),
           error: 'Invalid movie collection progress',
           force,
           signal,
@@ -682,7 +659,7 @@ export class TraktService {
 
   static async activity(signal?: AbortSignal) {
     const owner = this.profile;
-    const context = { session: useAuthSettingsStore(), renewed: false };
+    const context = readContext();
     const { readActivity } = await import('./trakt/v2-api');
     return readActivity(owner, context, signal);
   }
@@ -758,7 +735,7 @@ export class TraktService {
     },
     watching: async (id: string, extended?: boolean, signal?: AbortSignal) => {
       const owner = TraktService.profile;
-      const context = { session: useAuthSettingsStore(), renewed: false };
+      const context = readContext();
       const { readWatching } = await import('./trakt/v2-api');
       return readWatching(owner, context, id, extended, signal);
     },
@@ -830,7 +807,7 @@ export class TraktService {
         raw = await response.json();
       } catch (error) {
         // A transport failure may have happened after the provider committed the edit.
-        if (error instanceof TraktApiResponseError || isSessionRejection(error)) throw error;
+        if (error instanceof TraktApiResponseError || error instanceof TraktExpiredTokenError) throw error;
       }
       const result = ratingOutcome(change, raw);
       // A late ambiguous response can overlap the new view's authoritative GET.
@@ -839,7 +816,7 @@ export class TraktService {
       return { result, invalidate };
     },
 
-    get: async (query: TraktSyncRatingRequest, signal?: AbortSignal, force?: boolean) => {
+    get: async (query: RatingsQuery, signal?: AbortSignal, force?: boolean) => {
       const input = snapshotRequest(query);
       return TraktService.readPersonal({
         source: 'ratings',
@@ -850,33 +827,22 @@ export class TraktService {
         schema: ratingPage(input.type, input.pagination?.page),
         signal,
         force,
-        request: (client, options) => client.sync.ratings.get(input, options),
+        request: personalRatings(input),
       });
     },
 
     summary: async (query: PublicRatingRequest, force: boolean | undefined, signal: AbortSignal) => {
       const { profile } = TraktService;
-      const client = profile.trakt;
-      const params = { id: query.id, extended: TraktApiExtended.All };
-      const request: SnapshotRequest = options => {
-        switch (query.type) {
-          case 'movies':
-            return client.movies.ratings(params, options);
-          case 'shows':
-            return client.shows.ratings(params, options);
-          case 'seasons':
-            return client.seasons.ratings({ ...params, season: query.season }, options);
-          case 'episodes':
-            return client.episodes.ratings({ ...params, season: query.season, episode: query.episode }, options);
-          default:
-            throw new Error('Unsupported public rating type');
-        }
-      };
-      // These endpoints never send a user grant. A rejected public GET must not renew the session.
+      const input = snapshotRequest(query);
+      const request = publicRatings(input);
+      const key = JSON.stringify(input);
       const read = () =>
         profile.snapshots.publicRatings.read({
-          load: active => loadSnapshot(request, active),
-          key: JSON.stringify(query),
+          async load(active) {
+            const { readPublic } = await import('./trakt/v2-api');
+            return readPublic(profile, active, request);
+          },
+          key,
           force,
           signal,
           retention: CacheRetention.Day,
@@ -901,7 +867,7 @@ export class TraktService {
         query,
         schema: stats,
         retention: CacheRetention.Day,
-        request: (client, options) => client.users.stats(query, options),
+        request: ({ users }, options) => users.stats(username, options),
       });
       return response.data;
     },
@@ -978,49 +944,27 @@ export class TraktService {
         TraktService.profile.snapshots.movieLookup.clear(),
       ]),
     history: () => Promise.all([TraktService.profile.history.clear(), TraktService.traktClient.sync.history.get.cached.evict()]),
-    watchlist: () => Promise.all([TraktService.profile.snapshots.watchlist.clear(), TraktService.traktClient.sync.watchlist.get.cached.evict()]),
-    favorites: () => Promise.all([TraktService.profile.snapshots.favorites.clear(), TraktService.traktClient.sync.favorites.get.cached.evict()]),
+    watchlist: () => TraktService.profile.snapshots.watchlist.clear(),
+    favorites: () => TraktService.profile.snapshots.favorites.clear(),
     movies: () => TraktService.traktClient.movies.summary.cached.evict(),
     people: () => TraktService.traktClient.people.summary.cached.evict(),
     shows: () => TraktService.traktClient.shows.summary.cached.evict(),
     seasons: () => Promise.all([TraktService.traktClient.seasons.summary.cached.evict(), TraktService.traktClient.seasons.season.cached.evict()]),
     episodes: () => TraktService.traktClient.episodes.summary.cached.evict(),
     search: () => TraktService.profile.snapshots.search.clear(),
-    list: () => Promise.all([TraktService.profile.snapshots.listItems.clear(), TraktService.traktClient.users.list.items.get.cached.evict()]),
+    list: () => TraktService.profile.snapshots.listItems.clear(),
     lists: () =>
-      Promise.all([
-        TraktService.profile.snapshots.lists.clear(),
-        TraktService.profile.snapshots.collaborations.clear(),
-        TraktService.traktClient.users.lists.get.cached.evict(),
-        TraktService.traktClient.users.lists.collaborations.cached.evict(),
-        TraktService.evict.list(),
-      ]),
+      Promise.all([TraktService.profile.snapshots.lists.clear(), TraktService.profile.snapshots.collaborations.clear(), TraktService.evict.list()]),
     calendar: () => TraktService.profile.calendar.clear(),
     progress: {
       all: () =>
         Promise.all([
           TraktService.profile.snapshots.upNext.clear(),
           TraktService.profile.snapshots.watchedShows.clear(),
-          TraktService.traktClient.shows.progress.watched.cached.evict(),
           TraktService.profile.snapshots.watchedMovies.clear(),
-          TraktService.traktClient.sync.watched.cached.evict(),
         ]),
-      show: () =>
-        Promise.all([
-          // Up Next
-          TraktService.profile.snapshots.upNext.clear(),
-          // Progress for watched episodes
-          TraktService.profile.snapshots.watchedShows.clear(),
-          TraktService.traktClient.shows.progress.watched.cached.evict(),
-        ]),
-      movie: () =>
-        Promise.all([
-          // Up Next
-          TraktService.profile.snapshots.upNext.clear(),
-          // Progress for watched episodes
-          TraktService.profile.snapshots.watchedMovies.clear(),
-          TraktService.traktClient.sync.watched.cached.evict(),
-        ]),
+      show: () => Promise.all([TraktService.profile.snapshots.upNext.clear(), TraktService.profile.snapshots.watchedShows.clear()]),
+      movie: () => Promise.all([TraktService.profile.snapshots.upNext.clear(), TraktService.profile.snapshots.watchedMovies.clear()]),
       upNext: () => TraktService.profile.snapshots.upNext.clear(),
     },
     collection: {
@@ -1029,33 +973,14 @@ export class TraktService {
         Promise.all([
           // List of collected items
           TraktService.profile.snapshots.collection.clear(),
-          TraktService.traktClient.sync.collection.get.cached.evict(),
           // Collection progress for shows
           TraktService.profile.snapshots.collectedShows.clear(),
-          TraktService.traktClient.shows.progress.collection.cached.evict(),
         ]),
-      movie: () =>
-        Promise.all([
-          TraktService.profile.snapshots.collection.clear(),
-          TraktService.profile.snapshots.collectedMovies.clear(),
-          TraktService.traktClient.sync.collection.get.cached.evict(),
-        ]),
+      movie: () => Promise.all([TraktService.profile.snapshots.collection.clear(), TraktService.profile.snapshots.collectedMovies.clear()]),
     },
-    scores: () =>
-      Promise.all([
-        ...ratingSnapshots(TraktService.profile).map(snapshot => snapshot.clear()),
-        TraktService.traktClient.sync.ratings.get.cached.evict(),
-      ]),
-    ratings: () =>
-      Promise.all([
-        TraktService.evict.scores(),
-        TraktService.profile.snapshots.publicRatings.clear(),
-        TraktService.traktClient.shows.ratings.cached.evict(),
-        TraktService.traktClient.seasons.ratings.cached.evict(),
-        TraktService.traktClient.episodes.ratings.cached.evict(),
-        TraktService.traktClient.movies.ratings.cached.evict(),
-      ]),
-    stats: () => Promise.all([TraktService.profile.snapshots.stats.clear(), TraktService.traktClient.users.stats.cached.evict()]),
+    scores: () => Promise.all(ratingSnapshots(TraktService.profile).map(snapshot => snapshot.clear())),
+    ratings: () => Promise.all([TraktService.evict.scores(), TraktService.profile.snapshots.publicRatings.clear()]),
+    stats: () => TraktService.profile.snapshots.stats.clear(),
     settings: () => TraktService.traktClient.users.settings.cached.evict(),
     clean: () =>
       Promise.all([

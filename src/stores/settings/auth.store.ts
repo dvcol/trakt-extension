@@ -72,7 +72,15 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
     else delete auths[account];
   };
 
-  let renewal: { generation: number; task: Promise<boolean> } | undefined;
+  let renewal: { generation: number; task: Promise<void> } | undefined;
+  let rotations = 0;
+
+  /** A sibling can finish a local exchange while a read waits for cache or quota. Adopting another tab's grant costs no exchange. */
+  const trackRenewal = () => {
+    const start = rotations;
+    return () => start !== rotations;
+  };
+
   let rejected: { account: string; grant: Grant } | undefined;
 
   /** A rejected access token can still be within its local lifetime. Preserve that fact for Retry. */
@@ -89,9 +97,9 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
     return pauseSession(grant, error);
   };
 
-  /** All waiters share whether this view contacted the provider or adopted a result already saved elsewhere. */
+  /** All readers of the current grant share the same renewal. */
   const renewSession = async (grant: Grant) => {
-    if (!isAuthenticated.value || !sameGrant(auth.value?.trakt, grant)) return false;
+    if (!isAuthenticated.value || !sameGrant(auth.value?.trakt, grant)) return;
     if (renewal?.generation === generation) return renewal.task;
     const owner = user.value;
     const current = sessionOwner();
@@ -106,11 +114,12 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
           },
           { rejected: grant },
         );
-        if (!current()) return exchanged;
+        if (!current()) return;
         if (!saved?.trakt) throw new SignInRequired();
         await TraktService.importAuthentication(saved);
-        if (current()) updateSnapshot(owner, saved);
-        return exchanged;
+        if (!current()) return;
+        if (exchanged) rotations += 1;
+        updateSnapshot(owner, saved);
       } catch (error) {
         if (current()) await pauseSession(grant, error);
         throw error;
@@ -373,6 +382,7 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
     setAuth,
     beginLogin,
     sessionOwner,
+    trackRenewal,
     renewSession,
     rejectRead,
     authenticated,

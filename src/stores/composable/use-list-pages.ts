@@ -1,4 +1,3 @@
-import { TraktApiResponseError } from '@dvcol/trakt-http-client/models';
 import { computed, reactive, ref, shallowReactive, shallowRef, type Ref } from 'vue';
 
 import type { AnyList, ListEntity, ListTypes } from '~/models/list.model';
@@ -169,7 +168,8 @@ export function useListPages({ activeList, pageSize, record, denied }: ListSourc
       return true;
     } catch (error) {
       if (controller.signal.aborted) return request.replacement ?? false;
-      const deniedAccess = isPrivateUserDenial(error) || (error instanceof TraktApiResponseError && [403, 404].includes(error.response.status));
+      const response = error instanceof Error && 'response' in error ? error.response : undefined;
+      const deniedAccess = response instanceof Response && (isPrivateUserDenial(response) || [403, 404].includes(response.status));
       if (list.type === ListType.Collaboration && deniedAccess) {
         forget(list);
         denied(list);
