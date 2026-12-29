@@ -376,6 +376,109 @@ describe('chrome selection delivery', () => {
     expect(current.store.search).toBe('Second');
     expect(search.mock.calls.map(([request]) => request.query)).toStrictEqual(['First', 'Second']);
   });
+  describe('windowless Chrome contexts', () => {
+    const held = new Map<string, string>();
+    const tabContext = vi.fn(async (): Promise<{ id: number } | undefined> => undefined);
+
+    beforeEach(() => {
+      contexts.mockResolvedValue([]);
+      vi.stubGlobal('chrome', { ...chrome, tabs: { getCurrent: tabContext } });
+      vi.stubGlobal('navigator', {
+        locks: {
+          async request(name: string, _options: object, callback: () => Promise<unknown>) {
+            held.set(name, String(context));
+            try {
+              return await callback();
+            } finally {
+              held.delete(name);
+            }
+          },
+          query: async () => ({ held: Array.from(held, ([name, clientId]) => ({ name, clientId })) }),
+        },
+      });
+    });
+
+    afterEach(() => {
+      held.clear();
+    });
+
+    it.each(['popup', 'panel'] as const)('#480 binds cold and warm %s selections to the owning window', async surface => {
+      expect.assertions(6);
+      const other = `search.selection.${surface}.7.view`;
+      held.set(other, 'another-window');
+      const opening = Promise.allSettled([open(surface, 'First')]);
+      const target = await start(surface);
+      await vi.advanceTimersByTimeAsync(5100);
+      expect((await opening)[0].status).toBe('fulfilled');
+      await open(surface, 'Second');
+      await vi.advanceTimersByTimeAsync(10);
+      expect(target.store.search).toBe('Second');
+      expect(search.mock.calls.map(([request]) => request.query)).toStrictEqual(['First', 'Second']);
+      expect(entries.size).toBe(0);
+      target.stop();
+      await vi.advanceTimersByTimeAsync(1);
+      expect([...held.keys()]).toStrictEqual([other]);
+      expect(listeners.size).toBe(0);
+    });
+
+    it('#480 discards a late selection after a side panel closes and reopens in the same window', async () => {
+      expect.assertions(4);
+      const original = await start('panel');
+      const pending = Promise.withResolvers<void>();
+      panel.mockReturnValueOnce(pending.promise);
+      const opening = Promise.allSettled([open('panel')]);
+      await vi.advanceTimersByTimeAsync(1);
+      original.stop();
+      await vi.advanceTimersByTimeAsync(1);
+      const replacement = await start('panel');
+      pending.resolve();
+      await vi.advanceTimersByTimeAsync(5100);
+      expect((await opening)[0].status).toBe('fulfilled');
+      expect(replacement.store.search).toBe('Today');
+      expect(search).not.toHaveBeenCalled();
+      expect(entries.size).toBe(0);
+    });
+
+    it('#480 drops the click if the original panel disappears during registration', async () => {
+      expect.assertions(3);
+      const pendingTab = Promise.withResolvers<undefined>();
+      tabContext.mockReturnValueOnce(pendingTab.promise);
+      contexts.mockImplementation(async () => [{ contextId: String(context), windowId: -1 }]);
+      const first = await start('panel');
+      const opened = open('panel');
+      await vi.advanceTimersByTimeAsync(1);
+      first.stop();
+      pendingTab.resolve(undefined);
+      const next = await start('panel');
+      await vi.advanceTimersByTimeAsync(55);
+      await opened;
+      expect(next.store.search).toBe('Today');
+      expect(search).not.toHaveBeenCalled();
+      expect(entries.size).toBe(0);
+    });
+
+    it('#480 keeps the panel available for a later click after a failed announcement', async () => {
+      expect.assertions(4);
+      const report = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      session.set.mockRejectedValueOnce(new Error('Session write failed'));
+      const current = await start('panel');
+      const opened = Promise.allSettled([open('panel')]);
+      await vi.advanceTimersByTimeAsync(5100);
+      expect((await opened)[0].status).toBe('fulfilled');
+      expect(report).toHaveBeenCalledExactlyOnceWith('Failed to announce the search destination.');
+      expect(current.store.search).toBe(title);
+      expect(search).toHaveBeenCalledTimes(1);
+    });
+
+    it('#480 ignores the popup HTML opened in an ordinary tab', async () => {
+      expect.assertions(2);
+      tabContext.mockResolvedValueOnce({ id: 5 });
+      await start('popup');
+      expect(held.size).toBe(0);
+      expect(listeners.size).toBe(0);
+    });
+  });
+
   it('#228 waits for Chrome to attach a new side panel and uses the active context', async () => {
     expect.assertions(3);
     contexts.mockResolvedValueOnce([]);
