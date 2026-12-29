@@ -1,21 +1,11 @@
 import { CancellablePromise } from '@dvcol/common-utils/http/fetch';
 import { TraktClient } from '@dvcol/trakt-http-client';
-import { TraktApiResponseError } from '@dvcol/trakt-http-client/models';
 import { getActivePinia, type Pinia } from 'pinia';
 
-import type { SubmitOnce } from './profile-write';
 import type { BaseInit, BaseTemplate, BaseTemplateOptions } from '@dvcol/base-http-client';
 import type { RecursiveRecord } from '@dvcol/common-utils';
 import type { TraktApiParams, TraktApiRequest, TraktApiTemplate } from '@dvcol/trakt-http-client/models';
 import type { RateLimit } from '@dvcol/trakt-v2';
-
-import type { CheckinPayload } from '~/models/watching.model';
-
-export const MANAGED_CHECKIN = Symbol('check-in');
-
-export function isCheckinConflict(error: unknown): error is TraktApiResponseError {
-  return error instanceof TraktApiResponseError && error.response.status === 409;
-}
 
 // Reselecting a profile must not reset its quota. Keep no reference to old clients or credentials.
 const quotas = new WeakMap<Pinia, Map<string, RateLimit>>();
@@ -54,45 +44,6 @@ export class ProfileTraktClient extends TraktClient {
       quotas.set(scope, byAccount);
     } else this.budget ??= new RateLimit();
     return this.budget;
-  }
-
-  /** A 201 acknowledges the write. A subsequent body or polling failure must never prompt a second POST. */
-  async startViewing(query: CheckinPayload, signal: AbortSignal, submit: SubmitOnce) {
-    await (await this.limits()).reserve(false, signal);
-    return submit(async () => {
-      const { method, url, opts, body } = this.checkin.add;
-      const options = { cache: 'no-store', redirect: 'error', [MANAGED_CHECKIN]: true } as const;
-      const request = super._call({ method, url, opts, body }, query, options);
-      const cancel = () => request.cancel();
-      signal.addEventListener('abort', cancel, { once: true });
-      try {
-        const response = await request;
-        if (response.status !== 201) throw new Error('Unexpected Trakt check-in status');
-      } catch (error) {
-        if (isCheckinConflict(error)) return error.response;
-        throw error;
-      } finally {
-        signal.removeEventListener('abort', cancel);
-      }
-    });
-  }
-
-  /** DELETE /checkin has no viewing ID. Confirm the provider still has the same play after any quota wait. */
-  async cancelViewing(signal: AbortSignal, submit: (send: () => Promise<Response>) => Promise<Response | undefined>) {
-    await (await this.limits()).reserve(false, signal);
-    return submit(async () => {
-      const { method, url, opts } = this.checkin.delete;
-      const request = super._call({ method, url, opts }, {}, { cache: 'no-store', redirect: 'error' });
-      const cancel = () => request.cancel();
-      signal.addEventListener('abort', cancel, { once: true });
-      try {
-        const response = await request;
-        if (response.status !== 204) throw new Error('Unexpected Trakt cancellation status');
-        return response;
-      } finally {
-        signal.removeEventListener('abort', cancel);
-      }
-    });
   }
 
   protected override _call<P extends RecursiveRecord, O extends BaseTemplateOptions>(template: BaseTemplate<P, O>, params?: P, init?: BaseInit) {

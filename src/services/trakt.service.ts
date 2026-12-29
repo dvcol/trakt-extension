@@ -39,6 +39,7 @@ import type { HistoryId, LoadedHistory } from '~/models/history-page.model';
 import type { ImagePayload } from '~/models/poster.model';
 import type { RatingEdit } from '~/models/rating-edit.model';
 import type { SettingsAuth, UserSetting } from '~/models/trakt-service.model';
+import type { Cancellation, CheckinPayload, PlaybackCommand } from '~/models/watching.model';
 import type { ProfileSnapshots, SnapshotSource } from '~/services/trakt/profile-snapshots';
 import type { LibraryRead, ReadContext } from '~/services/trakt/v2-api';
 
@@ -48,10 +49,10 @@ import { parseMovieProgress, parseShowProgress } from '~/models/progress-snapsho
 import { parseUpNext, progressRows } from '~/models/progress.model';
 import { publicRating, type PublicRatingRequest } from '~/models/public-rating.model';
 import { movieLookup, searchPage, type SearchQuery } from '~/models/search-result.model';
-import { matchesViewing, type Cancellation, type CheckinPayload, type PlaybackCommand } from '~/models/watching.model';
 import { ErrorService } from '~/services/error.service';
 import { LoadingBarService } from '~/services/loading-bar.service';
 import { Logger } from '~/services/logger.service';
+import { cancelViewing, startViewing } from '~/services/trakt/checkin';
 import { exportList, type ExportOptions, type ExportSource } from '~/services/trakt/export';
 import { expired, validToken, withSessionTimeout } from '~/services/trakt/grant-store';
 import { removeViewing } from '~/services/trakt/history-removal';
@@ -68,10 +69,10 @@ import {
   type ListItemsQuery,
   type RatingsQuery,
 } from '~/services/trakt/library';
-import { checkProfile, clearProfileCache, ProfileChanged, removeLegacyCaches } from '~/services/trakt/profile-cache';
+import { clearProfileCache, ProfileChanged, removeLegacyCaches } from '~/services/trakt/profile-cache';
 import { ProfileClients } from '~/services/trakt/profile-clients';
 import { SnapshotInvalidated } from '~/services/trakt/profile-snapshots';
-import { isCheckinConflict, MANAGED_CHECKIN, snapshotRequest } from '~/services/trakt/profile-trakt-client';
+import { snapshotRequest } from '~/services/trakt/profile-trakt-client';
 import { postList, editRating, ratingSnapshots, type ListPayload, type ListPost, type PersonalListPayload } from '~/services/trakt/profile-write';
 import { renewRead } from '~/services/trakt/session-read';
 import { DeviceClient, exchangeToken } from '~/services/trakt/token';
@@ -158,15 +159,6 @@ async function readPosterResponse(request: CancellablePromise<{ json: () => Prom
 
 type SettingsAndAuth = { auth: SettingsAuth; settings: { trakt: UserSetting; simkl?: SimklUserSettings } };
 type Retention = Record<keyof SettingsAuth, number>;
-
-/** Scope cache invalidation to the dispatched write even if the user has since selected another account. */
-async function invalidatePlayback(owner: ProfileClients, includeHistory: boolean) {
-  const { upNext, watchedMovies, watchedShows } = owner.snapshots;
-  const changes = [upNext.invalidateAfterEdit(), watchedMovies.invalidateAfterEdit(), watchedShows.invalidateAfterEdit()];
-  if (includeHistory) changes.push(owner.history.invalidateAfterEdit());
-  const results = await Promise.allSettled(changes);
-  if (results.some(result => result.status === 'rejected')) Logger.warn('Unable to invalidate all playback data');
-}
 
 export class TraktService {
   private static profile = new ProfileClients('');
@@ -311,14 +303,14 @@ export class TraktService {
     await profiles.setUserSetting(undefined, account);
   }
 
-  static async loadingBar<T>(query: Promise<T> | CancellablePromise<T>, { checkin, signal }: { checkin?: boolean; signal?: AbortSignal } = {}) {
+  static async loadingBar<T>(query: Promise<T> | CancellablePromise<T>, { signal }: { signal?: AbortSignal } = {}) {
     const { loadingHysteresis } = useExtensionSettingsStore();
     if (loadingHysteresis >= 0) LoadingBarService.start(loadingHysteresis);
     try {
       await query;
       if (loadingHysteresis >= 0) LoadingBarService.finish();
     } catch (error) {
-      if (signal?.aborted || ('signal' in query && query.signal.aborted) || (checkin && isCheckinConflict(error))) {
+      if (signal?.aborted || ('signal' in query && query.signal.aborted)) {
         if (loadingHysteresis >= 0) LoadingBarService.finish();
         return;
       }
@@ -347,8 +339,7 @@ export class TraktService {
       }),
       this.traktClient.onCall(async call => {
         Logger.debug('TraktClient.onCall');
-        const { init } = call.request;
-        await this.loadingBar(call.query, { signal, checkin: !!init && MANAGED_CHECKIN in init });
+        await this.loadingBar(call.query, { signal });
       }),
       this.simklClient.onAuthChange(async () => {
         Logger.debug('SimklClient.onAuthChange');
@@ -724,61 +715,13 @@ export class TraktService {
       const { readWatching } = await import('./trakt/v2-api');
       return readWatching(owner, context, id, extended, signal);
     },
-    checkin: async (query: CheckinPayload, scope: PlaybackCommand) => {
-      const owner = TraktService.profile;
-      if (scope.signal.aborted || owner.account !== scope.account) throw new ProfileChanged();
-      const input = snapshotRequest(query);
-      let sent = false;
-      try {
-        return await readWithDeadline(
-          signal =>
-            owner.trakt.startViewing(input, signal, async send => {
-              await checkProfile(owner, { requireSaved: true });
-              if (sent || scope.signal.aborted || signal.aborted || owner.signal.aborted || owner !== TraktService.profile)
-                throw new ProfileChanged();
-              sent = true;
-              return send();
-            }),
-          owner.signal,
-          15000,
-        );
-      } finally {
-        if (sent) await invalidatePlayback(owner, true);
-      }
-    },
-    cancel: async (confirmation: Cancellation | undefined, scope: PlaybackCommand) => {
-      const owner = TraktService.profile;
-      if (scope.signal.aborted || owner.account !== scope.account) throw new ProfileChanged();
-      if (!confirmation) return false;
-      const { account, target } = confirmation;
-      const current = () => !scope.signal.aborted && owner === TraktService.profile && confirmation.current();
-      let sent = false;
-      try {
-        return await readWithDeadline(
-          signal =>
-            owner.trakt.cancelViewing(signal, async send => {
-              if (signal.aborted || owner.signal.aborted || account !== owner.account || !current()) return;
-              const latest = await TraktService.checkin.watching(account, undefined, signal);
-              if (!matchesViewing(target, latest)) return;
-              const dispatch = async () => {
-                await checkProfile(owner, { requireSaved: true });
-                if (signal.aborted || owner.signal.aborted || !current()) return;
-                sent = true;
-                // Keep the lock only through dispatch. Network time must never block a preference edit.
-                return { response: send() };
-              };
-              if (!confirmation.withReplacement) return (await dispatch())?.response;
-              // A profile may have changed during the GET, or while waiting for an earlier switch edit.
-              await checkProfile(owner, { requireSaved: true });
-              return (await confirmation.withReplacement(signal, dispatch))?.response;
-            }),
-          owner.signal,
-          15000,
-        );
-      } finally {
-        if (sent) await invalidatePlayback(owner, false);
-      }
-    },
+    checkin: (query: CheckinPayload, scope: PlaybackCommand) => startViewing(TraktService.profile, query, scope),
+    cancel: (confirmation: Cancellation | undefined, scope: PlaybackCommand) =>
+      cancelViewing(TraktService.profile, {
+        confirmation,
+        scope,
+        read: signal => TraktService.checkin.watching(scope.account, undefined, signal),
+      }),
   };
 
   static ratings = {

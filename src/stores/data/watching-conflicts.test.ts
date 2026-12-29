@@ -1,4 +1,4 @@
-import { TraktApiResponseError } from '@dvcol/trakt-http-client/models';
+import { HttpError } from '@dvcol/trakt-v2';
 import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -83,6 +83,39 @@ describe('#236 replace only the confirmed check-in', () => {
     vi.unstubAllGlobals();
     vi.clearAllMocks();
     transport.mockReset();
+  });
+
+  it.each([current.expires_at, 'invalid'])('drops a delayed conflict body with expiry %s after sign-out', async expiry => {
+    expect.assertions(4);
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const reply = conflict(expiry);
+    vi.spyOn(reply, 'json').mockImplementationOnce(async () => {
+      started.resolve();
+      await gate.promise;
+      return { expires_at: expiry };
+    });
+    transport.mockImplementationOnce(afterWrite(reply)).mockResolvedValueOnce(Response.json(current));
+    const result = Promise.allSettled([store.checkin(query)]);
+    await started.promise;
+    try {
+      await storage.sync.remove('settings.auth.first');
+    } finally {
+      gate.resolve();
+    }
+    await expect(result).resolves.toMatchObject([{ status: 'rejected', reason: { name: 'AbortError' } }]);
+    expect(methods()).toStrictEqual(['POST']);
+    expect(success).not.toHaveBeenCalled();
+    expect(store.loading).toBeFalsy();
+  });
+
+  it('refuses a mixed check-in without starting a Watching read', async () => {
+    expect.assertions(3);
+    const mixed = { ...query, episode: { ids: { trakt: 7 } } };
+    const [result] = await Promise.allSettled([store.checkin(mixed)]);
+    expect(methods()).toStrictEqual([]);
+    expect(result).toStrictEqual({ status: 'fulfilled', value: false });
+    expect(store.loading).toBeFalsy();
   });
 
   it.each([undefined, null, false, 1, 'true', {}, []])('does not replace when the saved choice is %j', async override => {
@@ -252,9 +285,9 @@ describe('#236 replace only the confirmed check-in', () => {
     expect.assertions(6);
     before().forEach(response => transport.mockImplementationOnce(response));
     transport.mockResolvedValueOnce(Response.json({}, { status: 503 })).mockResolvedValueOnce(Response.json(current));
-    await expect(store.checkin(query)).rejects.toBeInstanceOf(TraktApiResponseError);
+    await expect(store.checkin(query)).rejects.toBeInstanceOf(HttpError);
     expect(methods()).toStrictEqual(method === 'POST' ? ['POST', 'GET'] : ['POST', 'GET', 'DELETE', 'GET']);
-    expect(failure).toHaveBeenCalledExactlyOnceWith('checkin_failed', expect.any(TraktApiResponseError));
+    expect(failure).toHaveBeenCalledExactlyOnceWith('checkin_failed', expect.any(HttpError));
     expect(success).not.toHaveBeenCalled();
     expect(ErrorService.errors).toHaveLength(1);
     expect(store.loading).toBeFalsy();
