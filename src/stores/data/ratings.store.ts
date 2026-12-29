@@ -1,6 +1,7 @@
-import { type TraktRatingTypes } from '@dvcol/trakt-http-client/models';
 import { defineStore, storeToRefs } from 'pinia';
 import { computed, onScopeDispose, reactive, ref, shallowReactive, watch } from 'vue';
+
+import type { RatingKind } from '~/models/rating.model';
 
 import { PageSize } from '~/models/page-size.model';
 import { ratingRequest, type RatingQuery, type PublicRatings } from '~/models/public-rating.model';
@@ -76,7 +77,7 @@ export const useRatingsStore = defineStore(RatingsStoreConstants.Store, () => {
     lifetime = new AbortController();
   }
 
-  async function fetchRating(type: TraktRatingTypes, query: RatingQuery, force?: boolean) {
+  async function fetchRating(type: RatingKind, query: RatingQuery, force?: boolean) {
     const { signal } = lifetime;
     const request = ratingRequest(type, query);
     if (!request || signal.aborted) return;
@@ -110,13 +111,13 @@ export const useRatingsStore = defineStore(RatingsStoreConstants.Store, () => {
     return done;
   }
 
-  function getLoading(type: TraktRatingTypes, query?: RatingQuery) {
+  function getLoading(type: RatingKind, query?: RatingQuery) {
     if (!query) return personal.isLoading(type);
     const request = ratingRequest(type, query);
     return !!request && pending.has(JSON.stringify(request));
   }
 
-  function getRating(type: TraktRatingTypes, query: RatingQuery) {
+  function getRating(type: RatingKind, query: RatingQuery) {
     const request = ratingRequest(type, query);
     return request && extended.get(JSON.stringify(request));
   }

@@ -1,13 +1,13 @@
 import { watch } from 'vue';
 
-import type { TraktRatingTypes } from '@dvcol/trakt-http-client/models';
 import type { RatingQuery } from '~/models/public-rating.model';
+import type { RatingKind } from '~/models/rating.model';
 
 import { Logger } from '~/services/logger.service';
 import { useRatingsStore } from '~/stores/data/ratings.store';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 
-type PanelTarget = { type: TraktRatingTypes; query: RatingQuery };
+type PanelTarget = { type: RatingKind; query: RatingQuery };
 
 /** A mounted panel may have lost its first read when the previous profile stopped. */
 export function usePublicRating(target: () => PanelTarget | undefined) {

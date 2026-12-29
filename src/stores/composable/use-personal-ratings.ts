@@ -1,14 +1,12 @@
-import { TraktRatingType } from '@dvcol/trakt-http-client/models';
 import { onScopeDispose, reactive, shallowReactive, watch, type Ref } from 'vue';
 
-import type { TraktRatingRequest, TraktRatingTypes } from '@dvcol/trakt-http-client/models';
 import type { PersonalRating } from '~/models/personal-page.model';
 
-import { prepareRatingEdit, RatingCoverage } from '~/models/rating-edit.model';
+import { prepareRatingEdit, RatingCoverage, type RatingRequest } from '~/models/rating-edit.model';
+import { RatingType, type RatingKind } from '~/models/rating.model';
 import { ErrorService } from '~/services/error.service';
 import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
-import { snapshotRequest } from '~/services/trakt/profile-trakt-client';
 import { TraktService } from '~/services/trakt.service';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { useI18n } from '~/utils/i18n.utils';
@@ -16,7 +14,7 @@ import { readWithDeadline } from '~/utils/read-deadline';
 import { ErrorCount, type ErrorDictionary, shouldRetry } from '~/utils/retry.utils';
 import { clearProxy } from '~/utils/vue.utils';
 
-type RatingsDictionary = Partial<Record<TraktRatingTypes, Record<string, PersonalRating>>>;
+type RatingsDictionary = Partial<Record<RatingKind, Record<string, PersonalRating>>>;
 type RatingByType = { [Rating in PersonalRating as `${Rating['type']}s`]: Rating };
 
 // One lookup can finish a stable feed. An expanding feed must not extend its original end.
@@ -35,12 +33,12 @@ export function usePersonalRatings(pageSize: Ref<number>) {
   const { user, isAuthenticated } = useAuthSettingsStoreRefs();
   const ratings = reactive<RatingsDictionary>({});
   const errors = reactive<ErrorDictionary>({});
-  const pending = shallowReactive(new Map<TraktRatingTypes, Promise<void>>());
-  const edits = shallowReactive(new Map<TraktRatingTypes, Promise<void>>());
-  const lookups = new Map<TraktRatingTypes, Set<Promise<unknown>>>();
-  const coverage = new Map<TraktRatingTypes, RatingCoverage>();
-  const unconfirmed = new Map<TraktRatingTypes, Set<string>>();
-  const cursors = new Map<TraktRatingTypes, Cursor>();
+  const pending = shallowReactive(new Map<RatingKind, Promise<void>>());
+  const edits = shallowReactive(new Map<RatingKind, Promise<void>>());
+  const lookups = new Map<RatingKind, Set<Promise<unknown>>>();
+  const coverage = new Map<RatingKind, RatingCoverage>();
+  const unconfirmed = new Map<RatingKind, Set<string>>();
+  const cursors = new Map<RatingKind, Cursor>();
   const i18n = useI18n('rating');
   const lifetimes = shallowReactive({
     movies: new AbortController(),
@@ -51,7 +49,7 @@ export function usePersonalRatings(pageSize: Ref<number>) {
   let selection = 0;
   ErrorService.registerDictionary('personalRatings', errors);
 
-  function resetPages(type: TraktRatingTypes, preserveScores = false) {
+  function resetPages(type: RatingKind, preserveScores = false) {
     const previous = lifetimes[type];
     lifetimes[type] = new AbortController();
     cursors.delete(type);
@@ -65,7 +63,7 @@ export function usePersonalRatings(pageSize: Ref<number>) {
     previous.abort();
   }
   function resetAll() {
-    Object.values(TraktRatingType).forEach(type => resetPages(type));
+    Object.values(RatingType).forEach(type => resetPages(type));
     clearProxy(errors);
   }
   function clear() {
@@ -81,19 +79,19 @@ export function usePersonalRatings(pageSize: Ref<number>) {
   });
 
   const assignScore = (item: PersonalRating) => {
-    const type: TraktRatingTypes = `${item.type}s`;
+    const type: RatingKind = `${item.type}s`;
     ratings[type] ??= {};
     const key = String(scoreKey(item));
     ratings[type][key] = item;
     unconfirmed.get(type)?.delete(key);
   };
 
-  function getRatings<Kind extends TraktRatingTypes>(type: Kind, id: string): RatingByType[Kind] | undefined;
-  function getRatings(type: TraktRatingTypes, id: string) {
+  function getRatings<Kind extends RatingKind>(type: Kind, id: string): RatingByType[Kind] | undefined;
+  function getRatings(type: RatingKind, id: string) {
     return ratings[type]?.[id];
   }
 
-  function track(tasks: Map<TraktRatingTypes, Promise<void>>, type: TraktRatingTypes, run: (signal: AbortSignal) => Promise<void>) {
+  function track(tasks: Map<RatingKind, Promise<void>>, type: RatingKind, run: (signal: AbortSignal) => Promise<void>) {
     const { signal } = lifetimes[type];
     const task = run(signal).finally(() => {
       if (tasks.get(type) === task) tasks.delete(type);
@@ -102,7 +100,7 @@ export function usePersonalRatings(pageSize: Ref<number>) {
     return task;
   }
 
-  async function fetchRatings(type: TraktRatingTypes) {
+  async function fetchRatings(type: RatingKind) {
     if (!isAuthenticated.value || lifetimes[type].signal.aborted) return;
     const running = pending.get(type);
     if (running) return running;
@@ -162,7 +160,7 @@ export function usePersonalRatings(pageSize: Ref<number>) {
     });
   }
 
-  function loadRatings(type: TraktRatingTypes, id: string) {
+  function loadRatings(type: RatingKind, id: string) {
     // One title lookup can span several shared page requests.
     const active = lookups.get(type) ?? new Set<Promise<unknown>>();
     lookups.set(type, active);
@@ -171,7 +169,7 @@ export function usePersonalRatings(pageSize: Ref<number>) {
     return lookup;
   }
 
-  async function findRating(type: TraktRatingTypes, id: string): Promise<PersonalRating | undefined> {
+  async function findRating(type: RatingKind, id: string): Promise<PersonalRating | undefined> {
     const { signal } = lifetimes[type];
     const deadline = performance.now() + LOOKUP_TIMEOUT;
     let lastPage: number | undefined;
@@ -192,7 +190,7 @@ export function usePersonalRatings(pageSize: Ref<number>) {
     }
   }
 
-  function markUnconfirmed(type: TraktRatingTypes, keys: string[]) {
+  function markUnconfirmed(type: RatingKind, keys: string[]) {
     cursors.delete(type);
     coverage.delete(type);
     const stale = unconfirmed.get(type) ?? new Set<string>();
@@ -201,7 +199,7 @@ export function usePersonalRatings(pageSize: Ref<number>) {
   }
 
   /** Let the returning viewer finish the whole lookup, including titles joining a shared page. */
-  function refreshOnReturn(type: TraktRatingTypes, viewer: string, keys: string[], invalidate?: () => Promise<void>): Promise<void> | undefined {
+  function refreshOnReturn(type: RatingKind, viewer: string, keys: string[], invalidate?: () => Promise<void>): Promise<void> | undefined {
     if (lifetimes[type].signal.aborted || viewer !== user.value || !isAuthenticated.value) return invalidate?.();
     const current = new Set(lookups.get(type));
     const page = pending.get(type);
@@ -220,15 +218,15 @@ export function usePersonalRatings(pageSize: Ref<number>) {
     if (invalidate) return track(edits, type, invalidate);
   }
 
-  async function edit(type: TraktRatingTypes, request: TraktRatingRequest, remove: boolean, showId?: number) {
+  async function edit(type: RatingKind, request: RatingRequest, remove: boolean, showId?: number) {
     if (!isAuthenticated.value || lifetimes[type].signal.aborted || pending.has(type) || edits.has(type)) return;
     const viewer = user.value;
     const origin = selection;
     const reread: string[] = [];
     await track(edits, type, async () => {
       try {
-        const change = prepareRatingEdit(type, snapshotRequest(request), remove, showId);
-        const { result, invalidate } = await TraktService.ratings.edit(change);
+        const change = prepareRatingEdit(type, request, remove, showId);
+        const { result, invalidate } = await TraktService.ratings.edit(change, () => origin === selection);
         const changed = result.status === 'unknown' ? Array.from(change.targets.values()) : result.accepted;
         const keys = changed.map(target => target.key);
         if (origin !== selection) {
@@ -269,13 +267,13 @@ export function usePersonalRatings(pageSize: Ref<number>) {
   }
 
   return {
-    pageLifetime: (type: TraktRatingTypes) => lifetimes[type].signal,
+    pageLifetime: (type: RatingKind) => lifetimes[type].signal,
     clear,
     fetchRatings,
     getRatings,
     loadRatings,
-    isLoading: (type: TraktRatingTypes) => pending.has(type) || edits.has(type),
-    addRating: (type: TraktRatingTypes, query: TraktRatingRequest, showId?: number) => edit(type, query, false, showId),
-    removeRating: (type: TraktRatingTypes, query: TraktRatingRequest, showId?: number) => edit(type, query, true, showId),
+    isLoading: (type: RatingKind) => pending.has(type) || edits.has(type),
+    addRating: (type: RatingKind, query: RatingRequest, showId?: number) => edit(type, query, false, showId),
+    removeRating: (type: RatingKind, query: RatingRequest, showId?: number) => edit(type, query, true, showId),
   };
 }
