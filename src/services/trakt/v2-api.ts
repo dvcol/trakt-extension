@@ -1,9 +1,9 @@
 import { createTraktApi, HttpError } from '@dvcol/trakt-v2';
 
 import { expired, type Grant } from './grant-store';
-import { renewRead } from './session-read';
+import { isPrivateUserDenial, renewRead } from './session-read';
 import { IncompleteGrant } from './v2-session';
-import { readViewingBody } from './viewing-body';
+import { readLibraryBody, readViewingBody } from './viewing-body';
 
 import { readWriteReceipt } from './write-receipt';
 
@@ -16,7 +16,7 @@ import type { CalendarFeed, CalendarQuery, CalendarVariant } from '~/models/cale
 import type { useAuthSettingsStore } from '~/stores/settings/auth.store';
 
 import { activitySnapshot } from '~/models/activity.model';
-import { upNextPage, type UpNextPage } from '~/models/progress.model';
+import { upNextPage } from '~/models/progress.model';
 import { searchType, type SearchQuery } from '~/models/search-result.model';
 import { watchingSnapshot } from '~/models/watching.model';
 
@@ -25,8 +25,14 @@ import { traktClientSettings } from '~/settings/trakt.api';
 
 import { keepActiveView } from '~/utils/active-view';
 
-type ReadContext = { session: ReturnType<typeof useAuthSettingsStore>; renewed: boolean };
+type ReadContext = { session: ReturnType<typeof useAuthSettingsStore>; renewed: () => boolean };
 type ApiRequest<Result> = (client: ReturnType<typeof createTraktApi>) => Promise<Result>;
+type LibraryResponse = { status: number; headers: Headers; data: unknown };
+type LibraryRequest = (client: ReturnType<typeof createTraktApi>, options: RequestInit) => Promise<LibraryResponse>;
+type Cursor = { page: number; limit: number };
+type CatalogRequest = (cursor?: Cursor) => LibraryRequest;
+type LibraryRead = LibraryRequest | { pages: CatalogRequest };
+type RequestContext = ReadContext & { decode?: (response: Response) => Promise<unknown>; fetch?: typeof fetch };
 
 function checkEndpoint(owner: ProfileClients) {
   if (owner.trakt.isStaging) throw new Error('The v2 client requires the production API');
@@ -37,7 +43,7 @@ async function requestApi<Result>(
   owner: ProfileClients,
   signal: AbortSignal | undefined,
   request: ApiRequest<Result>,
-  context: ReadContext & { decode?: (response: Response) => Promise<unknown> },
+  context: RequestContext,
 ): Promise<Result> {
   checkEndpoint(owner);
   const auth = context.session;
@@ -51,8 +57,8 @@ async function requestApi<Result>(
 
   const initial = active();
   if (signal?.aborted) throw new DOMException('Read cancelled', 'AbortError');
-  let { renewed } = context;
-  if (!renewed && expired(initial)) renewed = await renewRead(auth, initial, signal, owner.signal);
+  const { renewed } = context;
+  if (!renewed() && expired(initial)) await renewRead(auth, initial, signal, owner.signal);
   const limits = await owner.trakt.limits();
   const selected = active();
   if (expired(selected)) throw new IncompleteGrant();
@@ -73,7 +79,7 @@ async function requestApi<Result>(
       },
       async refresh() {
         active();
-        if (!renewed && rejected) renewed = await renewRead(auth, rejected, signal, owner.signal);
+        if (!renewed() && rejected) await renewRead(auth, rejected, signal, owner.signal);
       },
     },
     async fetch(input, init) {
@@ -85,11 +91,17 @@ async function requestApi<Result>(
         if (init?.method !== 'GET' || expired(grant)) throw new DOMException('Grant changed', 'AbortError');
         headers.set('authorization', `Bearer ${grant.access_token}`);
       }
-      const response = await fetch(input, { ...init, headers });
+      const send = context.fetch ?? fetch;
+      const response = await send(input, { ...init, headers });
+      // An owner can deny a shared list to an authenticated viewer. Stop before the SDK retries the 401.
+      if (isPrivateUserDenial(response)) throw new HttpError(response);
       if (response.status === 401) {
         rejected = grant;
         // The SDK compares against the original token and will skip its refresh hook for a replacement.
-        if (rebound && !renewed && current() && !signal?.aborted) renewed = await renewRead(auth, grant, signal, owner.signal);
+        if (rebound && current() && !signal?.aborted) {
+          if (renewed()) throw new HttpError(response);
+          await renewRead(auth, grant, signal, owner.signal);
+        }
       }
       return response;
     },
@@ -102,7 +114,14 @@ async function requestApi<Result>(
     return data;
   } catch (error) {
     const denied = rejected;
-    if (current() && !signal?.aborted && denied && error instanceof HttpError && error.response.status === 401) {
+    if (
+      current() &&
+      !signal?.aborted &&
+      denied &&
+      error instanceof HttpError &&
+      error.response.status === 401 &&
+      !isPrivateUserDenial(error.response)
+    ) {
       await keepActiveView(() => auth.rejectRead(denied, error));
     }
     throw error;
@@ -179,8 +198,8 @@ function readCalendar({ owner, lifetime, context, query, type, variant, force }:
   );
 }
 
-/** Keep the PWA's configured public API proxy so pagination headers remain visible across origins. */
-function fetchSearch(input: RequestInfo | URL, init?: RequestInit) {
+/** Keep the PWA's configured API proxy so pagination and private-user headers remain visible across origins. */
+function fetchTrakt(input: RequestInfo | URL, init?: RequestInit) {
   const { corsProxy, corsPrefix } = traktClientSettings;
   if (!corsProxy) return fetch(input, init);
   const endpoint = new URL(input instanceof Request ? input.url : input);
@@ -190,23 +209,23 @@ function fetchSearch(input: RequestInfo | URL, init?: RequestInit) {
   return fetch(proxy, init);
 }
 
-/** Search shares the profile quota and cancellation, but never sends or renews a bearer token. */
-async function publicSearch(owner: ProfileClients) {
+/** Public reads share the profile quota and cancellation, but never send or renew a bearer token. */
+async function publicApi(owner: ProfileClients) {
   checkEndpoint(owner);
   const client = createTraktApi({
     clientId: traktClientSettings.client_id,
     limits: await owner.trakt.limits(),
     decode: readViewingBody,
-    fetch: fetchSearch,
+    fetch: fetchTrakt,
     session: {
       getSignal: () => owner.signal,
       getToken: () => undefined,
       async refresh() {
-        throw new Error('Public search cannot refresh a session');
+        throw new Error('Public reads cannot refresh a session');
       },
     },
   });
-  return client.search;
+  return client;
 }
 
 /** The SDK accepts each non-repeating permutation as a literal path. */
@@ -222,7 +241,7 @@ async function readSearch(owner: ProfileClients, input: SearchQuery, signal: Abo
   const path = input.type.length ? [...new Set(input.type)].join(',') : null;
   if (path !== null && !isSearchPath(path)) throw new TypeError('Invalid search types');
   const query = input.escape ? input.query.replace(SEARCH_OPERATORS, '\\$&') : input.query;
-  const search = await publicSearch(owner);
+  const { search } = await publicApi(owner);
   const response = await search.query(path, { query, ...input.pagination }, { signal, cache: 'no-store' });
   if (response.status !== 200) throw new Error('Incomplete search response');
   return { data: response.data, pagination: paginationHeaders(response.headers, 'Invalid search pagination') };
@@ -230,13 +249,13 @@ async function readSearch(owner: ProfileClients, input: SearchQuery, signal: Abo
 
 /** Only request movies because the same TMDB number can also identify a show. */
 async function readMovieLookup(owner: ProfileClients, tmdb: number, signal: AbortSignal): Promise<unknown> {
-  const search = await publicSearch(owner);
+  const { search } = await publicApi(owner);
   const response = await search.lookup('tmdb', String(tmdb), { type: 'movie' }, { signal, cache: 'no-store' });
   if (response.status !== 200) throw new Error('Incomplete movie lookup');
   return { data: response.data };
 }
 
-/** Search can omit counts. Let its page schema validate the remaining cursor before publication. */
+/** Let each snapshot schema validate the cursor. Some endpoints omit counts. */
 function paginationHeaders(headers: Headers, error: string) {
   function count(header: string) {
     const value = headers.get(header);
@@ -252,7 +271,7 @@ function paginationHeaders(headers: Headers, error: string) {
   return { page, pageCount, itemCount, limit };
 }
 
-/** History and Up Next require a complete cursor whenever pagination is present. */
+/** Reads that continue across pages require a complete cursor whenever pagination is present. */
 function pagination(headers: Headers, requested: boolean) {
   const meta = paginationHeaders(headers, 'Invalid Trakt pagination');
   if (!requested && !meta) return;
@@ -261,39 +280,94 @@ function pagination(headers: Headers, requested: boolean) {
   return { page, pageCount, itemCount, limit };
 }
 
-function readUpNext(owner: ProfileClients, signal: AbortSignal, context: ReadContext) {
+/** Record one sanitized error after retries. Never retain the original request, headers or query. */
+function reportReadFailure(error: unknown, area: string, owner: ProfileClients, signal: AbortSignal) {
+  if (signal.aborted || owner.signal.aborted) return;
+  if (error instanceof HttpError && error.response.status !== 401) {
+    ErrorService.registerError(new Error(`Trakt ${area} returned HTTP ${error.response.status}`));
+  } else if (error instanceof TypeError) ErrorService.registerError(new Error(`Trakt ${area} request failed`));
+}
+
+/** Follow a stable cursor until every entry can be published together. A server may return the full catalog without pagination. */
+async function readAllPages(load: (cursor?: Cursor) => Promise<LibraryResponse>, options: { limit?: number; error: string }) {
+  const data: unknown[] = [];
+  let total: number | undefined;
+  let { limit } = options;
+  let cursor = limit ? { page: 1, limit } : undefined;
+  for (let page = 1; ; page += 1) {
+    // Each next cursor depends on the preceding page.
+    // eslint-disable-next-line no-await-in-loop
+    const { headers, data: rows } = await load(cursor);
+    const fullPage = limit !== undefined && Array.isArray(rows) && rows.length >= limit;
+    const info = pagination(headers, page > 1 || fullPage);
+    if (!info) return { data: rows };
+    total ??= info.itemCount;
+    limit ??= info.limit;
+    if (
+      !Array.isArray(rows) ||
+      !Number.isSafeInteger(total) ||
+      !Number.isSafeInteger(limit) ||
+      limit < 1 ||
+      info.itemCount !== total ||
+      info.page !== page ||
+      info.limit !== limit ||
+      (info.pageCount !== Math.ceil(total / limit) && !(total === 0 && info.pageCount === 1)) ||
+      rows.length !== Math.min(limit, total - data.length)
+    ) {
+      throw new Error(options.error);
+    }
+    rows.forEach(row => data.push(row));
+    if (data.length === total) return { data };
+    cursor = { page: page + 1, limit };
+  }
+}
+
+/** Only complete GETs can replace a validated profile snapshot. */
+async function readLibrary(owner: ProfileClients, signal: AbortSignal, context: ReadContext, request: LibraryRead): Promise<unknown> {
   return requestApi(
     owner,
     signal,
     async client => {
-      const limit = 100;
-      const data: UpNextPage = [];
-      let total: number | undefined;
-      for (let page = 1; ; page += 1) {
-        // The next page is meaningful only after checking the previous page's boundaries.
-        // eslint-disable-next-line no-await-in-loop
-        const response = await client.sync.progressUpNextStandard({ extended: 'full', page, limit }, { signal, cache: 'no-store' });
-        if (response.status !== 200) throw new Error('Unexpected Trakt Up Next status');
-        const rows = upNextPage.safeParse(response.data).data;
-        if (!rows) throw new Error('Invalid Up Next response');
-        const info = pagination(response.headers, page > 1 || rows.length >= limit);
-        if (!info) return { data: rows };
-
-        total ??= info.itemCount;
-        if (
-          !Number.isSafeInteger(total) ||
-          info.itemCount !== total ||
-          info.page !== page ||
-          info.limit !== limit ||
-          (info.pageCount !== Math.ceil(total / limit) && !(total === 0 && info.pageCount === 1)) ||
-          rows.length !== Math.min(limit, total - data.length)
-        ) {
-          throw new Error('Inconsistent Up Next pagination');
-        }
-        data.push(...rows);
-        if (data.length === total) return { data };
+      async function load(page: LibraryRequest) {
+        const response = await page(client, { signal, cache: 'no-store' }).catch((error: unknown) => {
+          reportReadFailure(error, 'library', owner, signal);
+          throw error;
+        });
+        if (response.status !== 200) throw new Error('Incomplete library response');
+        return response;
       }
+      if ('pages' in request) return readAllPages(cursor => load(request.pages(cursor)), { error: 'Invalid catalog pagination' });
+      const { data, headers } = await load(request);
+      const cursor = paginationHeaders(headers, 'Invalid library pagination');
+      return cursor ? { data, pagination: cursor } : { data };
     },
+    { ...context, decode: readLibraryBody, fetch: fetchTrakt },
+  );
+}
+
+/** Public scores must never consume the account's refresh token. */
+async function readPublic(owner: ProfileClients, signal: AbortSignal, request: LibraryRequest): Promise<unknown> {
+  const client = await publicApi(owner);
+  const response = await request(client, { signal, cache: 'no-store' });
+  if (response.status !== 200) throw new Error('Incomplete public response');
+  return { data: response.data };
+}
+
+function readUpNext(owner: ProfileClients, signal: AbortSignal, context: ReadContext) {
+  return requestApi(
+    owner,
+    signal,
+    client =>
+      readAllPages(
+        async cursor => {
+          const response = await client.sync.progressUpNextStandard({ extended: 'full', ...cursor }, { signal, cache: 'no-store' });
+          if (response.status !== 200) throw new Error('Unexpected Trakt Up Next status');
+          const rows = upNextPage.safeParse(response.data).data;
+          if (!rows) throw new Error('Invalid Up Next response');
+          return { ...response, data: rows };
+        },
+        { limit: 100, error: 'Inconsistent Up Next pagination' },
+      ),
     { ...context, decode: readViewingBody },
   );
 }
@@ -324,12 +398,7 @@ function readHistory(owner: ProfileClients, query: TraktHistoryGetQuery, signal:
         return byType[query.type]('me', params, options);
       };
       const response = await load().catch((error: unknown) => {
-        // The v2 transport does not emit v1 call events. Keep only the status, never the response or the query.
-        if (!signal.aborted && !owner.signal.aborted) {
-          if (error instanceof HttpError && error.response.status !== 401) {
-            ErrorService.registerError(new Error(`Trakt History returned HTTP ${error.response.status}`));
-          } else if (error instanceof TypeError) ErrorService.registerError(new Error('Trakt History request failed'));
-        }
+        reportReadFailure(error, 'History', owner, signal);
         throw error;
       });
       if (response.status !== 200) throw new Error('Unexpected Trakt history status');
@@ -360,4 +429,18 @@ async function postRemoval(owner: ProfileClients, token: string, id: string, sig
   return response.data;
 }
 
-export { postRemoval, readActivity, readWatching, readCalendar, readHistory, readMovieLookup, readSearch, readUpNext, type ReadContext };
+export {
+  postRemoval,
+  readActivity,
+  readWatching,
+  readCalendar,
+  readHistory,
+  readLibrary,
+  readPublic,
+  readMovieLookup,
+  readSearch,
+  readUpNext,
+  type LibraryRequest,
+  type LibraryRead,
+  type ReadContext,
+};

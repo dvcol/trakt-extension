@@ -7,15 +7,11 @@ const count = z.int().nonnegative();
 export const pageMetadata = z.object({
   page: pageNumber,
   pageCount: count,
-  // The legacy client fills in nulls when the service omits pagination headers.
   itemCount: count.nullish().transform(value => value ?? undefined),
   limit: pageNumber.nullish().transform(value => value ?? undefined),
 });
 
-// The v1 SDK returns a zero limit when the header is missing.
-export const optionalPagination = pageMetadata
-  .extend({ limit: z.preprocess(value => (value === 0 ? undefined : value), pageMetadata.shape.limit) })
-  .optional();
+export const optionalPagination = pageMetadata.optional();
 
 /** Unpaginated data forms one page. Never advance a cursor using another page's response. */
 export function matchesPage(page: number) {
