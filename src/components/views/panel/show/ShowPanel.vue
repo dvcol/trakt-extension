@@ -14,6 +14,7 @@ import {
   PanelButtonsWatchedOption,
   type PanelButtonsWatchedOptions,
 } from '~/components/common/panel/use-panel-buttons';
+import { usePanelLists } from '~/components/common/panel/use-panel-lists';
 import ShowPanelButtons from '~/components/views/panel/show/ShowPanelButtons.vue';
 import ShowPanelDetails from '~/components/views/panel/show/ShowPanelDetails.vue';
 import ShowPanelOverview from '~/components/views/panel/show/ShowPanelOverview.vue';
@@ -24,7 +25,12 @@ import {
   type SeasonProgress,
   type ShowProgress,
 } from '~/models/list-scroll.model';
-import { type AddOrRemoveIds, type ListEntity, ListType } from '~/models/list.model';
+import {
+  type AddOrRemoveIds,
+  type ListEntity,
+  ListType,
+  listKey,
+} from '~/models/list.model';
 import { viewingMatch } from '~/models/watching.model';
 import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
@@ -40,7 +46,6 @@ import { useListStore } from '~/stores/data/list.store';
 import { useListsStoreRefs } from '~/stores/data/lists.store';
 import { useShowStore } from '~/stores/data/show.store';
 import { useWatchingStoreRefs } from '~/stores/data/watching.store';
-import { useExtensionSettingsStoreRefs } from '~/stores/settings/extension.store';
 import { useI18n } from '~/utils/i18n.utils';
 
 const props = defineProps({
@@ -181,23 +186,14 @@ const collectionProgressEntity = computed(() => {
 });
 
 const { myLists } = useListsStoreRefs();
-const {
-  isListTypeLoading,
-  isItemInList,
-  addToOrRemoveFromList,
-  isItemListLoading,
-  fetchAll,
-} = useListStore();
-const { loadLists, loadListsPageSize } = useExtensionSettingsStoreRefs();
-
-const shouldFetchLists = computed(() => {
-  if (!myLists.value?.length) return false;
-  return loadLists.value;
-});
-
+const { isListTypeLoading, isItemInList, addToOrRemoveFromList, isItemListLoading } =
+  useListStore();
 const listLoading = computed(
   () =>
-    isListTypeLoading(ListType.Watchlist).value || isListTypeLoading(ListType.List).value,
+    isListTypeLoading(ListType.Watchlist).value ||
+    isListTypeLoading(ListType.Favorites).value ||
+    isListTypeLoading(ListType.List).value ||
+    isListTypeLoading(ListType.Collaboration).value,
 );
 
 const activeItemCollectionLoading = computed(() => {
@@ -237,8 +233,8 @@ const activeLists = computed(() => {
   const _type = panelType.value;
   if (_id === undefined || !_type) return;
   return myLists.value
-    ?.filter(list => isItemInList(list.id, _type, _id))
-    .map(list => list.id);
+    ?.filter(list => isItemInList(listKey(list), _type, _id))
+    .map(listKey);
 });
 
 const title = computed(() => {
@@ -286,7 +282,7 @@ const { panelDirty } = useAppStateStoreRefs();
 
 const onListUpdate = async (value: ListEntity['id'], remove: boolean) => {
   if (!panelType.value || !activeItem.value?.ids) return;
-  const _list = myLists.value.find(list => list.id === value);
+  const _list = myLists.value.find(list => listKey(list) === value);
   if (!_list) return;
 
   try {
@@ -445,9 +441,10 @@ const onCheckin = async (_cancel: boolean) => {
 const route = useRoute();
 onMounted(() => {
   const force = route.query.force === 'true';
+  usePanelLists(force);
   watch(
     [showId, seasonNb, episodeNb],
-    ([_showId, _seasonNb, _episodeNb], _previous, cleanup) => {
+    ([_showId, _seasonNb, _episodeNb]) => {
       if (_showId !== undefined) {
         fetchShow(_showId, force);
         fetchShowSeasons(_showId, force);
@@ -465,20 +462,6 @@ onMounted(() => {
         if (_seasonNb !== undefined && _episodeNb !== undefined) {
           fetchShowEpisode(_showId, _seasonNb, _episodeNb, force);
         }
-      }
-
-      if (shouldFetchLists.value) {
-        const listReads = new AbortController();
-        cleanup(() => listReads.abort());
-        fetchAll(
-          myLists.value.filter(_active =>
-            loadLists.value?.find(_list => _list.id === _active.id),
-          ),
-          {
-            limit: loadListsPageSize.value,
-            signal: listReads.signal,
-          },
-        ).catch(() => Logger.warn('Unable to prefetch show lists'));
       }
     },
     { immediate: true },

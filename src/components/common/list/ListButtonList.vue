@@ -11,7 +11,8 @@ import {
   type AddOrRemoveListQuery,
   isListItemType,
   type ListEntity,
-  ListType,
+  listKey,
+  listLabel,
 } from '~/models/list.model';
 import { useListStore } from '~/stores/data/list.store';
 import { useI18n } from '~/utils/i18n.utils';
@@ -58,8 +59,13 @@ const emit = defineEmits<{
 
 const { disabled, disableFetch, item, list, loading } = toRefs(props);
 
-const { isItemListLoading, addToOrRemoveFromList, isItemInList, refreshList } =
-  useListStore();
+const {
+  isListUnavailable,
+  isItemListLoading,
+  addToOrRemoveFromList,
+  isItemInList,
+  refreshList,
+} = useListStore();
 
 const isLoading = computed(() => {
   if (loading.value) return true;
@@ -68,7 +74,7 @@ const isLoading = computed(() => {
   if (!itemId) return;
   return isItemListLoading({
     listType: list.value.type,
-    listId: list.value.id,
+    listId: listKey(list.value),
     itemType: item.value.type,
     itemId,
   });
@@ -78,17 +84,16 @@ const checked = computed(() => {
   if (!isListItemType(item.value.type)) return false;
   const id = item.value.meta?.ids?.[item.value.type]?.trakt;
   if (!id) return false;
-  return isItemInList(list.value.id, item.value.type, id);
+  return isItemInList(listKey(list.value), item.value.type, id);
 });
 
 const label = computed(() => {
   if (checked.value) return i18n('remove', 'common', 'button');
-  if (list.value.type === ListType.List) return list.value.name;
-  return i18n(list.value.name, 'list');
+  return listLabel(list.value) ?? i18n(list.value.name, 'list');
 });
 
 const onClick = () => {
-  if (disabled.value || isLoading.value) return;
+  if (disabled.value || isLoading.value || isListUnavailable(list.value)) return;
   if (!isListItemType(item.value.type)) return;
   const trakt = item.value?.meta?.ids?.[item.value.type]?.trakt;
   if (!trakt) return;
@@ -117,7 +122,7 @@ watch(disabled, (_disabled, _previous, cleanup) => {
 
 <template>
   <ListButton
-    :disabled="disabled"
+    :disabled="disabled || isListUnavailable(list)"
     :loading="isLoading"
     :colored="checked"
     :button-props="{ type: 'warning', ...buttonProps }"

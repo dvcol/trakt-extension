@@ -7,7 +7,7 @@ import { useListStore } from './list.store';
 
 import ListButtonList from '~/components/common/list/ListButtonList.vue';
 import WatchlistComponent from '~/components/views/watchlist/WatchlistComponent.vue';
-import { DefaultLists, ListType, type ListEntity } from '~/models/list.model';
+import { DefaultLists, listKey, ListType, type ListEntity } from '~/models/list.model';
 
 const { watchlist, favorites, list, notify, register } = vi.hoisted(() => ({
   watchlist: vi.fn(),
@@ -576,12 +576,12 @@ describe('list reads', () => {
     const b = store.fetchAll([custom(2)]);
     panel.abort();
     await a;
-    expect(store.isListLoading(1).value).toBeFalsy();
+    expect(store.isListLoading(listKey(custom(1))).value).toBeFalsy();
     expect(store.isListTypeLoading(ListType.List).value).toBeTruthy();
     first.reject(new Error('late'));
     second.resolve(page(42));
     await b;
-    expect(store.isItemInList(2, 'movie', 42)).toBeTruthy();
+    expect(store.isItemInList(listKey(custom(2)), 'movie', 42)).toBeTruthy();
     expect(store.isListTypeLoading(ListType.List).value).toBeFalsy();
     expect(visible()).toStrictEqual([]);
     expect(notify).not.toHaveBeenCalled();

@@ -27,7 +27,14 @@ import {
   type SeasonProgress,
   type ShowProgress,
 } from '~/models/list-scroll.model';
-import { canFavorite, type ListEntity, ListType } from '~/models/list.model';
+import {
+  canFavorite,
+  type ListEntity,
+  listKey,
+  listLabel,
+  ListType,
+} from '~/models/list.model';
+import { useListStore } from '~/stores/data/list.store';
 import { useListsStore, useListsStoreRefs } from '~/stores/data/lists.store';
 import { useI18n } from '~/utils/i18n.utils';
 
@@ -181,6 +188,7 @@ const collectionOptions = computed(() => {
   return _options;
 });
 
+const { isListUnavailable } = useListStore();
 const { myLists, listsLoading } = useListsStoreRefs();
 const { fetchLists, getIcon } = useListsStore();
 
@@ -195,8 +203,9 @@ const listOptions = computed(() =>
       return true;
     })
     .map(list => ({
-      label: list.type === ListType.List ? list.name : i18n(list.name),
-      value: list.id,
+      label: listLabel(list) ?? i18n(list.name),
+      value: listKey(list),
+      disabled: isListUnavailable(list),
       icon: getIcon(list),
     })),
 );
