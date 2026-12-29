@@ -1,9 +1,4 @@
 <script lang="ts" setup>
-import { Config } from '@dvcol/trakt-http-client/config';
-import {
-  type TraktDeviceAuthentication,
-  TraktPollingExpiredError,
-} from '@dvcol/trakt-http-client/models';
 import {
   NButton,
   NCheckbox,
@@ -26,6 +21,8 @@ import {
 } from 'vue';
 
 import { useRoute, useRouter } from 'vue-router';
+
+import type { DevicePrompt } from '~/services/trakt/device';
 
 import GridBackground from '~/components/common/background/GridBackground.vue';
 import IconClipboard from '~/components/icons/IconClipboard.vue';
@@ -84,27 +81,37 @@ const onSignIn = async () => {
 };
 
 const useCode = ref(false);
-const auth = ref<TraktDeviceAuthentication>();
-const code = computed(() => auth.value?.user_code);
-let device: AbortController | undefined;
-const progressInterval = ref<ReturnType<typeof setInterval>>();
-const progress = ref(0);
-const progressRounded = computed(() => {
-  if (!auth.value?.expires_in) return 0;
-  return Math.round((progress.value / auth.value.expires_in) * 100) || 1;
+const deviceState = ref<'request' | 'approved' | 'failed' | DevicePrompt>('request');
+const prompt = computed(() => {
+  const state = deviceState.value;
+  return typeof state === 'object' ? state : undefined;
 });
+const failed = computed(() => deviceState.value === 'failed');
+const progress = ref(0);
+const code = computed(() => prompt.value?.userCode ?? '');
+const deviceMessage = computed(() => {
+  if (!useCode.value) return;
+  if (failed.value) return i18n('device_failed');
+  if (deviceState.value === 'approved') return i18n('device_approved');
+  return i18n(code.value ? 'polling_title' : 'device_request');
+});
+let device: AbortController | undefined;
 
-const interval = computed(() => {
-  if (!useCode.value) return 0;
-  return (auth.value?.interval ?? 0) * 1000;
+watch(prompt, (next, _previous, onCleanup) => {
+  progress.value = 0;
+  if (!next) return;
+  const timer = setInterval(() => {
+    const remaining = next.expiresAt - Date.now();
+    const percentage = Math.round(100 * (1 - remaining / next.lifetime));
+    progress.value = Math.min(100, Math.max(1, percentage));
+  }, 1000);
+  onCleanup(() => clearInterval(timer));
 });
 
 const onCancel = () => {
   device?.abort();
   device = undefined;
-  auth.value = undefined;
-  if (progressInterval.value) clearInterval(progressInterval.value);
-  progress.value = 0;
+  deviceState.value = 'request';
 };
 
 const getCodes = async () => {
@@ -112,32 +119,48 @@ const getCodes = async () => {
   const controller = new AbortController();
   device = controller;
   try {
-    await TraktService.loginDevice(controller.signal, codeData => {
-      auth.value = codeData;
-      progressInterval.value = setInterval(() => {
-        progress.value += 1;
-      }, 1000);
+    await TraktService.loginDevice(controller.signal, next => {
+      if (!controller.signal.aborted) deviceState.value = next ?? 'approved';
     });
-  } catch (error) {
+  } catch {
     if (controller.signal.aborted) return;
-    if (error instanceof TraktPollingExpiredError) await getCodes();
-    else Logger.error('Failed to login with Trakt.tv');
+    deviceState.value = 'failed';
+    Logger.warn('Device sign-in failed or expired');
   } finally {
-    if (device === controller) onCancel();
+    if (device === controller) device = undefined;
   }
 };
 
-const copyToClipBoard = () => {
-  if (!code.value?.length) return;
-  navigator.clipboard.writeText(code.value);
-  NotificationService.message.success(i18n('notification__copied'));
+/** Recheck the clock on interaction in case the browser suspended the polling timer. */
+function currentPrompt() {
+  if (!prompt.value) return;
+  if (Date.now() < prompt.value.expiresAt) return prompt.value;
+  onCancel();
+  deviceState.value = 'failed';
+}
+
+const copyToClipboard = async () => {
+  const active = currentPrompt();
+  if (!active) return;
+  try {
+    await navigator.clipboard.writeText(active.userCode);
+  } catch {
+    if (prompt.value === active) {
+      NotificationService.message.error(i18n('notification__copy_failed'));
+    }
+    return;
+  }
+  if (prompt.value === active) {
+    NotificationService.message.success(i18n('notification__copied'));
+  }
 };
 
 const openVerification = () => {
-  const _code = auth.value?.user_code;
-  openLink(_code ? Config.Verification.code(_code) : Config.Verification.Url, {
-    active: false,
-  });
+  if (failed.value) return getCodes();
+  const active = currentPrompt();
+  if (!active) return;
+  const url = `${active.verificationUrl}/${encodeURIComponent(active.userCode)}`;
+  openLink(url, { active: false });
 };
 
 const onCheckedToggle = (checked: boolean) => {
@@ -150,10 +173,10 @@ const onClick = () => {
   return onSignIn();
 };
 
-onActivated(() => {
-  if (useCode.value) getCodes();
+onDeactivated(() => {
+  useCode.value = false;
+  onCancel();
 });
-onDeactivated(onCancel);
 onBeforeUnmount(onCancel);
 </script>
 
@@ -164,9 +187,10 @@ onBeforeUnmount(onCancel);
     <Transition name="scale" mode="in-out">
       <div v-if="show">
         <LoginCard
-          :message="useCode ? i18n('polling_title') : undefined"
-          :interval="interval"
-          :button-disabled="loading"
+          :message="deviceMessage"
+          :interval="prompt?.interval"
+          :button-text="failed ? i18n('device_retry') : undefined"
+          :button-disabled="loading || (useCode && !code && !failed)"
           min-width="16.25rem"
           @on-sign-in="onClick"
         >
@@ -195,31 +219,32 @@ onBeforeUnmount(onCancel);
               <NText type="info">{{ i18n('checkbox__device_code') }}</NText>
               {{ i18n('checkbox__login') }}
             </NCheckbox>
+            <NText v-if="prompt">{{ prompt.verificationUrl }}</NText>
             <div class="code-input" :class="{ show: useCode }">
               <NInputGroup class="input-group">
                 <NInput
                   :style="{ '--n-border-radius': '3px 0 0 0' }"
                   :value="code"
                   placeholder="Code"
-                  :disabled="!code?.length"
+                  :disabled="!code.length"
                   readonly
                 />
                 <NButton
                   tertiary
                   type="primary"
-                  :disabled="!code?.length"
-                  @click="copyToClipBoard"
+                  :disabled="!code.length"
+                  @click="copyToClipboard"
                 >
                   <template #icon>
                     <NIcon :component="IconClipboard" />
                   </template>
                 </NButton>
                 <NProgress
-                  v-if="code?.length"
+                  v-if="code.length"
                   class="timeout-code"
                   type="line"
                   status="success"
-                  :percentage="progressRounded"
+                  :percentage="progress"
                   :show-indicator="false"
                   :theme-overrides="{
                     railHeight: 'var(--rail-height)',

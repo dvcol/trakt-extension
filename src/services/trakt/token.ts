@@ -4,11 +4,12 @@ import { TraktApiResponseError } from '@dvcol/trakt-http-client/models';
 import { expired, providerLifetime, SignInRequired, validToken, withSessionTimeout } from './grant-store';
 
 import type { TraktAuthentication } from '@dvcol/trakt-http-client/models';
+import type { TraktGrant } from '@dvcol/trakt-v2';
 
 import { traktClientSettings } from '~/settings/trakt.api';
 
-/** Validate provider data before v1 can coerce a string lifetime into a distant expiry. */
-function parseGrant(body: TraktAuthentication) {
+/** Only accept provider grants with a valid clock and both tokens. */
+function parseGrant(body: TraktAuthentication | TraktGrant) {
   const clock = providerLifetime(body);
   if (!clock || !validToken(body?.access_token) || !validToken(body.refresh_token)) throw new Error('Invalid Trakt token response');
 
@@ -39,16 +40,4 @@ async function exchangeToken(input: { code: string } | { refresh_token: string }
   return withSessionTimeout(response, () => request.cancel());
 }
 
-/** v1 parses device tokens internally. Check the original response before it coerces the lifetime. */
-class DeviceClient extends TraktClient {
-  protected override async _device<T extends string | null>(code: T) {
-    const response = await super._device(code);
-    if (code !== null) {
-      if (!response || !('access_token' in response)) throw new Error('Invalid device token');
-      parseGrant(response);
-    }
-    return response;
-  }
-}
-
-export { DeviceClient, exchangeToken };
+export { exchangeToken, parseGrant };

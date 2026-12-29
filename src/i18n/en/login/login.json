@@ -4,8 +4,24 @@
     "description": "Login title"
   },
   "login__polling_title": {
-    "message": "Polling for user activation code ...",
+    "message": "Waiting for you to approve this code on Trakt.",
     "description": "Login polling title"
+  },
+  "login__device_request": {
+    "message": "Requesting a code from Trakt…",
+    "description": "Waiting for the first device sign-in response"
+  },
+  "login__device_approved": {
+    "message": "Code approved. Loading your profile…",
+    "description": "Checking the profile after Trakt approves device sign-in"
+  },
+  "login__device_failed": {
+    "message": "Couldn’t sign in. Request a new code to try again.",
+    "description": "Device sign-in failed or the activation code expired"
+  },
+  "login__device_retry": {
+    "message": "Request a new code",
+    "description": "Restart device sign-in"
   },
   "login__sub_title": {
     "message": "Please sign in to access your data.",
@@ -54,6 +70,10 @@
   "login__checkbox__login": {
     "message": "to login.",
     "description": "Checkbox message (uncolored)"
+  },
+  "login__notification__copy_failed": {
+    "message": "Couldn’t copy the code. Enter it manually on Trakt.",
+    "description": "Clipboard access failed while copying a device code"
   },
   "login__notification__copied": {
     "message": "Code copied to clipboard.",
