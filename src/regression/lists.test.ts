@@ -59,7 +59,7 @@ describe('lists and search', () => {
     held.resolve(PAGE);
     await original;
     expect(store.listLoading).toBeFalsy();
-    expect(store.listItems.map(row => row.id)).toStrictEqual(expectedOutcome({ baseline: [17], target: [] }));
+    expect(store.listItems.map(row => row.id)).toStrictEqual([]);
   });
 
   it('#197 switches to a different list during a pending load', async () => {
@@ -73,12 +73,7 @@ describe('lists and search', () => {
     held.resolve(PAGE);
     await Promise.all([original, replacement]);
     expect(store.listLoading).toBeFalsy();
-    expect({ reads: list.mock.calls.length, rows: store.listItems.map(row => row.id) }).toStrictEqual(
-      expectedOutcome({
-        baseline: { reads: 0, rows: [17] },
-        target: { reads: 1, rows: [33] },
-      }),
-    );
+    expect({ reads: list.mock.calls.length, rows: store.listItems.map(row => row.id) }).toStrictEqual({ reads: 1, rows: [33] });
   });
 
   it('#198 allows another list fetch when prefetch failed', async () => {
@@ -87,12 +82,7 @@ describe('lists and search', () => {
     watchlist.mockRejectedValueOnce(new Error('offline'));
     await expect(store.fetchAll([DefaultLists.Watchlist])).rejects.toThrow('offline');
     await store.fetchListItems();
-    expect({ reads: watchlist.mock.calls.length, busy: store.listLoading }).toStrictEqual(
-      expectedOutcome({
-        baseline: { reads: 1, busy: true },
-        target: { reads: 2, busy: false },
-      }),
-    );
+    expect({ reads: watchlist.mock.calls.length, busy: store.listLoading }).toStrictEqual({ reads: 2, busy: false });
   });
 
   it('#199 reconciles membership with an authoritative empty watchlist', async () => {

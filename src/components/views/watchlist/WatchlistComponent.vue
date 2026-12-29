@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { onMounted, watch } from 'vue';
+import { onActivated, onBeforeMount, onDeactivated, onMounted, ref, watch } from 'vue';
 
 import FloatingButton from '~/components/common/buttons/FloatingButton.vue';
 import { useBackToTop } from '~/components/common/buttons/use-back-to-top';
@@ -8,7 +8,7 @@ import ListScroll from '~/components/common/list/ListScroll.vue';
 
 import {
   addLoadMore,
-  useBufferedListScroll,
+  useListScroll,
   useListScrollEvents,
 } from '~/components/common/list/use-list-scroll';
 import { usePanelItem } from '~/components/common/panel/use-panel-item';
@@ -23,9 +23,10 @@ import {
   useListStoreRefs,
 } from '~/stores/data/list.store';
 import { useListsStoreRefs } from '~/stores/data/lists.store';
+import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { useExtensionSettingsStore } from '~/stores/settings/extension.store';
 import { useI18n } from '~/utils/i18n.utils';
-import { useActiveAndDocumentVisible, watchUserChange } from '~/utils/store.utils';
+import { useActiveAndDocumentVisible } from '~/utils/store.utils';
 import { useWatchActivated } from '~/utils/vue.utils';
 
 const i18n = useI18n('list');
@@ -40,26 +41,37 @@ const {
   belowThreshold,
   searchList,
 } = useListStoreRefs();
-const { fetchListItems, clearState } = useListStore();
+const { refreshList } = useListStore();
 const { activeList } = useListsStoreRefs();
 
 const { scrolled, listRef, onClick } = useBackToTop();
 const { onItemClick } = usePanelItem();
 
-const { active } = watchUserChange({
-  fetch: fetchListItems,
-  clear: clearState,
+const { user, isAuthenticated } = useAuthSettingsStoreRefs();
+const active = ref(false);
+const reload = () => {
+  if (active.value && isAuthenticated.value) return refreshList();
+};
+const activate = () => {
+  if (active.value) return;
+  active.value = true;
+  return reload();
+};
+onBeforeMount(activate);
+onActivated(activate);
+onDeactivated(() => {
+  active.value = false;
 });
+// The store resets synchronously, including when a user signs out and back in during one tick.
+watch(() => [user.value, isAuthenticated.value], reload);
 
-const { list } = useBufferedListScroll<AnyList, AnyListDateTypes>(
+const list = useListScroll<AnyList, AnyListDateTypes>(
   filteredListItems,
   anyListDateGetter,
-  panelOpen,
 );
-
 const listItems = addLoadMore(list, pagination, searchList);
 
-const { onScroll, onUpdated, onLoadMore } = useListScrollEvents(fetchListItems, {
+const { onScroll, onUpdated, onLoadMore } = useListScrollEvents(refreshList, {
   data: listItems,
   pagination,
   loading: listLoading,
@@ -72,7 +84,7 @@ const imageSettings = getImageSettings(Route.Watchlist);
 
 const onButtonClick = async ({ request }: { request: Promise<unknown> }) => {
   await request;
-  await fetchListItems(undefined, { force: true });
+  await refreshList(undefined, { force: true });
 };
 
 const { getEvicted } = useActivityStore();
@@ -80,19 +92,19 @@ useWatchActivated(
   watch(getEvicted(Route.Watchlist), async _evicted => {
     if (!_evicted) return;
     if (scrolled.value) return;
-    await fetchListItems();
+    await refreshList();
   }),
 );
 
 onMounted(() => {
   watch(panelOpen, async value => {
-    if (!value && panelDirty.value) await fetchListItems();
+    if (!value && panelDirty.value) await reload();
   });
   watch(activeList, () => onClick());
 });
 
 useActiveAndDocumentVisible({
-  onVisible: fetchListItems,
+  onVisible: reload,
 });
 </script>
 
