@@ -126,7 +126,7 @@ function readWatching(owner: ProfileClients, context: ReadContext, id: string, e
     owner,
     signal,
     async client => {
-      const params = extended ? { extended: 'full' } : undefined;
+      const params = extended ? { extended: 'full' as const } : undefined;
       const response = await client.users.watching(id === owner.account ? 'me' : id, params, { signal, cache: 'no-store' });
       if (response.status === 204) return;
       if (response.status !== 200) throw new Error('Unexpected Trakt watching status');
@@ -239,7 +239,8 @@ function readHistory(owner: ProfileClients, query: TraktHistoryGetQuery, signal:
       const params = {
         start_at: query.start_at,
         end_at: query.end_at,
-        extended: query.extended,
+        // History accepts only the full expansion, even when an older caller supplies it as a list.
+        extended: Array.isArray(query.extended) ? query.extended[0] : query.extended,
         page: query.pagination?.page,
         limit: query.pagination?.limit,
       };
@@ -287,7 +288,7 @@ async function postRemoval(owner: ProfileClients, token: string, id: string, sig
     },
     fetch: (input, init) => submit(() => fetch(input, init)),
   });
-  const response = await client.history.remove([id], signal);
+  const response = await client.history.removePlays([id], signal);
   if (response.status !== 200) throw new Error('Unexpected Trakt removal status');
   return response.data;
 }
