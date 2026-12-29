@@ -16,8 +16,8 @@ import { useBadgeStore } from '~/stores/settings/badge.store';
 import { resolveLinkUrl, useLinksStore } from '~/stores/settings/links.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
 
-const { search, onDeck, sendMessage } = vi.hoisted(() => ({ search: vi.fn(), onDeck: vi.fn(), sendMessage: vi.fn() }));
-vi.mock('~/services/trakt.service', () => ({ TraktService: { search, progress: { onDeck } } }));
+const { search, upNext, sendMessage } = vi.hoisted(() => ({ search: vi.fn(), upNext: vi.fn(), sendMessage: vi.fn() }));
+vi.mock('~/services/trakt.service', () => ({ TraktService: { search, progress: { upNext } } }));
 vi.mock('~/services/error.service', () => ({ ErrorService: { registerDictionary: vi.fn() } }));
 vi.mock('~/services/notification.service', () => ({ NotificationService: { error: vi.fn() } }));
 vi.mock('~/services/logger.service', () => ({ Logger: { error: vi.fn(), debug: vi.fn(), warn: vi.fn() } }));
@@ -46,11 +46,12 @@ vi.mock('~/services/router.service', () => ({}));
 vi.mock('~/utils/i18n.utils', () => ({ useI18n: () => (key: string) => key }));
 
 const progress = {
-  episodeId: '501',
-  showId: '731',
-  fullTitle: 'North 0x00 "Pilot"',
-  seasonNumber: '0',
-  episodeNumber: '0',
+  episodeId: 501,
+  showId: 731,
+  showTitle: 'North',
+  episodeTitle: 'Pilot',
+  seasonNumber: 0,
+  episodeNumber: 0,
   type: 'episode',
 } as const;
 const movie = { type: 'movie', movie: { title: 'Amber', ids: { trakt: 101 } } };
@@ -88,28 +89,40 @@ describe('episode rows', () => {
     localStorage.clear();
   });
 
-  describe.each(['episodeNumber', 'seasonNumber'] as const)('#281 On Deck %s', field => {
-    it.each([undefined, '', ' ', '-1', '0.5', '1e2', 'NaN', '9007199254740992', '9007199254740991.1'])(
-      'omits an incomplete tag for %j',
-      async invalid => {
-        expect.assertions(7);
-        const row = progressToListItem({ ...progress, [field]: invalid }, 0);
-        expect(row.id).toBe(501);
-        expect(row.meta?.ids.episode?.trakt).toBe(501);
-        expect(row.title).toBe('Pilot');
-        expect(row.content).toBe('North');
-        expect(row.meta?.number?.[field === 'episodeNumber' ? 'episode' : 'season']).toBeUndefined();
-        expect(labels(row)).toStrictEqual([]);
-        const router = await routerForList();
-        await usePanelItem(router).onItemClick({ item: row });
-        expect(router.currentRoute.value.path).toBe('/');
-      },
-    );
+  describe.each(['episodeNumber', 'seasonNumber'] as const)('#281 Up Next %s', field => {
+    it.each([
+      undefined,
+      '',
+      ' ',
+      '-1',
+      '0.5',
+      '1e2',
+      'NaN',
+      '9007199254740992',
+      '9007199254740991.1',
+      -1,
+      0.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.MAX_SAFE_INTEGER + 1,
+    ])('omits an incomplete tag for %j', async invalid => {
+      expect.assertions(7);
+      const row = progressToListItem({ ...progress, [field]: invalid }, 0);
+      expect(row.id).toBe(501);
+      expect(row.meta?.ids.episode?.trakt).toBe(501);
+      expect(row.title).toBe('Pilot');
+      expect(row.content).toBe('North');
+      expect(row.meta?.number?.[field === 'episodeNumber' ? 'episode' : 'season']).toBeUndefined();
+      expect(labels(row)).toStrictEqual([]);
+      const router = await routerForList();
+      await usePanelItem(router).onItemClick({ item: row });
+      expect(router.currentRoute.value.path).toBe('/');
+    });
   });
 
   it.each([
-    { seasonNumber: '0', episodeNumber: '00', caption: 'season 00 episode 00', path: '/episode/731/0/0' },
-    { seasonNumber: ' 02 ', episodeNumber: '12', caption: 'season 02 episode 12', path: '/episode/731/2/12' },
+    { seasonNumber: 0, episodeNumber: 0, caption: 'season 00 episode 00', path: '/episode/731/0/0' },
+    { seasonNumber: 2, episodeNumber: 12, caption: 'season 02 episode 12', path: '/episode/731/2/12' },
   ])('#281 keeps $caption and its route', async ({ seasonNumber, episodeNumber, caption, path }) => {
     expect.assertions(3);
     const item = progressToListItem({ ...progress, seasonNumber, episodeNumber }, 1);
@@ -123,7 +136,7 @@ describe('episode rows', () => {
   it('#281 counts both Progress entries and only numbers the complete one', async () => {
     expect.assertions(2);
     await storage.sync.set('settings.badge', { enableBadge: true, badgeMode: 'progress' });
-    onDeck.mockResolvedValueOnce([{ ...progress, fullTitle: 'South', seasonNumber: '' }, progress]);
+    upNext.mockResolvedValueOnce([{ ...progress, showTitle: 'South', seasonNumber: undefined }, progress]);
     await useBadgeStore().initBadgeStore();
     await vi.advanceTimersByTimeAsync(1);
     expect(sendMessage).toHaveBeenCalledTimes(1);
@@ -137,7 +150,7 @@ describe('episode rows', () => {
     ]);
     const missing = progressToListItem({ ...progress, episodeNumber: undefined }, 0);
     expect(missing.tags).toStrictEqual([]);
-    const item = progressToListItem({ ...progress, episodeId: '4' }, 1);
+    const item = progressToListItem({ ...progress, episodeId: 4 }, 1);
     expect(item.tags?.find(t => t.label === 'watch')?.url).toBe('https://example.test/4/00/00/00');
   });
 
@@ -233,9 +246,9 @@ describe('episode rows', () => {
   it('#281 shows the series and coordinates in the badge even without media IDs', async () => {
     expect.assertions(2);
     await storage.sync.set('settings.badge', { enableBadge: true, badgeMode: 'progress' });
-    onDeck.mockResolvedValueOnce([
+    upNext.mockResolvedValueOnce([
       { ...progress, showId: undefined },
-      { ...progress, fullTitle: 'South 0x00 "Intro"', episodeId: undefined },
+      { ...progress, showTitle: 'South', episodeTitle: 'Intro', episodeId: undefined },
     ]);
     await useBadgeStore().initBadgeStore();
     await vi.advanceTimersByTimeAsync(1);
@@ -255,7 +268,7 @@ describe('episode rows', () => {
     expect(item.tags?.[0]?.url).toBe('https://example.test/101/right');
   });
 
-  it('#285 uses the display title when an On Deck row lacks a show ID', () => {
+  it('#285 uses the display title when an Up Next row lacks a show ID', () => {
     expect.assertions(2);
     vi.spyOn(useLinksStore(), 'getLinks').mockReturnValue([
       { id: 'first', label: 'watch', url: 'https://example.test/{{alias}}', scopes: ['episode'] },

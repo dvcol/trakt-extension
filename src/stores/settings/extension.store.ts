@@ -266,8 +266,6 @@ export const useExtensionSettingsStore = defineStore(ExtensionSettingsConstants.
       });
     }
     if (restored?.iconAction !== undefined) iconAction.value = restored.iconAction;
-
-    if (!chromeRuntimeId) routeDictionary[Route.Progress] = false;
   };
 
   const saveDefaultTab = debounce(() => storage.sync.set(ExtensionSettingsConstants.LocalDefaultTab, defaultTab.value), 500);

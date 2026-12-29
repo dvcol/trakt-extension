@@ -1,12 +1,7 @@
 import { getJsonWriter } from '@dvcol/common-utils/common/save';
 
-import { isResponseOk } from '@dvcol/trakt-http-client';
-
 import { TraktApiExtended, type TraktApiParamsExtended, type TraktApiParamsPagination, type TraktApiResponse } from '@dvcol/trakt-http-client/models';
 
-import { getCookie } from '@dvcol/web-extension-utils/chrome/cookie';
-
-import { chromeRuntimeId } from '@dvcol/web-extension-utils/chrome/runtime';
 import { reactive, ref, type Ref } from 'vue';
 
 import type { RecursiveRecord } from '@dvcol/common-utils/common';
@@ -16,9 +11,6 @@ import type { StorePagination } from '~/models/pagination.model';
 
 import { PageSize } from '~/models/page-size.model';
 
-import { ExternaLinks } from '~/settings/external.links';
-
-import { WebConfig } from '~/settings/web.config';
 import { clearAssign } from '~/utils/vue.utils';
 
 type PaginatedQuery = TraktApiParamsExtended & TraktApiParamsPagination;
@@ -68,25 +60,3 @@ export const cancellablePaginatedWriteJson = <Q extends PaginatedQuery = Paginat
   promise.pagination = pagination;
   return promise;
 };
-
-export const getSessionUser = async (): Promise<string | undefined> => {
-  if (!getCookie) return;
-  const cookie = await getCookie({
-    url: ExternaLinks.trakt.onDeck(),
-    name: 'trakt_username',
-  });
-  return cookie?.value;
-};
-
-export async function fetchOnDeck(sessionUser: string | undefined, signal: AbortSignal) {
-  const origin = chromeRuntimeId ? undefined : `${WebConfig.CorsProxy}/${WebConfig.CorsPrefix.Trakt}`;
-  const response = await fetch(ExternaLinks.trakt.onDeck(origin), {
-    credentials: 'include',
-    headers: sessionUser ? { 'X-session-user': sessionUser } : undefined,
-    cache: 'no-store',
-    signal,
-  });
-  isResponseOk(response);
-  const htmlDoc = new DOMParser().parseFromString(await response.text(), 'text/html');
-  return { data: Array.from(htmlDoc.querySelectorAll<HTMLAnchorElement>('a[class="watch"]'), link => ({ ...link.dataset })) };
-}

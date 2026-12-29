@@ -274,7 +274,7 @@ describe('#283 confirmation belongs to the displayed check-in', () => {
 
   it('#237 ignores key auto-repeat even after the first command has settled', async () => {
     expect.assertions(3);
-    const item = progressToListItem({ fullTitle: 'North', type: 'episode', episodeId: '42', showId: '31' }, 0);
+    const item = progressToListItem({ showTitle: 'North', episodeId: 42, showId: 31 }, 0);
     store.watching = undefined;
     const row = mount(ListButtonCheckin, { props: { item } });
     try {
@@ -641,13 +641,10 @@ describe('#283 confirmation belongs to the displayed check-in', () => {
     expect(movies).not.toHaveBeenCalled();
   });
 
-  it.each([{ showId: '99' }, { seasonNumber: '0' }, { episodeNumber: '2' }])('hides the badge and both actions on conflicting row %j', mismatch => {
+  it.each([{ showId: 99 }, { seasonNumber: 0 }, { episodeNumber: 2 }])('hides the badge and both actions on conflicting row %j', mismatch => {
     expect.assertions(3);
     store.watching = episode();
-    const item = progressToListItem(
-      { fullTitle: 'North', type: 'episode', episodeId: '42', showId: '31', seasonNumber: '1', episodeNumber: '1', ...mismatch },
-      0,
-    );
+    const item = progressToListItem({ showTitle: 'North', episodeId: 42, showId: 31, seasonNumber: 1, episodeNumber: 1, ...mismatch }, 0);
     const row = mount(ListButtonCheckin, { props: { item } });
     try {
       expect(store.isWatchingListItem(item)).toBeFalsy();
@@ -657,10 +654,10 @@ describe('#283 confirmation belongs to the displayed check-in', () => {
       row.unmount();
     }
   });
-  it.each([{}, { seasonNumber: '1' }, { episodeNumber: '1' }])('allows a matching On Deck row with partial coordinates %j', async coordinates => {
+  it.each([{}, { seasonNumber: 1 }, { episodeNumber: 1 }])('allows a matching Up Next row with partial coordinates %j', async coordinates => {
     expect.assertions(4);
     store.watching = episode();
-    const item = progressToListItem({ fullTitle: 'North', type: 'episode', episodeId: '42', showId: '31', ...coordinates }, 0);
+    const item = progressToListItem({ showTitle: 'North', episodeId: 42, showId: 31, ...coordinates }, 0);
     const row = mount(ListButtonCheckin, { props: { item } });
     try {
       expect(row.get('button').text()).toContain('cancel');

@@ -311,12 +311,9 @@ describe('launch destinations', () => {
     await expect(settle(app)).resolves.toBe('/progress/movie/99');
   });
 
-  it.each(['/progress', '/progress/movie/99'])('keeps the saved destination when %s is unavailable on web', async path => {
-    expect.assertions(2);
-    const prior = { name: 'search', query: { search: 'North' } };
-    await storage.local.set(viewerKey, prior);
-    await expect(settle(launch(`/#${path}`))).resolves.toBe('/calendar');
-    await expect(storage.local.get(viewerKey)).resolves.toStrictEqual(prior);
+  it.each(['/progress', '/progress/movie/99'])('opens %s on web with the app session', async path => {
+    expect.assertions(1);
+    await expect(settle(launch(`/#${path}`))).resolves.toBe(path);
   });
 
   it.each([

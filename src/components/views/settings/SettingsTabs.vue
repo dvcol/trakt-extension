@@ -1,5 +1,4 @@
 <script lang="ts" setup>
-import { chromeRuntimeId } from '@dvcol/web-extension-utils/chrome/runtime';
 import { NIcon, NSelect, NSwitch, type SelectOption } from 'naive-ui';
 
 import { type Component, computed, h, onBeforeMount, ref, watch } from 'vue';
@@ -247,9 +246,7 @@ const container = ref();
         <NSwitch
           :value="state"
           class="form-switch"
-          :disabled="
-            (state && disabled) || (Route.Progress === route && !chromeRuntimeId)
-          "
+          :disabled="state && disabled"
           @update:value="toggleTab(route)"
         >
           <template #checked>{{ i18n('on', 'common', 'button') }}</template>
