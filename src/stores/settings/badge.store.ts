@@ -1,6 +1,6 @@
 import { DateUtils, dayOfTheWeek } from '@dvcol/common-utils/common/date';
 import { defineStore, storeToRefs } from 'pinia';
-import { computed, ref, watch } from 'vue';
+import { computed, onScopeDispose, ref, watch } from 'vue';
 
 import type { CalendarItem } from '~/stores/composable/use-calendar';
 import type { ProgressListItem } from '~/stores/data/progress.store';
@@ -8,8 +8,9 @@ import type { ProgressListItem } from '~/stores/data/progress.store';
 import { dayKey } from '~/models/calendar-day.model';
 import { ListScrollItemType } from '~/models/list-scroll.model';
 import { episodeIndex } from '~/models/media-summary.model';
-import { MessageType } from '~/models/message/message-type.model';
+import { type BadgeUpdatePayload, MessageType } from '~/models/message/message-type.model';
 
+import { claimBadge, ownsBadge } from '~/services/badge-request';
 import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
 import { spaceDate } from '~/stores/composable/use-calendar';
@@ -20,9 +21,10 @@ import { useExtensionSettingsStoreRefs } from '~/stores/settings/extension.store
 import { BrandColors, Colors } from '~/styles/colors.style';
 import { sendMessage } from '~/utils/browser/browser-message.utils';
 import { storage } from '~/utils/browser/browser-storage.utils';
-import { debounce } from '~/utils/debounce.utils';
+import { readWithDeadline } from '~/utils/read-deadline';
 
-const cleanCalendarBadge = () => sendMessage({ type: MessageType.BadgeUpdate, payload: { text: '', title: '' } });
+const EMPTY_BADGE = { text: '', title: '' };
+const BADGE_TIMEOUT = 15000;
 
 const getBadgeText = (items?: CalendarItem[] | ProgressListItem[]) => {
   const _items = items?.filter(item => item.type !== ListScrollItemType.Placeholder);
@@ -47,10 +49,10 @@ const getEpisodeLine = (item: { show?: { title: string }; episode?: { season?: n
   return text;
 };
 
-const sendCalendarBadge = async (startDate = DateUtils.previous(1), days = 8) => {
+const calendarBadge = async (startDate = DateUtils.previous(1), days = 8) => {
   const items: CalendarItem[] = await fetchCalendarData({ start_date: dayKey(startDate), days });
 
-  if (!items?.length) return cleanCalendarBadge();
+  if (!items?.length) return EMPTY_BADGE;
   const spaced = spaceDate(items, { startDate, endDate: DateUtils.next(days - 1, startDate), days });
 
   // reduce to week record indexed by day of the week
@@ -82,15 +84,12 @@ const sendCalendarBadge = async (startDate = DateUtils.previous(1), days = 8) =>
       ].join('\n'),
     ),
   ];
-  return sendMessage({
-    type: MessageType.BadgeUpdate,
-    payload: { text, title: title.join('\n\n'), color: Colors.white, backgroundColor: BrandColors.traktDark },
-  });
+  return { text, title: title.join('\n\n'), color: Colors.white, backgroundColor: BrandColors.traktDark };
 };
 
-const sendProgressBadge = async () => {
+const progressBadge = async () => {
   const items = await fetchProgressData();
-  if (!items?.length) return cleanCalendarBadge();
+  if (!items?.length) return EMPTY_BADGE;
   const text = getBadgeText(items);
   const title = [
     'Progress',
@@ -110,10 +109,7 @@ const sendProgressBadge = async () => {
       .join('\n'),
   ];
 
-  return sendMessage({
-    type: MessageType.BadgeUpdate,
-    payload: { text, title: title.join('\n\n'), color: Colors.white, backgroundColor: BrandColors.traktDark },
-  });
+  return { text, title: title.join('\n\n'), color: Colors.white, backgroundColor: BrandColors.traktDark };
 };
 
 export const BadgeMode = {
@@ -135,81 +131,109 @@ export const useBadgeStore = defineStore(BadgeStoreConstants.Store, () => {
   const enableBadge = ref(false);
   const badgeMode = ref<BadgeModes>(BadgeMode.Calendar);
 
-  const loading = ref(false);
-
-  const saveState = debounce(
-    () =>
-      storage.sync.set<BadgeStoreState>(BadgeStoreConstants.Store, {
-        enableBadge: enableBadge.value,
-        badgeMode: badgeMode.value,
-      }),
-    500,
-  );
-
-  const restoreState = async () => {
-    const restored = await storage.sync.get<BadgeStoreState>(BadgeStoreConstants.Store);
-
-    if (restored?.enableBadge !== undefined) enableBadge.value = restored.enableBadge;
-    if (restored?.badgeMode !== undefined) badgeMode.value = restored.badgeMode;
-  };
-
   const { user, isAuthenticated } = useAuthSettingsStoreRefs();
-  const sendBadgeUpdate = async () => {
-    if (!enableBadge.value) return cleanCalendarBadge();
-    if (!isAuthenticated.value) return cleanCalendarBadge();
-    if (loading.value) {
-      Logger.warn('Already loading badge data');
-      return;
-    }
-
-    loading.value = true;
-
-    Logger.debug('Getting badge data');
-
-    try {
-      if (badgeMode.value === BadgeMode.Progress) {
-        await sendProgressBadge();
-      } else {
-        await sendCalendarBadge();
-      }
-    } catch (e) {
-      Logger.error('Failed to get badge data', e);
-      NotificationService.error('Failed to get badge data', e);
-      throw e;
-    } finally {
-      loading.value = false;
-    }
-  };
-
   const { isProgressEnabled } = useExtensionSettingsStoreRefs();
-  const initBadgeStore = async (signal?: AbortSignal) => {
-    await restoreState();
-    if (signal?.aborted) return;
 
-    watch(
-      enableBadge,
-      async () => {
-        await sendBadgeUpdate();
+  const saveState = () =>
+    storage.sync.set<BadgeStoreState>(BadgeStoreConstants.Store, {
+      enableBadge: enableBadge.value,
+      badgeMode: badgeMode.value,
+    });
+
+  let lifetime: AbortController | undefined;
+  let revision = 0;
+  function applySettings(settings?: BadgeStoreState) {
+    revision += 1;
+    enableBadge.value = settings?.enableBadge === true;
+    badgeMode.value = settings?.badgeMode === BadgeMode.Progress && isProgressEnabled.value ? BadgeMode.Progress : BadgeMode.Calendar;
+  }
+
+  async function restoreState(signal?: AbortSignal) {
+    const started = revision;
+    const restored = await storage.sync.get<BadgeStoreState>(BadgeStoreConstants.Store);
+    if (!signal?.aborted && started === revision) applySettings(restored);
+  }
+
+  async function updateBadge(signal: AbortSignal, changed: boolean) {
+    const enabled = enableBadge.value && isAuthenticated.value;
+    const scope = JSON.stringify([user.value, badgeMode.value]);
+    // A disable or logout must clear the toolbar even if its popup closes immediately.
+    const claim = claimBadge(enabled ? { scope, signal } : undefined);
+    const reservation = claim && (await claim);
+    const requestId = reservation?.requestId;
+    async function publish(payload: BadgeUpdatePayload, id = requestId) {
+      if (id && !(await ownsBadge(id))) return;
+      if (id === requestId && enabled && signal.aborted) return;
+      await sendMessage({ type: MessageType.BadgeUpdate, payload: { ...payload, requestId: id } });
+    }
+    if (!enabled) return publish(EMPTY_BADGE);
+    if (reservation?.clearId || (!reservation && changed)) await publish(EMPTY_BADGE, reservation?.clearId);
+    if (signal.aborted) return;
+    const read = badgeMode.value === BadgeMode.Progress ? progressBadge : calendarBadge;
+    try {
+      const payload = await readWithDeadline(() => read(), signal, BADGE_TIMEOUT);
+      await publish(payload);
+    } catch (error) {
+      if (signal.aborted || (requestId && !(await ownsBadge(requestId)))) return;
+      await publish(EMPTY_BADGE);
+      if (!signal.aborted) NotificationService.error('Failed to get badge data', error);
+    }
+  }
+
+  onScopeDispose(() => lifetime?.abort());
+
+  async function initBadgeStore(signal?: AbortSignal) {
+    lifetime?.abort();
+    if (signal?.aborted) return;
+    const active = new AbortController();
+    lifetime = active;
+    const stop = () => active.abort();
+    signal?.addEventListener('abort', stop, { once: true });
+    active.signal.addEventListener('abort', () => signal?.removeEventListener('abort', stop), { once: true });
+    const stopSettings = storage.sync.listen<BadgeStoreState>(changes => {
+      const change = changes[BadgeStoreConstants.Store];
+      if (change && !active.signal.aborted) applySettings(change.newValue);
+    });
+    active.signal.addEventListener('abort', stopSettings, { once: true });
+    try {
+      await restoreState(active.signal);
+    } catch (error) {
+      stop();
+      throw error;
+    }
+    if (active.signal.aborted) return;
+
+    const stopMode = watch(
+      isProgressEnabled,
+      enabled => {
+        if (enabled || badgeMode.value !== BadgeMode.Progress) return;
+        badgeMode.value = BadgeMode.Calendar;
+        saveState().catch(err => Logger.error('Failed to save badge mode extension settings', { value: badgeMode.value, err }));
       },
-      {
-        immediate: true,
-      },
+      { flush: 'sync' },
     );
 
-    watch(badgeMode, async () => {
-      await sendBadgeUpdate();
-    });
+    const stopUpdate = watch(
+      [user, isAuthenticated, enableBadge, badgeMode],
+      (_current, previous, cleanup) => {
+        const request = new AbortController();
+        cleanup(() => request.abort());
+        updateBadge(request.signal, previous.length > 0).catch(error => {
+          if (!request.signal.aborted) Logger.error('Failed to update the toolbar badge', error);
+        });
+      },
+      { immediate: true, flush: 'sync' },
+    );
 
-    watch(user, async () => {
-      await sendBadgeUpdate();
-    });
-
-    watch(isProgressEnabled, async _enabled => {
-      if (_enabled) return;
-      badgeMode.value = BadgeMode.Calendar;
-      await saveState().catch(err => Logger.error('Failed to save badge mode extension settings', { value: badgeMode.value, err }));
-    });
-  };
+    active.signal.addEventListener(
+      'abort',
+      () => {
+        stopUpdate();
+        stopMode();
+      },
+      { once: true },
+    );
+  }
 
   return {
     saveState,
@@ -218,6 +242,7 @@ export const useBadgeStore = defineStore(BadgeStoreConstants.Store, () => {
     enableBadge: computed({
       get: () => enableBadge.value,
       set: (value: boolean) => {
+        revision += 1;
         enableBadge.value = value;
         saveState().catch(err => Logger.error('Failed to save enable badge extension settings', { value, err }));
       },
@@ -225,7 +250,8 @@ export const useBadgeStore = defineStore(BadgeStoreConstants.Store, () => {
     badgeMode: computed({
       get: () => badgeMode.value,
       set: (value: BadgeModes) => {
-        badgeMode.value = value;
+        revision += 1;
+        badgeMode.value = value === BadgeMode.Progress && isProgressEnabled.value ? value : BadgeMode.Calendar;
         saveState().catch(err => Logger.error('Failed to save badge mode extension settings', { value, err }));
       },
     }),

@@ -1,7 +1,9 @@
-import { setBadgeBackgroundColor, setBadgeText, setBadgeTextColor, setIcon, setTitle } from '@dvcol/web-extension-utils/chrome/action';
+import { setBadgeBackgroundColor, setIcon } from '@dvcol/web-extension-utils/chrome/action';
 import { onContextMenuClicked } from '@dvcol/web-extension-utils/chrome/context';
 import { onInstalledEvent, onVersionUpdate } from '@dvcol/web-extension-utils/chrome/runtime';
 import { getPanelBehavior, setPanelBehavior } from '@dvcol/web-extension-utils/chrome/side-panel';
+
+import { applyBadge } from './badge';
 
 import { ContextMenusHooks, installContextMenus } from '~/models/context/context-menu-hooks.model';
 import { isContextMenuId } from '~/models/context/context-menu.model';
@@ -59,12 +61,7 @@ try {
 
 try {
   onMessage(MessageType.BadgeUpdate, async message => {
-    if (!message.payload) return;
-    const { title, text, color, backgroundColor } = message.payload;
-    if (title !== undefined) setTitle?.({ title });
-    if (text !== undefined) setBadgeText?.({ text });
-    if (color !== undefined) setBadgeTextColor?.({ color });
-    if (backgroundColor !== undefined) setBadgeBackgroundColor?.({ color: backgroundColor });
+    if (message.payload) await applyBadge(message.payload);
   });
 } catch (error) {
   console.error('Failed to handle badge update message', error);

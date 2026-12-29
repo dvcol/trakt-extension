@@ -87,6 +87,22 @@ interface Handlers {
   badges: unknown[][];
 }
 
+const requestId = 'current';
+
+type SessionValues = Record<string, unknown>;
+
+function badgeSession(): { get: (key: string) => SessionValues; set: (changes: SessionValues) => void } {
+  const values: SessionValues = {
+    'badge.request': { requests: [{ id: requestId, expires: Date.now() + 60_000 }] },
+  };
+  return {
+    get: (key: string): SessionValues => ({ [key]: values[key] }),
+    set: (changes: SessionValues): void => {
+      Object.assign(values, changes);
+    },
+  };
+}
+
 /** Start the packaged worker in a DOM-free environment with Chrome's event APIs. */
 async function startWorker(directory: string): Promise<Handlers> {
   const onInstalled = { addListener: vi.fn() };
@@ -94,13 +110,16 @@ async function startWorker(directory: string): Promise<Handlers> {
   const setBadgeText = vi.fn();
   const listeners = new Set<(message: unknown) => Promise<void> | undefined>();
   const onMessage = { addListener: listeners.add.bind(listeners) };
-  const storage = { local: {}, sync: {}, session: {} };
+  const storage = { local: {}, sync: {}, session: badgeSession() };
   vi.stubGlobal('chrome', { runtime: { id: 'test', onInstalled, onMessage }, contextMenus: { onClicked }, storage, action: { setBadgeText } });
   await import(pathToFileURL(path.join(directory, worker)).href);
   await Promise.all(
     [...listeners].map(async listener => {
-      await listener({ type: 'other', payload: { text: 'wrong' } });
-      await listener({ type: 'badge-update', payload: { text: '7' } });
+      await listener({ type: 'other', payload: { text: 'wrong', requestId } });
+      await listener({ type: 'badge-update', payload: { text: 'unclaimed' } });
+      await listener({ type: 'badge-update', payload: { text: 'stale', requestId: 'old' } });
+      await listener({ type: 'badge-update', payload: { text: '7', requestId } });
+      await listener({ type: 'badge-update', payload: { text: 'replay', requestId } });
     }),
   );
   return {
