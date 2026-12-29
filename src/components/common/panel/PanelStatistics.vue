@@ -2,7 +2,7 @@
 import { NFlex } from 'naive-ui';
 
 import type { PropType } from 'vue';
-import type { RatingItem, RatingValue } from '~/models/rating.model';
+import type { RatingItem, ScoreInput } from '~/models/rating.model';
 
 import PanelRatings from '~/components/common/panel/PanelRatings.vue';
 import PanelScore from '~/components/common/panel/PanelScore.vue';
@@ -25,12 +25,12 @@ defineProps({
 });
 
 const emit = defineEmits<{
-  (e: 'onScoreEdit', progress: RatingValue): void;
+  (e: 'onScoreEdit', progress: ScoreInput): void;
 }>();
 
 const { enableRatings } = useExtensionSettingsStoreRefs();
 
-const onScoreEdit = (progress: RatingValue) => emit('onScoreEdit', progress);
+const onScoreEdit = (progress: ScoreInput) => emit('onScoreEdit', progress);
 
 const isCompact = watchMedia('(max-width: 725px)');
 </script>

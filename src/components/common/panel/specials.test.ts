@@ -1,4 +1,3 @@
-import { TraktRatingType } from '@dvcol/trakt-http-client/models';
 import { shallowMount } from '@vue/test-utils';
 import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -6,6 +5,8 @@ import { ref } from 'vue';
 
 import PanelShowStatistics from './PanelShowStatistics.vue';
 import PanelStatistics from './PanelStatistics.vue';
+
+import { RatingType } from '~/models/rating.model';
 
 import { useRatingsStore } from '~/stores/data/ratings.store';
 import { useShowStore } from '~/stores/data/show.store';
@@ -92,11 +93,11 @@ describe('#243 special season and episode ratings', () => {
   });
 
   it.each([
-    { type: TraktRatingType.Seasons, query: { id } },
-    { type: TraktRatingType.Episodes, query: { id, episode: 0 } },
-    { type: TraktRatingType.Episodes, query: { id, season: 0 } },
-    { type: TraktRatingType.Episodes, query: { id, season: -1, episode: 1 } },
-    { type: TraktRatingType.Episodes, query: { id, season: 1, episode: 0.5 } },
+    { type: RatingType.Seasons, query: { id } },
+    { type: RatingType.Episodes, query: { id, episode: 0 } },
+    { type: RatingType.Episodes, query: { id, season: 0 } },
+    { type: RatingType.Episodes, query: { id, season: -1, episode: 1 } },
+    { type: RatingType.Episodes, query: { id, season: 1, episode: 0.5 } },
   ])('rejects invalid or incomplete coordinates for $type $query', async ({ type, query }) => {
     expect.assertions(1);
     const read = useRatingsStore().fetchRating(type, query);
@@ -108,7 +109,7 @@ describe('#243 special season and episode ratings', () => {
   it('keeps the same episode number in different seasons independent', async () => {
     expect.assertions(2);
     const store = useRatingsStore();
-    const type = TraktRatingType.Episodes;
+    const type = RatingType.Episodes;
     const special = { id, season: 0, episode: 1 };
     const ordinary = { id, season: 1, episode: 1 };
     const other = { trakt: { rating: 6.5, votes: 70 } };

@@ -1,4 +1,3 @@
-import { validToken } from './grant-store';
 import { writeOnce } from './profile-write';
 
 import type { ProfileClients } from './profile-clients';
@@ -25,10 +24,9 @@ export async function removeViewing(owner: ProfileClients, payload: unknown) {
   } = singleViewing.parse(payload);
   return writeOnce(owner, {
     invalidate,
-    async dispatch({ selected, signal, submit }) {
-      if (!validToken(selected.access_token)) throw new Error('Missing Trakt authorization');
+    async dispatch(context) {
       const { postRemoval } = await import('./v2-api');
-      return postRemoval(owner, selected.access_token, String(id), signal, submit);
+      return postRemoval(owner, context, String(id));
     },
   });
 }

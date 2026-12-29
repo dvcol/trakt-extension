@@ -1,4 +1,3 @@
-import { TraktRatingType } from '@dvcol/trakt-http-client/models';
 import { shallowMount } from '@vue/test-utils';
 import { createPinia, disposePinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,6 +9,7 @@ import { afterWrite, deferred, FILM, MOVIE, requestProfile } from './fixtures';
 import type { Pinia } from 'pinia';
 
 import PanelMovieStatistics from '~/components/common/panel/PanelMovieStatistics.vue';
+import { RatingType } from '~/models/rating.model';
 import { TraktService } from '~/services/trakt.service';
 import { useRatingsStore } from '~/stores/data/ratings.store';
 import { useWatchingStore } from '~/stores/data/watching.store';
@@ -28,7 +28,7 @@ vi.mock('~/stores/data/simkl.store', () => ({ useSimklStore: () => ({ getMovie: 
 vi.mock('~/components/common/panel/PanelStatistics.vue', () => ({ default: { name: 'PanelStatistics' } }));
 vi.mock('~/components/common/panel/PanelTrailers.vue', () => ({ default: { name: 'PanelTrailers' } }));
 
-const TYPE = TraktRatingType.Movies;
+const TYPE = RatingType.Movies;
 const RATING = { type: 'movie', movie: MOVIE, rating: 8, rated_at: '2026-03-01T04:05:06Z' };
 const HEADERS = { 'X-Pagination-Page': '1', 'X-Pagination-Page-Count': '1', 'X-Pagination-Limit': '1', 'X-Pagination-Item-Count': '1' };
 

@@ -2,12 +2,10 @@
 import { NFlex, NSkeleton } from 'naive-ui';
 import { computed, ref, toRefs } from 'vue';
 
-import type { TraktSyncRatingValue } from '@dvcol/trakt-http-client/models';
-
 import ProgressNumber from '~/components/common/numbers/ProgressNumber.vue';
 
 import TextField from '~/components/common/typography/TextField.vue';
-import { RatingLabel } from '~/models/rating.model';
+import { isScoreInput, RatingLabel, type ScoreInput } from '~/models/rating.model';
 import { Logger } from '~/services/logger.service';
 import { useI18n } from '~/utils/i18n.utils';
 
@@ -33,7 +31,7 @@ const props = defineProps({
 });
 
 const emit = defineEmits<{
-  (e: 'onEdit', progress: TraktSyncRatingValue): void;
+  (e: 'onEdit', progress: ScoreInput): void;
 }>();
 
 const i18n = useI18n('panel', 'ratings');
@@ -53,8 +51,10 @@ const _scoreLabel = computed(() => {
 });
 
 const transformProgress = (progress: number) => Math.round(progress / 10) * 10;
-const onEdit = (_progress: number) =>
-  emit('onEdit', (_progress / 10) as TraktSyncRatingValue);
+function onEdit(progress: number) {
+  const value = progress / 10;
+  if (isScoreInput(value)) emit('onEdit', value);
+}
 
 const containerRef = ref<InstanceType<typeof TextField>>();
 </script>

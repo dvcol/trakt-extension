@@ -213,45 +213,49 @@ describe('personal rating pages', () => {
     }
   });
 
-  it.each(['confirmed', 'failed', 'missing'] as const)('keeps show scores and requests intact after a %s late movie edit', async outcome => {
-    expect.assertions(7);
-    const store = useRatingsStore();
-    const session = useAuthSettingsStore();
-    const write = Promise.withResolvers<Response>();
-    const show = Promise.withResolvers<Response>();
-    transport
-      .mockReturnValueOnce(write.promise)
-      .mockResolvedValueOnce(response([row(12, 4, 'show')], 1, 2))
-      .mockReturnValueOnce(show.promise);
-    const edit = store.addRating('movies', { movies: [{ ids: MOVIE.ids, rating: 7 }] });
-    await vi.advanceTimersByTimeAsync(10);
-    try {
-      await session.setCurrentUser('second');
-      await session.setCurrentUser('first');
-      const moviePage = store.pageLifetime('movies');
-      await expect(store.loadRatings('shows', '12')).resolves.toMatchObject({ rating: 4 });
-      const lookUp = store.loadRatings('shows', '42');
+  it.each(['confirmed', 'rejected', 'uncertain', 'missing'] as const)(
+    'keeps show scores and requests intact after a %s late movie edit',
+    async outcome => {
+      expect.assertions(7);
+      const store = useRatingsStore();
+      const session = useAuthSettingsStore();
+      const write = Promise.withResolvers<Response>();
+      const show = Promise.withResolvers<Response>();
+      transport
+        .mockReturnValueOnce(write.promise)
+        .mockResolvedValueOnce(response([row(12, 4, 'show')], 1, 2))
+        .mockReturnValueOnce(show.promise);
+      const edit = store.addRating('movies', { movies: [{ ids: MOVIE.ids, rating: 7 }] });
       await vi.advanceTimersByTimeAsync(10);
-      const responses = {
-        confirmed: Response.json({ added: { movies: 1 }, not_found: { movies: [] } }),
-        failed: Response.json({}, { status: 503 }),
-        missing: Response.json({ added: { movies: 0 }, not_found: { movies: [MOVIE] } }),
-      };
-      write.resolve(responses[outcome]);
-      await edit;
-      expect(moviePage.aborted).toBe(outcome === 'confirmed');
-      expect(store.getRatings('shows', '12')?.rating).toBe(4);
-      expect(store.getLoading('shows')).toBeTruthy();
-      show.resolve(response([row(42, 5, 'show')], 2, 2));
-      await expect(lookUp).resolves.toMatchObject({ rating: 5 });
-      store.clearState();
-      await expect(store.loadRatings('shows', '42')).resolves.toMatchObject({ rating: 5 });
-      expect(transport).toHaveBeenCalledTimes(3);
-    } finally {
-      write.resolve(Response.json({}, { status: 503 }));
-      show.resolve(response([]));
-    }
-  });
+      try {
+        await session.setCurrentUser('second');
+        await session.setCurrentUser('first');
+        const moviePage = store.pageLifetime('movies');
+        await expect(store.loadRatings('shows', '12')).resolves.toMatchObject({ rating: 4 });
+        const lookUp = store.loadRatings('shows', '42');
+        await vi.advanceTimersByTimeAsync(10);
+        const responses = {
+          confirmed: Response.json({ added: { movies: 1 }, not_found: { movies: [] } }),
+          rejected: Response.json({}, { status: 422 }),
+          uncertain: Response.json({}, { status: 503 }),
+          missing: Response.json({ added: { movies: 0 }, not_found: { movies: [MOVIE] } }),
+        };
+        write.resolve(responses[outcome]);
+        await edit;
+        expect(moviePage.aborted).toBe(outcome === 'confirmed' || outcome === 'uncertain');
+        expect(store.getRatings('shows', '12')?.rating).toBe(4);
+        expect(store.getLoading('shows')).toBeTruthy();
+        show.resolve(response([row(42, 5, 'show')], 2, 2));
+        await expect(lookUp).resolves.toMatchObject({ rating: 5 });
+        store.clearState();
+        await expect(store.loadRatings('shows', '42')).resolves.toMatchObject({ rating: 5 });
+        expect(transport).toHaveBeenCalledTimes(3);
+      } finally {
+        write.resolve(Response.json({}, { status: 503 }));
+        show.resolve(response([]));
+      }
+    },
+  );
 
   it.each(examples)('discards an in-flight $type page during full cache eviction', async ({ type, key, kind }) => {
     expect.assertions(5);
@@ -329,7 +333,7 @@ describe('personal rating pages', () => {
     transport.mockReturnValueOnce(held.promise).mockResolvedValueOnce(response([row(19, 5)]));
     const edit = store.addRating('movies', { movies: [{ ids: MOVIE.ids, rating: 7 }] });
     const waiting = store.loadRatings('movies', '19');
-    held.resolve(Response.json({}, { status: 503 }));
+    held.resolve(Response.json({}, { status: 422 }));
     await expect(edit).rejects.toBeInstanceOf(Error);
     await expect(waiting).resolves.toMatchObject({ rating: 5 });
     expect(transport).toHaveBeenCalledTimes(2);
