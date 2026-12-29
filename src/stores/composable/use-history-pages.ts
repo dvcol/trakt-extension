@@ -1,4 +1,4 @@
-import { computed, onScopeDispose, ref, watch, type Ref } from 'vue';
+import { computed, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue';
 
 import type { StorePagination } from '~/models/pagination.model';
 
@@ -21,7 +21,8 @@ export function useHistoryPages(user: Ref<string>, placeholders: Ref<HistoryPlay
   const history = ref<HistoryPlay[]>([]);
   const pagination = ref<StorePagination>({});
   const loading = ref(false);
-  const failed = ref(false);
+  const retry = shallowRef<{ page?: number; reload: Reload }>();
+  const failed = computed(() => !!retry.value);
   const pendingRows = ref<'replace' | 'append'>();
   const visible = computed(() => {
     if (pendingRows.value === 'append') return [...history.value, ...placeholders.value];
@@ -32,7 +33,6 @@ export function useHistoryPages(user: Ref<string>, placeholders: Ref<HistoryPlay
   let selection: string | undefined;
   let lastPage = 0;
   let reloadSelection: Reload | undefined;
-  let retry: { page?: number; reload: Reload } | undefined;
   let pending:
     | { reconnected?: boolean; key: string; controller: AbortController; timer: ReturnType<typeof setTimeout>; task: Promise<boolean | undefined> }
     | undefined;
@@ -50,8 +50,7 @@ export function useHistoryPages(user: Ref<string>, placeholders: Ref<HistoryPlay
     selection = undefined;
     reloadSelection = undefined;
     lastPage = 0;
-    retry = undefined;
-    failed.value = false;
+    retry.value = undefined;
     history.value = [];
     pagination.value = {};
   };
@@ -65,7 +64,7 @@ export function useHistoryPages(user: Ref<string>, placeholders: Ref<HistoryPlay
     const scope = JSON.stringify([user.value, start, end, limit, extended]);
     const invalidated = afterEdit || Boolean(activity.evicted.history);
     const page = invalidated || scope !== selection ? undefined : input.pagination?.page;
-    const force = invalidated || (scope === selection && !!retry && (retry.page || 1) === (page || 1));
+    const force = invalidated || (scope === selection && retry.value !== undefined && (retry.value.page || 1) === (page || 1));
     const append = !!page && page > 1;
     const key = JSON.stringify([scope, page || 1, activity.historyRevision, force]);
     if (!afterEdit && pending?.key === key) return pending.task;
@@ -79,9 +78,8 @@ export function useHistoryPages(user: Ref<string>, placeholders: Ref<HistoryPlay
     const query = { ...input, pagination: { page, limit } };
     const controller = new AbortController();
     loading.value = true;
-    failed.value = false;
     const timer = setTimeout(() => {
-      pendingRows.value = append ? 'append' : 'replace';
+      if (!failed.value) pendingRows.value = append ? 'append' : 'replace';
     }, defaultDebounceLoadingDelay);
 
     const load = async () => {
@@ -100,19 +98,23 @@ export function useHistoryPages(user: Ref<string>, placeholders: Ref<HistoryPlay
           });
           history.value = [...loaded.values()];
         } else history.value = response.data;
-        retry = undefined;
+        retry.value = undefined;
         pagination.value = response.pagination ?? {};
         lastPage = received;
         activity.evicted.history = false;
         return append;
       } catch (error) {
-        if (controller.signal.aborted || error instanceof SnapshotInvalidated) return;
-        retry = { page, reload };
+        if (controller.signal.aborted) return;
+        // A different view changed the snapshot. Its page boundaries may no longer match ours.
+        if (error instanceof SnapshotInvalidated) {
+          retry.value = { reload };
+          return;
+        }
+        retry.value = { page, reload };
         if (pending?.controller === controller && pending.reconnected) {
           cancel();
           return reload(page);
         }
-        failed.value = true;
         Logger.error('Failed to fetch history');
         NotificationService.error('Failed to fetch history', error);
         throw error;
@@ -134,14 +136,20 @@ export function useHistoryPages(user: Ref<string>, placeholders: Ref<HistoryPlay
     return reloadSelection?.(undefined, true);
   }
 
+  /** Both the retry button and reconnect must use the failed page and its original bounds. */
+  function retryHistory() {
+    if (pending || !retry.value) return;
+    return retry.value.reload(retry.value.page).catch(() => Logger.warn('Unable to retry History'));
+  }
+
   function reconnect() {
     if (pending) {
       // The offline response can still be in flight when the browser signals recovery.
       pending.reconnected = true;
       return;
     }
-    if (failed.value && retry) retry.reload(retry.page).catch(() => Logger.warn('Unable to refresh History on reconnect'));
+    return retryHistory();
   }
 
-  return { history, pagination, visible, loading, failed, reset, read, reconnect, reloadAfterEdit };
+  return { history, pagination, visible, loading, failed, reset, read, reconnect, retryHistory, reloadAfterEdit };
 }

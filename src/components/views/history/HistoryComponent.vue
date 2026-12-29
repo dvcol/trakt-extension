@@ -1,10 +1,11 @@
 <script lang="ts" setup>
-import { onActivated, onBeforeMount, onDeactivated, ref, watch } from 'vue';
+import { computed, onActivated, onBeforeMount, onDeactivated, ref, watch } from 'vue';
 
 import FloatingButton from '~/components/common/buttons/FloatingButton.vue';
 import { useBackToTop } from '~/components/common/buttons/use-back-to-top';
 import ListButtons from '~/components/common/list/ListButtons.vue';
 import ListScroll from '~/components/common/list/ListScroll.vue';
+import ListStatus from '~/components/common/list/ListStatus.vue';
 import {
   addLoadMore,
   useListScroll,
@@ -23,16 +24,25 @@ import { useI18n } from '~/utils/i18n.utils';
 
 const { footerOpen, panelOpen, panelDirty } = useAppStateStoreRefs();
 
-const { filteredHistory, pagination, loading, pageSize, belowThreshold, searchHistory } =
-  useHistoryStoreRefs();
-const { refreshHistory } = useHistoryStore();
+const {
+  history: plays,
+  filteredHistory,
+  pagination,
+  loading,
+  failed,
+  pageSize,
+  belowThreshold,
+  searchHistory,
+} = useHistoryStoreRefs();
+const { refreshHistory, retryHistory } = useHistoryStore();
 
 const i18n = useI18n('history');
 
 const { user, isAuthenticated } = useAuthSettingsStoreRefs();
 const active = ref(false);
 const reload = () => {
-  if (active.value && isAuthenticated.value) return refreshHistory();
+  if (!active.value || !isAuthenticated.value) return;
+  return failed.value ? retryHistory() : refreshHistory();
 };
 const activate = () => {
   if (active.value) return;
@@ -48,12 +58,20 @@ watch([user, isAuthenticated], reload, { flush: 'sync' });
 
 const list = useListScroll(filteredHistory, 'watched_at');
 
-const history = addLoadMore(list, pagination, searchHistory);
+const paginated = addLoadMore(list, pagination, searchHistory);
+// The retry action owns the failed page. Hide pagination controls and completion labels until it succeeds.
+const history = computed(() => (failed.value ? list.value : paginated.value));
+const failureMessage = computed(() => {
+  if (loading.value) return i18n('retrying');
+  return i18n(plays.value.length ? 'incomplete' : 'load');
+});
 
 const { scrolled, listRef, onClick } = useBackToTop();
 const { onItemClick } = usePanelItem();
 
-const { onScroll, onUpdated, onLoadMore } = useListScrollEvents(refreshHistory, {
+const nextPage = async (query: { page: number }) =>
+  !failed.value && refreshHistory(query);
+const { onScroll, onUpdated, onLoadMore } = useListScrollEvents(nextPage, {
   data: history,
   pagination,
   loading,
@@ -77,7 +95,17 @@ usePlaybackRefresh({ refresh: reload, scrolled, panelOpen });
 
 <template>
   <div class="container">
+    <ListStatus
+      v-if="failed"
+      :message="failureMessage"
+      :empty="!history.length"
+      :loading="loading"
+      :progress="loading"
+      :retry-label="i18n('retry')"
+      @retry="retryHistory"
+    />
     <ListScroll
+      v-if="!failed || history.length"
       ref="listRef"
       :items="history"
       :loading="loading"
@@ -113,6 +141,7 @@ usePlaybackRefresh({ refresh: reload, scrolled, panelOpen });
 
 <style lang="scss" scoped>
 .container {
+  position: relative;
   width: 100%;
   height: 100%;
 }

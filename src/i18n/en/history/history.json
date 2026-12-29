@@ -1,0 +1,18 @@
+{
+  "history__load": {
+    "message": "Couldn’t load History.",
+    "description": "History is unavailable, with no visible plays"
+  },
+  "history__incomplete": {
+    "message": "History may be incomplete.",
+    "description": "A History refresh or a later page failed"
+  },
+  "history__retry": {
+    "message": "Try again",
+    "description": "Retry the failed History page"
+  },
+  "history__retrying": {
+    "message": "Retrying History…",
+    "description": "Waiting for the failed History request to finish"
+  }
+}
