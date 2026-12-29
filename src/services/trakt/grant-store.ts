@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { checkPending, forgetPending, protectPending, unsaved } from './pending-grant';
+import { backUpPending, checkPending, forgetPending, protectPending, ownerId, readBackup, removeBackup, unsaved } from './pending-grant';
 
 import type { SettingsAuth } from '~/models/trakt-service.model';
 
@@ -38,9 +38,55 @@ const authKey = (account: string) => authPrefix + encodeURIComponent(account);
 
 const commitLock = (key: string) => `trakt-extension.commit.${key}`;
 
-/** Wait for any cancelled sign-in to finish restoring the previous grant. */
-function readAuth(key: string, signal?: AbortSignal) {
-  return withStorageLock(commitLock(key), () => storage.sync.get<SettingsAuth>(key), signal);
+/** The transport and recovery store both require a nonempty token without whitespace. */
+function validToken(value: unknown): value is string {
+  return typeof value === 'string' && /^\S+$/u.test(value);
+}
+
+const token = z.string().refine(validToken);
+const replacement = providerClock.partial().extend({
+  access_token: token,
+  refresh_token: token,
+  created: z.int().positive().optional(),
+  expires: z.int().positive(),
+  scope: z.string().optional(),
+  token_type: z.string().optional(),
+});
+const backup = z.object({ owner: z.string(), grant: z.unknown() });
+
+class SignInRequired extends Error {}
+
+/** Only resume the exact session that issued the replacement. Never retry a spent token on corrupt data. */
+async function recoverPending(key: string, grant: Grant, signal: AbortSignal) {
+  const stored = await readBackup(key, signal);
+  if (stored === undefined) return;
+  const record = backup.safeParse(stored);
+  if (!record.success) throw new SignInRequired('Unreadable Trakt recovery record');
+  if (record.data.owner !== ownerId(key, grant)) {
+    removeBackup(key);
+    return;
+  }
+  const result = replacement.safeParse(record.data.grant);
+  if (!result.success) throw new SignInRequired('Unreadable Trakt replacement');
+  unsaved.set(key, { before: grant, after: result.data });
+}
+
+/** Resolve pending recovery against the same snapshot used for login, logout and rotation. */
+function readAuth(key: string, signal: AbortSignal, locks?: LockManagerSnapshot) {
+  return withStorageLock(
+    commitLock(key),
+    async () => {
+      const saved = await storage.sync.get<SettingsAuth>(key);
+      const pending = unsaved.get(key);
+      if (pending && !sameGrant(saved?.trakt, pending.before)) forgetPending(key);
+      if (saved?.trakt && !unsaved.has(key)) {
+        checkPending(key, saved.trakt, locks);
+        await recoverPending(key, saved.trakt, signal);
+      }
+      return saved;
+    },
+    signal,
+  );
 }
 
 /** A login can be cancelled during the browser storage write. Only undo our own grant. */
@@ -71,8 +117,10 @@ async function changeAuth(account: string, change: Change, login?: SignIn) {
         throw error;
       }
     }
-    const pending = unsaved.get(key);
-    if (pending && !sameGrant(next?.trakt, pending.before)) forgetPending(key);
+    if (current?.trakt && !sameGrant(next?.trakt, current.trakt)) {
+      forgetPending(key);
+      removeBackup(key);
+    }
     return next;
   });
 }
@@ -93,10 +141,6 @@ function sameGrant(left: SettingsAuth['trakt'], right: Grant) {
   return left?.refresh_token === right.refresh_token && left?.access_token === right.access_token;
 }
 
-function validToken(value: unknown): value is string {
-  return typeof value === 'string' && /^\S+$/u.test(value);
-}
-
 function expired(grant: Grant) {
   const { expires } = grant;
   return (
@@ -107,8 +151,6 @@ function expired(grant: Grant) {
     expires <= Date.now()
   );
 }
-
-class SignInRequired extends Error {}
 
 /** A quota error after rotation leaves us holding the only usable refresh token. Retry the save first. */
 async function refresh(key: string, grant: Grant, renew: Renew) {
@@ -137,10 +179,14 @@ async function rotate(account: string, grant: Grant, renew: Renew) {
     return result;
   } catch (error) {
     await protectPending(key);
-    const latest = await readAuth(key);
-    if (sameGrant(latest?.trakt, grant)) throw error;
-    forgetPending(key);
-    return latest;
+    return withStorageLock(commitLock(key), async () => {
+      await backUpPending(key);
+      const latest = await storage.sync.get<SettingsAuth>(key);
+      if (sameGrant(latest?.trakt, grant)) throw error;
+      if (unsaved.has(key)) removeBackup(key);
+      forgetPending(key);
+      return latest;
+    });
   }
 }
 
@@ -164,11 +210,8 @@ async function restoreAuth(account: string, renew: Renew, { rejected, needsUpgra
   async function restore(waiter: AbortSignal) {
     // Inspect pending writes first. A sign-out or replacement can commit while the lock query is in flight.
     const locks = await navigator.locks?.query();
-    const saved = await readAuth(key, waiter);
-    const pending = unsaved.get(key);
-    if (pending && !sameGrant(saved?.trakt, pending.before)) forgetPending(key);
+    const saved = await readAuth(key, waiter, locks);
     if (!saved?.trakt) return saved;
-    if (!unsaved.has(key)) checkPending(key, saved.trakt, locks);
     if (waiter.aborted) throw new DOMException('Session wait cancelled', 'AbortError');
     const grant: Grant = { ...saved.trakt };
     if (grant.created === undefined && grant.expires === undefined) Object.assign(grant, providerLifetime(grant));
