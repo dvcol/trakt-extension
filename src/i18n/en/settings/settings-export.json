@@ -1,15 +1,19 @@
 {
+  "settings__export__export_download": {
+    "message": "download started.",
+    "description": "Message after the browser receives the finished export"
+  },
   "settings__export__export_success": {
     "message": "exported successfully.",
-    "description": "Message displayed when export is evicted successfully"
+    "description": "Message displayed when the file is saved"
   },
   "settings__export__export_failure": {
     "message": "failed to export.",
-    "description": "Message displayed when export evict fails"
+    "description": "Message displayed when the export fails"
   },
   "settings__export__export_aborted": {
     "message": "export aborted.",
-    "description": "Message displayed when export evict fails"
+    "description": "Message displayed when the export is cancelled"
   },
   "settings__export__export_history": {
     "message": "Export History",

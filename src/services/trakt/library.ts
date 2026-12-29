@@ -1,8 +1,13 @@
 import type { LibraryRead, LibraryRequest } from './v2-api';
+import type { ListEntity } from '~/models/list.model';
 import type { PersonalRating } from '~/models/personal-page.model';
 import type { PublicRatingRequest } from '~/models/public-rating.model';
 
+import { listAddress, ListType } from '~/models/list.model';
+
 type Page = { pagination?: { page?: number; limit?: number }; extended?: 'full' };
+type HistoryFilter = { type?: 'movies' | 'shows' | 'episodes'; start_at?: string; end_at?: string };
+type ExportSource = ListEntity | { type: 'history'; filter: HistoryFilter };
 type MoviesAndShows = 'movies' | 'shows';
 type Media = MoviesAndShows | 'seasons' | 'episodes';
 type Sort = 'rank' | 'added' | 'released' | 'title';
@@ -54,6 +59,32 @@ function listItems({ id, list_id: listId, type, pagination, extended }: ListItem
   return ({ users }, options) => users.listsListItems(id, listId, { ...pagination, type: filter, extended }, options);
 }
 
+/** Choose the export route once the viewer has selected a destination. */
+function exportRequest(list: ExportSource, pagination: { page: number; limit: number }): LibraryRequest {
+  const query = { extended: 'full', pagination } as const;
+  switch (list.type) {
+    case ListType.History: {
+      const { type, start_at: start, end_at: end } = 'filter' in list ? list.filter : {};
+      const params = { ...pagination, extended: query.extended, start_at: start, end_at: end };
+      return ({ sync }, options) => {
+        if (type) return sync.historyByType(type, params, options);
+        return sync.historyAll(params, options);
+      };
+    }
+    case ListType.Favorites:
+    case ListType.Watchlist:
+      return rankedList(list.type, query);
+    case ListType.Collection:
+      if (!list.scope) throw new Error('Missing collection type');
+      return collection({ ...query, type: list.scope });
+    case ListType.List:
+    case ListType.Collaboration:
+      return listItems({ ...query, ...listAddress(list) });
+    default:
+      throw new Error('Unsupported export type');
+  }
+}
+
 /** A numeric rating filter occupies the segment after the media type. */
 function personalRatings({ type, rating, pagination, extended }: RatingsQuery): LibraryRequest {
   const params = { ...pagination, extended };
@@ -85,11 +116,13 @@ function publicRatings(query: PublicRatingRequest): LibraryRequest {
 
 export {
   collection,
+  exportRequest,
   listCatalog,
   listItems,
   personalRatings,
   publicRatings,
   rankedList,
+  type ExportSource,
   type WatchlistQuery,
   type FavoritesQuery,
   type CollectionQuery,
