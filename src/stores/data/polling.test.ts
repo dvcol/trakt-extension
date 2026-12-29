@@ -62,6 +62,78 @@ describe('foreground activity and watching', () => {
     vi.resetAllMocks();
   });
 
+  it.each([-1, 1, 999, 1000.5, 2147483648, Infinity, '0', '30000', null])(
+    '#475 restores safe defaults for invalid polling delay %o',
+    async polling => {
+      expect.assertions(3);
+      hidden = true;
+      read.mockResolvedValue({ polling, override: true });
+      await start();
+      expect([useActivityStore().polling, useWatchingStore().polling]).toStrictEqual([60000, 30000]);
+      expect(useWatchingStore().override).toBeTruthy();
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it.each([0, 1000, 12500, 2147483647])('#475 retains supported polling delay %i on restore and save', async polling => {
+    expect.assertions(3);
+    hidden = true;
+    read.mockResolvedValue({ polling, override: false });
+    await start();
+    const events = useActivityStore();
+    const viewing = useWatchingStore();
+    expect([events.polling, viewing.polling]).toStrictEqual([polling, polling]);
+    events.polling = polling;
+    viewing.polling = polling;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(write).toHaveBeenCalledWith('data.activity', { activity: {}, polling });
+    expect(write).toHaveBeenCalledWith('data.watching', { override: false, polling });
+  });
+
+  it('#475 resets a removed delay on reinitialization without losing a newer edit', async () => {
+    expect.assertions(4);
+    hidden = true;
+    const store = useWatchingStore();
+    read.mockResolvedValueOnce({ polling: 1000 });
+    await store.initWatchingStore();
+    expect(store.polling).toBe(1000);
+    read.mockResolvedValueOnce({ override: true });
+    await store.initWatchingStore();
+    expect(store.polling).toBe(30000);
+    expect(store.override).toBeTruthy();
+
+    const held = Promise.withResolvers<{ polling: number }>();
+    read.mockReturnValueOnce(held.promise);
+    const restoring = store.initWatchingStore();
+    await vi.advanceTimersByTimeAsync(1);
+    store.polling = 0;
+    held.resolve({ polling: -1 });
+    await restoring;
+    expect(store.polling).toBe(0);
+  });
+
+  it('#475 normalizes invalid edits before writing and resumes both schedules once', async () => {
+    expect.assertions(6);
+    hidden = true;
+    read.mockResolvedValue({ polling: 0, override: true });
+    await start();
+    useActivityStore().polling = 1;
+    useWatchingStore().polling = 2147483648;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(write).toHaveBeenCalledWith('data.activity', { activity: {}, polling: 60000 });
+    expect(write).toHaveBeenCalledWith('data.watching', { override: true, polling: 30000 });
+    expect([activity.mock.calls.length, watching.mock.calls.length]).toStrictEqual([0, 0]);
+    visible(true);
+    await vi.advanceTimersByTimeAsync(61000);
+    expect([activity.mock.calls.length, watching.mock.calls.length]).toStrictEqual([2, 3]);
+    vi.setSystemTime(new Date(second.all));
+    window.dispatchEvent(new Event('focus'));
+    window.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(500);
+    expect([activity.mock.calls.length, watching.mock.calls.length]).toStrictEqual([3, 4]);
+    expect(vi.getTimerCount()).toBe(2);
+  });
+
   it.each(['focus', 'pageshow'])('#471 catches up once on %s after a sleep without visibility or network events', async event => {
     expect.assertions(6);
     await start();
