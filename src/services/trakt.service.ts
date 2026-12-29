@@ -27,15 +27,11 @@ import type {
   TraktAuthenticationApprove,
   TraktApiParamsPagination,
   TraktCollectionGetQuery,
-  TraktCollectionRequest,
   TraktDeviceAuthentication,
   TraktEpisodeExtended,
   TraktEpisodeShort,
   TraktFavoriteGetQuery,
-  TraktFavoriteRequest,
   TraktHistoryGetQuery,
-  TraktHistoryRemovedRequest,
-  TraktHistoryRequest,
   TraktIdLookup,
   TraktListItemsGetQuery,
   TraktMovieExtended,
@@ -45,9 +41,6 @@ import type {
   TraktSeasonExtended,
   TraktShowExtended,
   TraktSyncRatingRequest,
-  TraktSyncRequest,
-  TraktUserListItemAddedRequest,
-  TraktUserListItemRemoveRequest,
   TraktWatchlistGetQuery,
 } from '@dvcol/trakt-http-client/models';
 
@@ -77,6 +70,7 @@ import { checkProfile, clearProfileCache, ProfileChanged, readProfile, removeLeg
 import { ProfileClients } from '~/services/trakt/profile-clients';
 import { SnapshotInvalidated } from '~/services/trakt/profile-snapshots';
 import { isCheckinConflict, MANAGED_CHECKIN, snapshotRequest } from '~/services/trakt/profile-trakt-client';
+import { postList, type ListPayload, type PersonalListPayload } from '~/services/trakt/profile-write';
 import { isSessionRejection, readSession, renewRead } from '~/services/trakt/session-read';
 import { DeviceClient, exchangeToken } from '~/services/trakt/token';
 import { readViewingBody } from '~/services/trakt/viewing-body';
@@ -764,75 +758,23 @@ export class TraktService {
   }
 
   static add = {
-    async watchlist(payload: TraktSyncRequest) {
-      const response = await TraktService.traktClient.sync.watchlist.add(payload);
-      TraktService.evict.watchlist().catch(err => Logger.error('Failed to evict watchlist cache', { payload, err }));
-      return response.json();
-    },
-
-    async list(payload: TraktUserListItemAddedRequest) {
-      const response = await TraktService.traktClient.users.list.items.add(payload);
-      TraktService.evict.list().catch(err => Logger.error('Failed to evict list cache', { payload, err }));
-      return response.json();
-    },
-
-    async history(payload: TraktHistoryRequest) {
-      const response = await TraktService.traktClient.sync.history.add(payload);
-      TraktService.evict.history().catch(err => Logger.error('Failed to evict history cache', { payload, err }));
-      if ('movies' in payload) TraktService.evict.progress.movie().catch(err => Logger.error('Failed to evict movie cache', { payload, err }));
-      else TraktService.evict.progress.show().catch(err => Logger.error('Failed to evict progress cache', { payload, err }));
-      return response.json();
-    },
-
-    async collection(payload: TraktCollectionRequest) {
-      const response = await TraktService.traktClient.sync.collection.add(payload);
-      if ('movies' in payload) TraktService.evict.collection.movie().catch(err => Logger.error('Failed to evict movie cache', { payload, err }));
-      else TraktService.evict.collection.show().catch(err => Logger.error('Failed to evict show cache', { payload, err }));
-      return response.json();
-    },
-
-    async favorites(payload: TraktFavoriteRequest) {
-      const response = await TraktService.traktClient.sync.favorites.add(payload);
-      TraktService.evict.favorites().catch(err => Logger.error('Failed to evict favorites cache', { payload, err }));
-      return response.json();
-    },
+    watchlist: (payload: ListPayload) => postList(TraktService.profile, { resource: 'watchlist', operation: 'add', payload }),
+    list: (payload: PersonalListPayload) => postList(TraktService.profile, { resource: 'list', operation: 'add', payload }),
+    history: (payload: ListPayload) => postList(TraktService.profile, { resource: 'history', operation: 'add', payload }),
+    collection: (payload: ListPayload) => postList(TraktService.profile, { resource: 'collection', operation: 'add', payload }),
+    favorites: (payload: ListPayload) => postList(TraktService.profile, { resource: 'favorites', operation: 'add', payload }),
   };
 
   static remove = {
-    async watchlist(payload: TraktSyncRequest) {
-      const response = await TraktService.traktClient.sync.watchlist.remove(payload);
-      TraktService.evict.watchlist().catch(err => Logger.error('Failed to evict watchlist cache', { payload, err }));
-      return response.json();
-    },
-
-    async list(payload: TraktUserListItemRemoveRequest) {
-      const response = await TraktService.traktClient.users.list.items.remove(payload);
-      TraktService.evict.list().catch(err => Logger.error('Failed to evict list cache', { payload, err }));
-      return response.json();
-    },
-
-    async history(payload: TraktHistoryRemovedRequest | { ids: [HistoryId] }) {
+    watchlist: (payload: ListPayload) => postList(TraktService.profile, { resource: 'watchlist', operation: 'remove', payload }),
+    list: (payload: PersonalListPayload) => postList(TraktService.profile, { resource: 'list', operation: 'remove', payload }),
+    async history(payload: ListPayload | { ids: number[] } | { ids: [HistoryId] }) {
       if ('ids' in payload)
         return removeViewing(TraktService.profile, payload, import.meta.env.VITE_TRAKT_V2_HISTORY === 'true' && !TraktService.isStaging);
-      const response = await TraktService.traktClient.sync.history.remove(payload);
-      TraktService.evict.history().catch(err => Logger.error('Failed to evict history cache', { payload, err }));
-      if ('movies' in payload) TraktService.evict.progress.movie().catch(err => Logger.error('Failed to evict movie cache', { payload, err }));
-      else TraktService.evict.progress.show().catch(err => Logger.error('Failed to evict show cache', { payload, err }));
-      return response.json();
+      return postList(TraktService.profile, { resource: 'history', operation: 'remove', payload });
     },
-
-    async collection(payload: TraktSyncRequest) {
-      const response = await TraktService.traktClient.sync.collection.remove(payload);
-      if ('movies' in payload) TraktService.evict.collection.movie().catch(err => Logger.error('Failed to evict movie cache', { payload, err }));
-      else TraktService.evict.collection.show().catch(err => Logger.error('Failed to evict show cache', { payload, err }));
-      return response.json();
-    },
-
-    async favorites(payload: TraktFavoriteRequest) {
-      const response = await TraktService.traktClient.sync.favorites.remove(payload);
-      TraktService.evict.favorites().catch(err => Logger.error('Failed to evict favorites cache', { payload, err }));
-      return response.json();
-    },
+    collection: (payload: ListPayload) => postList(TraktService.profile, { resource: 'collection', operation: 'remove', payload }),
+    favorites: (payload: ListPayload) => postList(TraktService.profile, { resource: 'favorites', operation: 'remove', payload }),
   };
 
   static releases = {
