@@ -4,10 +4,11 @@ import type { StorePagination } from '~/models/pagination.model';
 
 import { type HistoryPlay, type HistoryQuery, validHistoryPage } from '~/models/history-page.model';
 import { Logger } from '~/services/logger.service';
-import { NotificationService } from '~/services/notification.service';
 import { SnapshotInvalidated } from '~/services/trakt/profile-snapshots';
 import { TraktService } from '~/services/trakt.service';
+import { usePageNotice } from '~/stores/composable/use-page-notice';
 import { useActivityStore } from '~/stores/data/activity.store';
+import { useI18n } from '~/utils/i18n.utils';
 import { readWithDeadline } from '~/utils/read-deadline';
 import { defaultDebounceLoadingDelay } from '~/utils/store.utils';
 
@@ -23,6 +24,8 @@ export function useHistoryPages(user: Ref<string>, placeholders: Ref<HistoryPlay
   const loading = ref(false);
   const retry = shallowRef<{ page?: number; reload: Reload }>();
   const failed = computed(() => !!retry.value);
+  const { viewActive, report } = usePageNotice(retry);
+  const i18n = useI18n('history');
   const pendingRows = ref<'replace' | 'append'>();
   const visible = computed(() => {
     if (pendingRows.value === 'append') return [...history.value, ...placeholders.value];
@@ -116,7 +119,7 @@ export function useHistoryPages(user: Ref<string>, placeholders: Ref<HistoryPlay
           return reload(page);
         }
         Logger.error('Failed to fetch history');
-        NotificationService.error('Failed to fetch history', error);
+        report(i18n('load'));
         throw error;
       } finally {
         if (pending?.controller === controller) {
@@ -151,5 +154,5 @@ export function useHistoryPages(user: Ref<string>, placeholders: Ref<HistoryPlay
     return retryHistory();
   }
 
-  return { history, pagination, visible, loading, failed, reset, read, reconnect, retryHistory, reloadAfterEdit };
+  return { history, pagination, visible, loading, failed, viewActive, reset, read, reconnect, retryHistory, reloadAfterEdit };
 }

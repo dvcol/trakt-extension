@@ -35,7 +35,7 @@ const transport = vi.hoisted(() => {
   return request;
 });
 vi.mock('~/services/logger.service', () => ({ Logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
-vi.mock('~/services/notification.service', () => ({ NotificationService: { error: vi.fn(), message: { success: vi.fn() } } }));
+vi.mock('~/services/notification.service', () => ({ NotificationService: { error: vi.fn(), message: { success: vi.fn(), error: vi.fn() } } }));
 vi.mock('~/utils/i18n.utils', () => ({ useI18n: () => (key: string) => key }));
 vi.mock('~/components/common/panel/PanelStatistics.vue', () => ({ default: { name: 'PanelStatistics', props: ['score', 'ratings'] } }));
 vi.mock('~/components/common/panel/PanelTrailers.vue', () => ({ default: { name: 'PanelTrailers' } }));

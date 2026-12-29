@@ -18,7 +18,7 @@ const isAuthenticated = ref(true);
 const activity = reactive({ historyRevision: 0, evicted: { history: false } });
 vi.mock('~/services/trakt.service', () => ({ TraktService: { history } }));
 vi.mock('~/services/logger.service', () => ({ Logger: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
-vi.mock('~/services/notification.service', () => ({ NotificationService: { error: notify } }));
+vi.mock('~/services/notification.service', () => ({ NotificationService: { error: notify, message: { error: notify } } }));
 vi.mock('~/stores/settings/auth.store', () => ({ useAuthSettingsStoreRefs: () => ({ user, isAuthenticated }) }));
 vi.mock('~/stores/data/activity.store', () => ({ useActivityStore: () => activity }));
 
@@ -72,12 +72,13 @@ describe('#230 History read ownership', () => {
     { reason: 'service outage', fail: () => history.mockRejectedValueOnce(new Error('503')) },
     { reason: 'duplicate play', fail: () => history.mockResolvedValueOnce({ ...result(2), data: [...result(2).data, ...result(2).data] }) },
   ])('keeps a retry after a $reason until a confirmed empty page arrives', async ({ fail }) => {
-    expect.assertions(7);
+    expect.assertions(8);
     fail();
     const wrapper = mount(HistoryComponent);
     try {
       await vi.advanceTimersByTimeAsync(5000);
       expect(wrapper.get('[role=alert]').text()).toContain('Couldn’t load History.');
+      expect(notify).not.toHaveBeenCalled();
       expect(wrapper.findComponent({ name: 'HistoryList' }).exists()).toBeFalsy();
       const retry = wrapper.get('button');
       expect(retry.text()).toBe('Try again');
@@ -146,6 +147,20 @@ describe('#230 History read ownership', () => {
     } finally {
       wrapper.unmount();
     }
+  });
+
+  it('#461 retires a failed background update when History recovers without visiting the view', async () => {
+    expect.assertions(4);
+    const store = useHistoryStore();
+    const destroy = vi.fn();
+    notify.mockReturnValueOnce({ destroy });
+    const error = new Error('offline');
+    history.mockRejectedValueOnce(error);
+    await expect(store.fetchHistory({ force: true })).rejects.toBe(error);
+    expect(notify).toHaveBeenCalledExactlyOnceWith('Couldn’t load History.');
+    expect(destroy).not.toHaveBeenCalled();
+    await store.fetchHistory({ force: true });
+    expect(destroy).toHaveBeenCalledTimes(1);
   });
 
   it('retries the incomplete page on reactivation even if the filter hides every confirmed row', async () => {
@@ -374,7 +389,7 @@ describe('#230 History read ownership', () => {
   });
 
   it('rejects a conflicting overlap from another adapter and accepts a corrected page on reconnect', async () => {
-    expect.assertions(7);
+    expect.assertions(8);
     const store = useHistoryStore();
     await store.fetchHistory();
     const next = result(3, 2);
@@ -382,6 +397,7 @@ describe('#230 History read ownership', () => {
     const changed = { ...previous, watched_at: '2026-03-02T04:05:06Z' };
     history.mockResolvedValueOnce({ ...next, data: [changed, ...next.data] }).mockResolvedValueOnce({ ...next, data: [previous, ...next.data] });
     await store.refreshHistory({ page: 2 });
+    expect(store.failed).toBeTruthy();
     expect(notify).toHaveBeenCalledTimes(1);
     expect(ids()).toStrictEqual([2]);
     expect(store.pagination.page).toBe(1);
@@ -394,11 +410,12 @@ describe('#230 History read ownership', () => {
   });
 
   it('retains the last good page and stops automatic paging on a mismatched reply', async () => {
-    expect.assertions(6);
+    expect.assertions(7);
     const store = useHistoryStore();
     await store.fetchHistory();
     history.mockResolvedValueOnce(result(3, 1));
     await store.refreshHistory({ page: 2 });
+    expect(store.failed).toBeTruthy();
     expect(notify).toHaveBeenCalledTimes(1);
     expect(ids()).toStrictEqual([2]);
     expect(store.pagination.page).toBe(1);
@@ -442,7 +459,7 @@ describe('#230 History read ownership', () => {
   });
 
   it('keeps the previous page after a timeout and ignores the late reply', async () => {
-    expect.assertions(6);
+    expect.assertions(7);
     const store = useHistoryStore();
     await store.fetchHistory();
     const previous = hold();
@@ -453,6 +470,7 @@ describe('#230 History read ownership', () => {
     expect(ids()).toStrictEqual([2]);
     expect(store.filteredHistory.map(row => row.id)).toStrictEqual([2]);
     expect(store.loading).toBeFalsy();
+    expect(store.failed).toBeTruthy();
     expect(notify).toHaveBeenCalledTimes(1);
     previous.resolve(result(1));
     await nextTick();

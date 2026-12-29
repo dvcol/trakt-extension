@@ -11,7 +11,6 @@ import { searchRows, searchType, type SearchQuery, type SearchType } from '~/mod
 import { ErrorService } from '~/services/error.service';
 
 import { Logger } from '~/services/logger.service';
-import { NotificationService } from '~/services/notification.service';
 
 import {
   minSearchLength,
@@ -290,7 +289,6 @@ export const useSearchStore = defineStore(SearchStoreConstants.Store, () => {
       if (controller.signal.aborted) return false;
       failedRequest.value = { key, request };
       Logger.error('Failed to fetch search query');
-      NotificationService.error('Failed to fetch search query', error);
       searchErrors[key] = ErrorCount.fromDictionary(searchErrors, key, error);
       throw error;
     } finally {
