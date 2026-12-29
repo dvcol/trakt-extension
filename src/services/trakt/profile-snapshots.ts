@@ -48,6 +48,7 @@ export type SnapshotSource = {
 
 type SnapshotRead<Value extends object> = SnapshotSource & {
   key: string;
+  pages?: { key: string; first: boolean };
   parse: (value: unknown) => Value | undefined;
   error: string;
   force?: boolean;
@@ -165,7 +166,7 @@ export class ProfileSnapshots {
     }
   }
 
-  async read<Value extends object>({ key: id, load, reconcile, parse, error, force, retention, signal }: SnapshotRead<Value>): Promise<Value> {
+  async read<Value extends object>({ key: id, pages, load, reconcile, parse, error, force, retention, signal }: SnapshotRead<Value>): Promise<Value> {
     const { revision } = this;
     const current = () => !this.owner.signal.aborted && !signal?.aborted && revision === this.revision;
     const check = () => {
@@ -173,6 +174,13 @@ export class ProfileSnapshots {
       if (!current()) throw new SnapshotInvalidated();
     };
     const key = this.prefix + id;
+    /** All page sizes for one list share the newest validated first-page request time, including across popup restarts. */
+    const firstPage = pages && `${this.prefix}first:${pages.key}`;
+    const firstPageVersion = async (stamp: string) => {
+      if (!firstPage) return;
+      const latest = await this.store.get(firstPage);
+      if (latest?.type === stamp) return started(latest.value);
+    };
     const ttl = Math.min(retention ?? Number.POSITIVE_INFINITY, this.owner.caches.trakt.retention ?? CacheRetention.Week);
     const requested = requestTime();
     const resolve = async () => {
@@ -191,6 +199,8 @@ export class ProfileSnapshots {
           if (force || entry?.key !== key || entry.type !== stamp || !Number.isFinite(entry.cachedAt)) return savedEntry;
           const age = Date.now() - entry.cachedAt;
           if (age < 0 || age >= ttl || typeof entry.evictAt !== 'number' || !(entry.evictAt > Date.now())) return savedEntry;
+          const boundary = await firstPageVersion(stamp);
+          if (boundary !== undefined && (savedEntry.previous === undefined || savedEntry.previous < boundary)) return savedEntry;
           return { ...savedEntry, snapshot: parse(entry.value) };
         });
       };
@@ -209,7 +219,7 @@ export class ProfileSnapshots {
         return lookup();
       });
       check();
-      if (saved?.snapshot) return { snapshot: saved.snapshot, stamp: saved.stamp, version: saved.previous };
+      if (saved?.snapshot) return { snapshot: saved.snapshot, stamp: saved.stamp, version: saved.previous, cached: true };
 
       let snapshot: Value;
       try {
@@ -241,6 +251,19 @@ export class ProfileSnapshots {
           }
           if (active.aborted || !current()) return;
           const cachedAt = Date.now();
+          if (firstPage && pages?.first) {
+            const boundary = await firstPageVersion(stamp);
+            if (boundary !== undefined && boundary > requested) return;
+            if (active.aborted || !current()) return;
+            await this.store.set(firstPage, {
+              key: firstPage,
+              cachedAt,
+              evictAt: cachedAt + CacheRetention.Week,
+              type: stamp,
+              value: { started: requested },
+            });
+            if (active.aborted || !current()) return;
+          }
           await this.store.set(key, { key, cachedAt, evictAt: cachedAt + ttl, type: stamp, value: { ...snapshot, started: requested } });
           if (!current()) await this.store.delete(key);
         });
@@ -256,6 +279,12 @@ export class ProfileSnapshots {
         if ((await this.stamp()) !== result.stamp) throw new SnapshotInvalidated();
         const entry = await this.store.get(key);
         const version = started(entry?.value);
+        const boundary = await firstPageVersion(result.stamp);
+        /** Never restore a superseded cache hit. Live requests in one view reconcile overlapping partial responses in the list store. */
+        if (boundary !== undefined && (version === undefined || version < boundary)) {
+          if ('cached' in result) throw new SnapshotInvalidated();
+          return;
+        }
         if (entry?.type !== result.stamp || version === undefined || (result.version !== undefined && version <= result.version)) return;
         const replacement = parse(entry.value);
         if (!replacement) throw new SnapshotInvalidated();

@@ -18,9 +18,10 @@ import { useI18n } from '~/utils/i18n.utils';
 import { useBelowThreshold, useSearchFilter } from '~/utils/store.utils';
 import { clearProxy } from '~/utils/vue.utils';
 
-type MinimalItem = Partial<Record<ListItemTypes, { ids: Pick<TraktApiIds, 'trakt'> }>>;
-
-type ListDictionary = Record<string, Partial<Record<ListItemTypes, Record<string, boolean>>>>;
+type Membership = {
+  entries: Map<string, boolean>;
+  complete: boolean;
+};
 type ListTypeLoading = Partial<Record<ListTypes, boolean>>;
 type ListDictionaryItemLoading = Partial<Record<ListTypes, Partial<Record<ListItemTypes, Record<string, boolean>>>>>;
 
@@ -45,7 +46,7 @@ export const useListStore = defineStore(ListStoreConstants.Store, () => {
   const searchList = ref('');
   const threshold = ref(4);
 
-  const listDictionary = reactive<ListDictionary>({});
+  const memberships = reactive(new Map<string, Membership>());
   const saveState = async () => storage.local.set(ListStoreConstants.LocalPageSize, pageSize.value);
   const restoreState = async () => {
     const restored = await storage.local.get<number>(ListStoreConstants.LocalPageSize);
@@ -53,25 +54,15 @@ export const useListStore = defineStore(ListStoreConstants.Store, () => {
     if (restored !== undefined) pageSize.value = restored;
   };
 
-  const updateDictionary = (list: ListEntity, item: MinimalItem, remove?: boolean) => {
-    if (![ListType.List, ListType.Watchlist, ListType.Favorites].map(String).includes(list.type)) return;
-    const _id = list.id.toString();
-
-    if (!listDictionary[_id]) listDictionary[_id] = {};
-    if ('movie' in item && item.movie?.ids?.trakt !== undefined) {
-      if (!listDictionary[_id].movie) listDictionary[_id].movie = {};
-      listDictionary[_id].movie![item.movie.ids.trakt.toString()] = !remove;
-    } else if ('episode' in item && item.episode?.ids?.trakt !== undefined) {
-      if (!listDictionary[_id].episode) listDictionary[_id].episode = {};
-      listDictionary[_id].episode![item.episode.ids.trakt.toString()] = !remove;
-    } else if ('season' in item && item.season?.ids?.trakt !== undefined) {
-      if (!listDictionary[_id].season) listDictionary[_id].season = {};
-      listDictionary[_id].season![item.season.ids.trakt.toString()] = !remove;
-    } else if ('show' in item && item.show?.ids?.trakt !== undefined) {
-      if (!listDictionary[_id].show) listDictionary[_id].show = {};
-      listDictionary[_id].show![item.show.ids.trakt.toString()] = !remove;
-    }
-  };
+  /** A confirmed edit only changes the targeted media identity. */
+  function updateMembership({ list, itemType, itemIds, remove }: AddOrRemoveListQuery) {
+    if (list.type === ListType.Collaboration) return;
+    const id = String(list.id);
+    const membership = memberships.get(id) ?? { entries: new Map<string, boolean>(), complete: false };
+    const targets = Array.isArray(itemIds) ? itemIds : [itemIds];
+    targets.forEach(ids => membership.entries.set(`${itemType}:${ids.trakt}`, !remove));
+    memberships.set(id, membership);
+  }
 
   const { activeList } = useListsStoreRefs();
 
@@ -79,10 +70,18 @@ export const useListStore = defineStore(ListStoreConstants.Store, () => {
   const pages = useListPages({
     activeList,
     pageSize,
-    record(list, rows) {
-      rows.forEach(item => {
-        if (item.type !== 'person') updateDictionary(list, item);
+    record({ list, rows, complete, merge }) {
+      if (list.type !== ListType.List && list.type !== ListType.Watchlist && list.type !== ListType.Favorites) return;
+      const id = String(list.id);
+      const previous = memberships.get(id);
+      const entries = merge && previous ? previous.entries : new Map<string, boolean>();
+      rows.forEach(row => {
+        if (row.type === 'movie') entries.set(`movie:${row.movie.ids.trakt}`, true);
+        if (row.type === 'episode') entries.set(`episode:${row.episode.ids.trakt}`, true);
+        if (row.type === 'season') entries.set(`season:${row.season.ids.trakt}`, true);
+        if (row.type === 'show') entries.set(`show:${row.show.ids.trakt}`, true);
       });
+      memberships.set(id, { entries, complete });
     },
   });
   const canLoad = useBelowThreshold(threshold, pages.pagination);
@@ -94,7 +93,7 @@ export const useListStore = defineStore(ListStoreConstants.Store, () => {
     searchList.value = '';
     clearProxy(typeLoading);
     clearProxy(typeItemLoading);
-    clearProxy(listDictionary);
+    memberships.clear();
   };
 
   watch([user, isAuthenticated], clearState, { flush: 'sync' });
@@ -155,10 +154,10 @@ export const useListStore = defineStore(ListStoreConstants.Store, () => {
         }
       } else if (listType === ListType.Watchlist) {
         await TraktService[remove ? 'remove' : 'add'].watchlist({ [`${itemType}s`]: filter.map(ids => ({ ids })) });
-        filter.forEach(ids => updateDictionary(list, { [itemType]: { ids } }, remove));
+        updateMembership({ list, itemType, itemIds: filter, remove });
       } else if (listType === ListType.Favorites) {
         await TraktService[remove ? 'remove' : 'add'].favorites({ [`${itemType}s`]: filter.map(ids => ({ ids })) });
-        filter.forEach(ids => updateDictionary(list, { [itemType]: { ids } }, remove));
+        updateMembership({ list, itemType, itemIds: filter, remove });
       } else if (listType === ListType.Collection) {
         if (remove) {
           await TraktService.remove.collection({ [`${itemType}s`]: filter.map(ids => ({ ids })) });
@@ -168,7 +167,7 @@ export const useListStore = defineStore(ListStoreConstants.Store, () => {
         }
       } else if ([ListType.List, ListType.Collaboration].includes(listType)) {
         await TraktService[remove ? 'remove' : 'add'].list({ id: userId!, list_id: listId, [`${itemType}s`]: filter.map(ids => ({ ids })) });
-        filter.forEach(ids => updateDictionary(list, { [itemType]: { ids } }, remove));
+        updateMembership({ list, itemType, itemIds: filter, remove });
       } else {
         Logger.error(`Unknown list type ${listType}.`);
       }
@@ -195,8 +194,11 @@ export const useListStore = defineStore(ListStoreConstants.Store, () => {
     }
   };
 
-  const isItemInList = (listId: ListEntity['id'], itemType: ListItemTypes, itemId: string | number) =>
-    listDictionary[listId.toString()]?.[itemType]?.[itemId.toString()];
+  /** An incomplete list cannot establish absence for an unseen media ID. */
+  const isItemInList = (listId: ListEntity['id'], itemType: ListItemTypes, itemId: string | number) => {
+    const membership = memberships.get(String(listId));
+    return membership?.entries.get(`${itemType}:${itemId}`) ?? (membership?.complete ? false : undefined);
+  };
 
   const isItemListLoading = ({ listType, itemType, itemId }: { listType: ListTypes; itemType: ListItemTypes; itemId: string | number }) =>
     typeItemLoading[listType]?.[itemType]?.[itemId];

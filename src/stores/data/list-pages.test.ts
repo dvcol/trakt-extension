@@ -1,10 +1,11 @@
 import { mount } from '@vue/test-utils';
 import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { defineComponent, h, KeepAlive, ref } from 'vue';
+import { defineComponent, h, KeepAlive, ref, type SetupContext } from 'vue';
 
 import { useListStore } from './list.store';
 
+import ListButtonList from '~/components/common/list/ListButtonList.vue';
 import WatchlistComponent from '~/components/views/watchlist/WatchlistComponent.vue';
 import { DefaultLists, ListType, type ListEntity } from '~/models/list.model';
 
@@ -27,7 +28,7 @@ vi.mock('~/services/notification.service', () => ({ NotificationService: { error
 vi.mock('~/stores/settings/auth.store', () => ({ useAuthSettingsStoreRefs: () => ({ user, isAuthenticated }) }));
 vi.mock('~/stores/data/lists.store', () => ({ useListsStoreRefs: () => ({ activeList }) }));
 vi.mock('~/stores/data/activity.store', () => ({ useActivityStore: () => ({ evicted, getEvicted: () => ref(false) }) }));
-vi.mock('~/utils/i18n.utils', () => ({ useI18n: () => () => 'label' }));
+vi.mock('~/utils/i18n.utils', () => ({ useI18n: () => (label: string) => label }));
 vi.mock('~/utils/browser/browser-storage.utils', () => ({ storage: { local: { get: vi.fn(), set: vi.fn() } } }));
 
 vi.mock('~/components/common/list/ListScroll.vue', () => ({
@@ -36,6 +37,9 @@ vi.mock('~/components/common/list/ListScroll.vue', () => ({
     props: { items: Array },
     setup: props => () => h('div', JSON.stringify(props.items)),
   }),
+}));
+vi.mock('~/components/common/list/ListButton.vue', () => ({
+  default: (_props: unknown, { slots }: SetupContext) => h('button', slots.default?.()),
 }));
 vi.mock('~/components/common/list/ListButtons.vue', () => ({ default: () => null }));
 vi.mock('~/components/common/buttons/FloatingButton.vue', () => ({ default: () => null }));
@@ -77,6 +81,212 @@ describe('list reads', () => {
     disposePinia(pinia);
     vi.useRealTimers();
     vi.resetAllMocks();
+  });
+
+  it.each([undefined, { page: 1, pageCount: 0 }, { page: 1, pageCount: 1 }])(
+    '#199 clears membership on complete empty results with %j',
+    async pagination => {
+      expect.assertions(7);
+      const store = useListStore();
+      await store.fetchListItems();
+      await store.fetchAll([Favorites]);
+      expect(store.isItemInList(Watchlist.id, 'movie', 17)).toBeTruthy();
+      watchlist.mockResolvedValueOnce({ data: [], pagination });
+      await store.fetchListItems({}, { force: true });
+      expect(visible()).toStrictEqual([]);
+      expect({ member: store.isItemInList(Watchlist.id, 'movie', 17) }).toStrictEqual({ member: false });
+      expect(store.isItemInList(Favorites.id, 'movie', 33)).toBeTruthy();
+      watchlist.mockResolvedValueOnce({ data: page(23).data });
+      await store.fetchListItems({}, { force: true });
+      expect(visible()).toStrictEqual([23]);
+      expect(store.isItemInList(Watchlist.id, 'movie', 23)).toBeTruthy();
+      user.value = 'second';
+      expect(store.isItemInList(Watchlist.id, 'movie', 23)).toBeUndefined();
+    },
+  );
+
+  it('#199 waits for a verified last page before confirming absence after rows move', async () => {
+    expect.assertions(10);
+    const store = useListStore();
+    const member = (id: number) => store.isItemInList(Watchlist.id, 'movie', id);
+    watchlist
+      .mockResolvedValueOnce({ data: [...page(41).data, ...page(42).data] })
+      .mockResolvedValueOnce(page(43))
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(page(41, 2));
+    await store.fetchListItems();
+    expect(member(42)).toBeTruthy();
+    await store.fetchListItems({}, { force: true });
+    expect(visible()).toStrictEqual([43]);
+    expect(member(42)).toBeUndefined();
+    expect(member(43)).toBeTruthy();
+    await store.refreshList({ page: 2 });
+    expect(visible()).toStrictEqual([43]);
+    expect(member(41)).toBeUndefined();
+    await store.fetchListItems({ page: 2 });
+    expect(visible()).toStrictEqual([43, 41]);
+    expect(member(41)).toBeTruthy();
+    expect(member(43)).toBeTruthy();
+    expect({ member: member(42) }).toStrictEqual({ member: false });
+  });
+
+  it('#199 indexes the selected media type independently of the row and parent IDs', async () => {
+    expect.assertions(5);
+    const store = useListStore();
+    const show = { ids: { trakt: 40 } };
+    watchlist.mockResolvedValueOnce({
+      data: [
+        { type: 'episode', id: 41, episode: { ids: { trakt: 43 } }, show },
+        { type: 'season', id: 42, season: { ids: { trakt: 44 } }, show },
+        { type: 'person', id: 100, person: { ids: { trakt: 43 } } },
+      ],
+    });
+    await store.fetchListItems();
+    expect(store.isItemInList(Watchlist.id, 'episode', 43)).toBeTruthy();
+    expect(store.isItemInList(Watchlist.id, 'season', '44')).toBeTruthy();
+    expect({ member: store.isItemInList(Watchlist.id, 'show', 40) }).toStrictEqual({ member: false });
+    expect({ member: store.isItemInList(Watchlist.id, 'movie', 43) }).toStrictEqual({ member: false });
+    expect({ member: store.isItemInList(Watchlist.id, 'episode', 41) }).toStrictEqual({ member: false });
+  });
+
+  it.each(['partial', 'complete'] as const)('#199 discards an older %s panel after a confirmed refresh', async coverage => {
+    expect.assertions(4);
+    const store = useListStore();
+    const stale = Promise.withResolvers<unknown>();
+    watchlist.mockReturnValueOnce(stale.promise).mockResolvedValueOnce({ data: page(42).data });
+    const old = store.fetchAll([Watchlist], { limit: 500 });
+    await store.fetchListItems({}, { force: true });
+    stale.resolve(coverage === 'complete' ? { data: page(17).data } : page(17));
+    await old;
+    expect(visible()).toStrictEqual([42]);
+    expect({ member: store.isItemInList(Watchlist.id, 'movie', 17) }).toStrictEqual({ member: false });
+    expect(store.isItemInList(Watchlist.id, 'movie', 42)).toBeTruthy();
+    expect(store.isListLoading(Watchlist.id).value).toBeFalsy();
+  });
+
+  it('#199 keeps confirmed membership while offline or after a truncated response', async () => {
+    expect.assertions(6);
+    const store = useListStore();
+    watchlist
+      .mockResolvedValueOnce({ data: page(17).data })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ data: [], pagination: { page: 1, pageCount: 1, itemCount: 1 } });
+    await store.fetchListItems();
+    await expect(store.refreshList({}, { force: true })).resolves.toBeFalsy();
+    expect(visible()).toStrictEqual([17]);
+    expect(store.isItemInList(Watchlist.id, 'movie', 17)).toBeTruthy();
+    await expect(store.refreshList({}, { force: true })).resolves.toBeFalsy();
+    expect(visible()).toStrictEqual([17]);
+    expect(store.isItemInList(Watchlist.id, 'movie', 17)).toBeTruthy();
+  });
+
+  it('#199 cannot infer absence from an isolated last page in a panel', async () => {
+    expect.assertions(3);
+    const store = useListStore();
+    watchlist.mockResolvedValueOnce(page(24, 2));
+    await store.fetchAll([Watchlist], { page: 2 });
+    expect(store.isItemInList(Watchlist.id, 'movie', 24)).toBeTruthy();
+    expect(store.isItemInList(Watchlist.id, 'movie', 17)).toBeUndefined();
+    expect(visible()).toStrictEqual([]);
+  });
+
+  it('#199 keeps the visible list and action in sync when a panel confirms an external removal', async () => {
+    expect.assertions(7);
+    const store = useListStore();
+    const item = { id: 54, index: 0, key: 'movie-17', type: 'movie', meta: { ids: { movie: { trakt: 17 } }, source: { id: 54 } } } as const;
+    const wrapper = mount(ListButtonList, { props: { item, list: Watchlist, disableFetch: true } });
+    try {
+      await store.fetchListItems();
+      expect(wrapper.text()).toBe('remove');
+      watchlist.mockResolvedValueOnce({ data: [], pagination: { page: 1, pageCount: 0 } });
+      await store.fetchAll([Watchlist], { limit: 500 }, true);
+      expect(visible()).toStrictEqual([]);
+      expect(wrapper.text()).toBe(Watchlist.name);
+      expect({ member: store.isItemInList(Watchlist.id, 'movie', 17) }).toStrictEqual({ member: false });
+      await expect(store.fetchListItems({ page: 2 })).resolves.toBeFalsy();
+      expect(watchlist).toHaveBeenCalledTimes(2);
+      expect(store.pagination.pageCount).toBe(0);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it.each([1, 2])('#199 uses a complete panel snapshot while visible page %i is pending', async number => {
+    expect.assertions(6);
+    const store = useListStore();
+    await store.fetchListItems();
+    const stale = Promise.withResolvers<unknown>();
+    watchlist.mockReturnValueOnce(stale.promise).mockResolvedValueOnce({ data: page(33).data, pagination: { page: 1, pageCount: 1 } });
+    const earlier = store.fetchListItems({ page: number });
+    await store.fetchAll([Watchlist], { limit: 500 });
+    expect(visible()).toStrictEqual([33]);
+    expect(store.listLoading).toBeFalsy();
+    stale.resolve(page(17, number));
+    await earlier;
+    expect(visible()).toStrictEqual([33]);
+    expect(store.pagination.pageCount).toBe(1);
+    expect(store.isItemInList(Watchlist.id, 'movie', 33)).toBeTruthy();
+    expect({ member: store.isItemInList(Watchlist.id, 'movie', 17) }).toStrictEqual({ member: false });
+  });
+
+  it('#199 preserves visible page two membership through a partial panel lookup', async () => {
+    expect.assertions(7);
+    const store = useListStore();
+    const partial = (id: number, number: number) => ({ ...page(id, number), pagination: { page: number, pageCount: 3 } });
+    watchlist
+      .mockResolvedValueOnce(partial(16, 1))
+      .mockResolvedValueOnce(partial(17, 2))
+      .mockResolvedValueOnce(page(18))
+      .mockResolvedValueOnce(partial(19, 3));
+    await store.fetchListItems({}, { force: true });
+    await store.fetchListItems({ page: 2 });
+    await store.fetchAll([Watchlist], { limit: 500 });
+    expect(visible()).toStrictEqual([16, 17]);
+    expect(store.isItemInList(Watchlist.id, 'movie', 17)).toBeTruthy();
+    expect(store.isItemInList(Watchlist.id, 'movie', 18)).toBeTruthy();
+    await store.fetchListItems({ page: 3 });
+    expect(visible()).toStrictEqual([16, 17, 19]);
+    expect(watchlist.mock.calls[2][1]).toBeTruthy();
+    expect(watchlist.mock.calls[3][1]).toBeTruthy();
+    expect({ member: store.isItemInList(Watchlist.id, 'movie', 18) }).toStrictEqual({ member: false });
+  });
+
+  it.each(['same view', 'reselected'] as const)('#199 bypasses an older page size on %s after a panel refresh', async path => {
+    expect.assertions(5);
+    const store = useListStore();
+    const cached = { data: page(17).data };
+    const latest = { data: [], pagination: { page: 1, pageCount: 0 } };
+    watchlist
+      .mockResolvedValueOnce(cached)
+      .mockResolvedValueOnce(latest)
+      .mockImplementationOnce((_query: unknown, force: boolean) => Promise.resolve(force ? latest : cached));
+    await store.fetchListItems();
+    expect(visible()).toStrictEqual([17]);
+    await store.fetchAll([Watchlist], { limit: 500 }, true);
+    expect(visible()).toStrictEqual([]);
+    const intermediate = { 'same view': () => Promise.resolve(), reselected: () => store.fetchListItems({ list: Favorites }) };
+    await intermediate[path]();
+    await store.fetchListItems();
+    expect(watchlist.mock.calls[2][1]).toBeTruthy();
+    expect(visible()).toStrictEqual([]);
+    expect({ member: store.isItemInList(Watchlist.id, 'movie', 17) }).toStrictEqual({ member: false });
+  });
+
+  it('#199 keeps newer partial evidence when a complete route read resolves last', async () => {
+    expect.assertions(6);
+    const store = useListStore();
+    const stale = Promise.withResolvers<unknown>();
+    watchlist.mockReturnValueOnce(stale.promise).mockResolvedValueOnce(page(33));
+    const earlier = store.fetchListItems();
+    await store.fetchAll([Watchlist], { limit: 500 }, true);
+    expect(store.isItemInList(Watchlist.id, 'movie', 33)).toBeTruthy();
+    stale.resolve({ data: page(17).data });
+    await earlier;
+    expect(visible()).toStrictEqual([17]);
+    expect(store.isItemInList(Watchlist.id, 'movie', 33)).toBeTruthy();
+    expect(store.isItemInList(Watchlist.id, 'movie', 17)).toBeTruthy();
+    expect(store.isItemInList(Watchlist.id, 'movie', 44)).toBeUndefined();
+    expect(store.listLoading).toBeFalsy();
   });
 
   it.each(['return', 'same user', 'new user'] as const)('#197 reloads the active route on %s and clears buffered rows under a panel', async phase => {
