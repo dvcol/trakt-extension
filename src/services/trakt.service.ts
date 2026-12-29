@@ -99,7 +99,7 @@ function readOptions(options: Pick<RequestInit, 'cache'> = {}) {
   return { ...options, [MANAGED_READ]: true };
 }
 
-type SnapshotResponse = Pick<Response, 'json' | 'text' | 'status'> & { pagination?: unknown };
+type SnapshotResponse = Pick<Response, 'json' | 'text' | 'status' | 'headers'> & { pagination?: unknown };
 type SnapshotRequest = (options: ReturnType<typeof readOptions>) => CancellablePromise<SnapshotResponse>;
 type DecodeBody = (response: SnapshotResponse) => Promise<unknown>;
 type SnapshotOptions = {
@@ -111,6 +111,7 @@ type PersonalRead<Value extends object> = {
   source: keyof ProfileClients['snapshots'];
   snapshots?: ProfileSnapshots;
   query: object;
+  listPageNumber?: number;
   schema: ZodType<Value>;
   signal?: AbortSignal;
   request: (client: TraktClient, options: ReturnType<typeof readOptions>) => ReturnType<SnapshotRequest>;
@@ -138,7 +139,18 @@ async function loadSnapshot(createRequest: SnapshotRequest, signal: AbortSignal,
   try {
     const response = await request;
     const data: unknown = await (decode ? decode(response) : response.json());
-    return { data, pagination: response.pagination };
+    const { pagination } = response;
+    /** A missing count header becomes zero in v1 when other pagination headers exist. */
+    if (
+      pagination &&
+      typeof pagination === 'object' &&
+      'itemCount' in pagination &&
+      pagination.itemCount === 0 &&
+      !response.headers.has('X-Pagination-Item-Count')
+    ) {
+      return { data, pagination: { ...pagination, itemCount: undefined } };
+    }
+    return { data, pagination };
   } finally {
     signal.removeEventListener('abort', cancel);
   }
@@ -250,6 +262,7 @@ export class TraktService {
     source,
     snapshots,
     query,
+    listPageNumber,
     request,
     schema,
     force,
@@ -260,11 +273,14 @@ export class TraktService {
     const session = useAuthSettingsStore();
     if (!session.isAuthenticated || !session.auth?.trakt) throw new ProfileChanged();
     const read = snapshotRead(profile, options => request(profile.trakt, options));
+    const listKey = JSON.stringify({ ...query, pagination: undefined });
+    const pages = listPageNumber === undefined ? undefined : { key: listKey, first: listPageNumber === 1 };
     return readWithDeadline(
       signal =>
         (snapshots ?? profile.snapshots[source]).read({
           ...read,
           signal,
+          pages,
           key: JSON.stringify(query),
           force,
           retention,
@@ -471,6 +487,7 @@ export class TraktService {
     return TraktService.readPersonal({
       source: 'watchlist',
       query: input,
+      listPageNumber: input.pagination?.page ?? 1,
       schema: listPage.refine(matchesMedia(input.type)).refine(matchesListPage(input.pagination)),
       signal,
       force,
@@ -483,6 +500,7 @@ export class TraktService {
     return TraktService.readPersonal({
       source: 'favorites',
       query: input,
+      listPageNumber: input.pagination?.page ?? 1,
       schema: listPage.refine(matchesMedia(input.type)).refine(matchesListPage(input.pagination)),
       signal,
       force,
@@ -495,6 +513,7 @@ export class TraktService {
     return TraktService.readPersonal({
       source: 'collection',
       query: input,
+      listPageNumber: input.pagination?.page ?? 1,
       schema: collectionPage.refine(matchesMedia(input.type)).refine(matchesListPage(input.pagination)),
       signal,
       force,
@@ -518,6 +537,7 @@ export class TraktService {
     return TraktService.readPersonal({
       source: 'listItems',
       query: input,
+      listPageNumber: input.pagination?.page ?? 1,
       schema: listPage.refine(matchesMedia(input.type)).refine(matchesListPage(input.pagination)),
       signal,
       force,
