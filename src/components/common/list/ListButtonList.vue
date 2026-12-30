@@ -80,6 +80,8 @@ const isLoading = computed(() => {
   });
 });
 
+const unavailable = computed(() => isListUnavailable(list.value));
+
 const checked = computed(() => {
   if (!isListItemType(item.value.type)) return false;
   const id = item.value.meta?.ids?.[item.value.type]?.trakt;
@@ -93,7 +95,7 @@ const label = computed(() => {
 });
 
 const onClick = () => {
-  if (disabled.value || isLoading.value || isListUnavailable(list.value)) return;
+  if (disabled.value || isLoading.value || unavailable.value) return;
   if (!isListItemType(item.value.type)) return;
   const trakt = item.value?.meta?.ids?.[item.value.type]?.trakt;
   if (!trakt) return;
@@ -122,10 +124,14 @@ watch(disabled, (_disabled, _previous, cleanup) => {
 
 <template>
   <ListButton
-    :disabled="disabled || isListUnavailable(list)"
+    :disabled="disabled || unavailable"
     :loading="isLoading"
     :colored="checked"
-    :button-props="{ type: 'warning', ...buttonProps }"
+    :button-props="{
+      type: 'warning',
+      ...buttonProps,
+      disabled: unavailable || buttonProps?.disabled,
+    }"
     :icon-props="{ component: checked ? IconRestore : IconList, ...iconProps }"
     @on-click="onClick"
   >

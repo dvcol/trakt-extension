@@ -320,29 +320,48 @@ export function useListPages({ activeList, pageSize, record, denied, memberships
     }
   }
 
-  // Panel reads and visible rows share the same membership. Recheck each affected owner once, including a pending first read.
+  /** A panel and the visible page share membership. Refresh each affected owner once, including a pending first read. */
+  function refreshMemberships({
+    affected,
+    cleared,
+    stale,
+  }: {
+    affected: (list: ListEntity) => boolean;
+    cleared?: Promise<unknown>;
+    stale?: (list: ListEntity) => void;
+  }) {
+    if (disposed || !isAuthenticated.value) return;
+    const loaded = new Map<string, MembershipQuery>();
+    memberships.forEach(known => loaded.set(listIdentity(known.list), known));
+    pending.forEach(({ request }) => {
+      if (request.controller.signal.aborted) return;
+      const previous = loaded.get(request.identity);
+      if (!previous?.limit || request.limit > previous.limit) loaded.set(request.identity, request);
+    });
+    loaded.forEach(({ list, limit }, identity) => {
+      if (!affected(list)) return;
+      stale?.(list);
+      cancelReads(identity);
+      const options = { force: true, cleared };
+      if (selection?.identity === identity) {
+        selection.stale = true;
+        // A peer edit must repair the visible page and its retry, even after a wider panel lookup.
+        if (stale || !limit || limit <= selection.limit) return refreshList({ list, limit: selection.limit }, options);
+      }
+      return refreshList({ list, limit }, { ...options, updateState: false });
+    });
+  }
+
   watch(
     () => activity.listChanges,
     changes => {
-      if (!changes || disposed || !isAuthenticated.value) return;
-      const loaded = new Map<string, MembershipQuery>();
-      memberships.forEach(known => loaded.set(listIdentity(known.list), known));
-      pending.forEach(({ request }) => {
-        if (request.controller.signal.aborted) return;
-        const previous = loaded.get(request.identity);
-        if (!previous?.limit || request.limit > previous.limit) loaded.set(request.identity, request);
-      });
-      loaded.forEach(({ list, limit }, identity) => {
-        if (list.type === ListType.Watchlist || list.type === ListType.Favorites) {
-          if (!changes[list.type]) return;
-        } else if (!changes.lists || !isNamedList(list)) return;
-        cancelReads(identity);
-        const options = { force: true, cleared: changes.cleared };
-        if (selection?.identity === identity) {
-          selection.stale = true;
-          if (!limit || limit <= selection.limit) return refreshList({ list, limit: selection.limit }, options);
-        }
-        return refreshList({ list, limit }, { ...options, updateState: false });
+      if (!changes) return;
+      refreshMemberships({
+        cleared: changes.cleared,
+        affected(list) {
+          if (list.type === ListType.Watchlist || list.type === ListType.Favorites) return changes[list.type];
+          return changes.lists && isNamedList(list);
+        },
       });
     },
     { flush: 'sync' },
@@ -384,6 +403,7 @@ export function useListPages({ activeList, pageSize, record, denied, memberships
     fetchAll,
     refreshList,
     retryList,
+    refreshMemberships,
     reconcileEdit,
     forget,
     reset,

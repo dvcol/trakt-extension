@@ -13,6 +13,7 @@ import { removalOutcome } from '~/models/history-removal.model';
 import { MOVIE, deferred } from '~/regression/fixtures';
 import { ErrorService } from '~/services/error.service';
 import { NotificationService } from '~/services/notification.service';
+import { stubProfileEdits } from '~/services/trakt/profile-edits.mock';
 import { ProfileSnapshots, SnapshotInvalidated } from '~/services/trakt/profile-snapshots';
 import { TraktService } from '~/services/trakt.service';
 import { useHistoryRemoval } from '~/stores/composable/use-history-removal';
@@ -132,24 +133,13 @@ describe('single-viewing removal', () => {
   });
 
   it('notifies the initiating account even if its History cache cannot be cleared', async () => {
-    expect.assertions(5);
-    const opened = vi.fn();
-    const sent = vi.fn();
-    const closed = vi.fn();
-    class Channel {
-      constructor(name: string) {
-        opened(name);
-      }
-      postMessage = sent;
-      close = closed;
-    }
-    vi.stubGlobal('BroadcastChannel', Channel);
+    expect.assertions(4);
+    const peer = stubProfileEdits();
     vi.spyOn(ProfileSnapshots.prototype, 'clear').mockRejectedValueOnce(new Error('Unavailable storage'));
     transport.mockResolvedValueOnce(success());
     await expect(remove()).resolves.toStrictEqual(receipt);
-    expect(opened).toHaveBeenCalledWith('trakt-extension.history.production.first');
-    expect(sent).toHaveBeenCalledExactlyOnceWith(expect.any(String));
-    expect(closed).toHaveBeenCalledTimes(1);
+    expect(peer.messages).toStrictEqual([{ name: 'trakt-extension.edits.production.first', data: { sender: expect.any(String), key: 'history' } }]);
+    expect(peer.channels.size).toBe(0);
     expect(transport).toHaveBeenCalledTimes(1);
   });
 
