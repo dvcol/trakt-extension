@@ -145,6 +145,8 @@ export type ListScrollItem<T extends Record<string, any> = ListScrollItemMeta> =
   date?: {
     previous?: Date;
     current: Date;
+    /** The day shown before a time zone change can differ from the current local date. */
+    day?: string;
     next?: Date;
     sameDayAsPrevious?: boolean;
     sameDayAsNext?: boolean;
