@@ -63,7 +63,7 @@ const { reverse } = defineProps({
   },
 });
 
-const { fetchSearchResults, addToHistory, recordBlur } = useSearchStore();
+const { refreshSearch, addToHistory, recordBlur } = useSearchStore();
 const { search, types, query, pageSize, loading, history, selectionVersion } =
   useSearchStoreRefs();
 
@@ -243,10 +243,7 @@ async function submit(value: string) {
   const changed = commit(value);
   if (value.trim().length < minSearchLength) return;
   // A changed query already starts a read in the store. A repeated submission is a deliberate retry.
-  await Promise.all([
-    saveEdit(value),
-    changed ? undefined : fetchSearchResults().catch(() => false),
-  ]);
+  await Promise.all([saveEdit(value), changed ? undefined : refreshSearch()]);
 }
 
 const searchInput = computed(() => {
