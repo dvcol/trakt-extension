@@ -17,6 +17,25 @@ type Version = { revision: string; refresh?: string };
 type Page = { data: unknown[]; version?: Version };
 type Load = (signal: AbortSignal) => Promise<unknown[]>;
 
+/** The shared cache was cleared while this view still had an active request. */
+export class CalendarRevisionChanged extends DOMException {
+  constructor() {
+    super('Calendar revision changed', 'AbortError');
+  }
+}
+
+/** Bind the shows, movies and successive intervals of one attempt to the same cache revision. */
+export class CalendarRevision {
+  private value?: string;
+
+  accept(revision: string) {
+    this.value ??= revision;
+    if (this.value !== revision) throw new CalendarRevisionChanged();
+  }
+}
+
+export type CalendarReadOptions = { force?: boolean; revision?: CalendarRevision };
+
 /** Never turn a malformed page into a persistent empty day. The UI can still show its valid neighbors. */
 function usable(feed: CalendarFeed, value: unknown): value is unknown[] {
   if (!Array.isArray(value)) return false;
@@ -63,13 +82,20 @@ export class CalendarCache {
     if (next === this.generation) this.invalidated = false;
   }
 
-  read(feed: CalendarFeed, query: CalendarQuery, variant: CalendarVariant | undefined, load: Load, force = false) {
+  read(
+    feed: CalendarFeed,
+    query: CalendarQuery,
+    variant: CalendarVariant | undefined,
+    load: Load,
+    { force = false, revision }: CalendarReadOptions = {},
+  ) {
     const key = prefix + JSON.stringify([feed, variant, query.start_date, query.days, query.extended]);
     return readWithDeadline(
       async signal => {
         const page = await readProfile(this.owner, () => this.lookup(key, feed, load, signal, force));
         const { version } = page;
         if (version) {
+          revision?.accept(version.revision);
           // Another view can evict during the final ownership check, even on a cache hit.
           const current = await this.storage(signal, () => this.current(key, version));
           if (current === false) throw new DOMException('Calendar invalidated', 'AbortError');
@@ -86,14 +112,14 @@ export class CalendarCache {
     try {
       return await readWithDeadline(signal => withStorageLock(this.lock, () => operation(signal), signal), lifetime, storageTimeout);
     } catch (error) {
-      if (error instanceof ProfileChanged) throw error;
+      if (error instanceof ProfileChanged || error instanceof CalendarRevisionChanged) throw error;
       if (lifetime.aborted) throw new DOMException('Calendar cancelled', 'AbortError');
       return undefined;
     }
   }
 
   private async current(key: string, version: Version) {
-    if ((await this.store.get(revisionKey))?.value !== version.revision) return false;
+    if ((await this.store.get(revisionKey))?.value !== version.revision) throw new CalendarRevisionChanged();
     return (await this.store.get(`meta:${key}`))?.value === version.refresh;
   }
 

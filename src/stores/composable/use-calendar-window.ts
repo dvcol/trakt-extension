@@ -6,6 +6,7 @@ import { useCalendarSelection } from './use-calendar-selection';
 import { dayKey } from '~/models/calendar-day.model';
 import { ErrorService } from '~/services/error.service';
 import { Logger } from '~/services/logger.service';
+import { CalendarRevision, CalendarRevisionChanged } from '~/services/trakt/calendar-cache';
 import { type CalendarItem, getEmptyWeeks, spaceDate } from '~/stores/composable/use-calendar';
 import { readWithDeadline } from '~/utils/read-deadline';
 import { ErrorCount, type ErrorDictionary } from '~/utils/retry.utils';
@@ -14,7 +15,7 @@ import { clearProxy } from '~/utils/vue.utils';
 
 type CalendarEdge = 'start' | 'end';
 type CalendarDirection = CalendarEdge | 'reload';
-type Interval = { startDate: Date; endDate: Date; days: number };
+type Interval = { startDate: Date; endDate: Date; days: number; revision?: CalendarRevision };
 type Page = { start: Date; end: Date; rows: CalendarItem[] };
 type Options = {
   source: 'calendar' | 'releases';
@@ -114,15 +115,17 @@ function useCalendarWindow({ source, weeks, read, canRead }: Options) {
     const timer = setTimeout(() => {
       if (!signal.aborted) delayed.value = true;
     }, defaultDebounceLoadingDelay);
-    const next: Page[] = [];
     const length = days.value;
     let key: string = mode;
-    try {
+    /** Each attempt owns all its intervals. Never mix pages from before and after a clear. */
+    const readPages = async () => {
+      const next: Page[] = [];
+      const revision = source === 'calendar' ? new CalendarRevision() : undefined;
       for (let index = 0; index < requests.length; index += 1) {
         const startDate = requests[index];
         if (signal.aborted) return;
         const end = midnight(DateUtils.next(length, startDate));
-        const range = { startDate, endDate: DateUtils.previous(1, end), days: length };
+        const range = { startDate, endDate: DateUtils.previous(1, end), days: length, revision };
         key = dayKey(startDate);
         if (startDate.getFullYear() < 0 || end.getFullYear() > 9999) throw new RangeError('Calendar page out of range');
         const retry = !!errors[key];
@@ -131,7 +134,15 @@ function useCalendarWindow({ source, weeks, read, canRead }: Options) {
         if (signal.aborted) return;
         next.push({ start: startDate, end, rows: spaceDate(data, range) });
       }
-      if (signal.aborted) return;
+      return next;
+    };
+
+    try {
+      const next = await readPages().catch((error: unknown) => {
+        if (signal.aborted || !(error instanceof CalendarRevisionChanged)) throw error;
+        return readPages();
+      });
+      if (!next || signal.aborted) return;
       delayed.value = false;
       if (mode === 'start') pages.value = [...next, ...pages.value];
       else if (mode === 'end') pages.value = [...pages.value, ...next];
