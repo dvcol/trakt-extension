@@ -265,6 +265,68 @@ describe('calendar windows', () => {
     }
   });
 
+  it.each(['date', 'region', 'type', 'retained row'])('#519 discards a lookup from the previous release window (%s)', async change => {
+    expect.assertions(6);
+    const store = useReleasesStore();
+    await store.restoreState();
+    await store.fetchRegions();
+    const pending = Promise.withResolvers<number>();
+    lookupMovie.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(52);
+    const wrapper = mount(ReleasesComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      const surface = wrapper.getComponent({ name: 'ListSurface' });
+      const replacement = Promise.withResolvers<ReturnType<typeof page>>();
+      releases.mockReturnValue(replacement.promise);
+      const select = (id: number) => surface.vm.$emit('on-item-click', { item: { id } });
+      if (change !== 'retained row') select(42);
+      if (change === 'date' || change === 'retained row') store.clearState(new Date(2026, 11, 12));
+      if (change === 'region') {
+        store.region = 'JP';
+        store.region = 'FR';
+      }
+      if (change === 'type') store.releaseType = TmdbMovieReleaseType.Digital;
+      await vi.advanceTimersByTimeAsync(1);
+      expect(store.loading).toBeTruthy();
+      if (change === 'retained row') select(42);
+      replacement.resolve(page(1, 1, [{ ...film, id: 43 }]));
+      await vi.advanceTimersByTimeAsync(1);
+      expect(store.releases.some(row => row.id === 43)).toBeTruthy();
+      expect(lookupMovie.mock.calls[0][2].aborted).toBeTruthy();
+      if (change === 'type') pending.reject(new Error('late response'));
+      else pending.resolve(51);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(onItemClick).not.toHaveBeenCalled();
+      expect(notify).not.toHaveBeenCalled();
+      select(43);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(onItemClick).toHaveBeenCalledExactlyOnceWith({ item: { id: 43 }, id: 52, force: undefined });
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('#519 keeps the selected release while loading more dates', async () => {
+    expect.assertions(3);
+    const store = useReleasesStore();
+    await store.restoreState();
+    const pending = Promise.withResolvers<number>();
+    lookupMovie.mockReturnValueOnce(pending.promise);
+    const wrapper = mount(ReleasesComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      wrapper.getComponent({ name: 'ListSurface' }).vm.$emit('on-item-click', { item: { id: 42 } });
+      await store.fetchReleases('end');
+      expect(store.releases).toHaveLength(28);
+      expect(lookupMovie.mock.calls[0][2].aborted).toBeFalsy();
+      pending.resolve(51);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(onItemClick).toHaveBeenCalledExactlyOnceWith({ item: { id: 42 }, id: 51, force: undefined });
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
   it.each(['regions', 'page'])('offers a Releases retry after an unavailable %s response', async failure => {
     expect.assertions(7);
     const store = useReleasesStore();
