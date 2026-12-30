@@ -1,20 +1,16 @@
-import { TraktClient } from '@dvcol/trakt-http-client';
-import { TraktApiResponseError } from '@dvcol/trakt-http-client/models';
+import { OAuthError, refreshTraktGrant } from '@dvcol/trakt-v2';
 
-import { expired, providerLifetime, SignInRequired, validToken, withSessionTimeout } from './grant-store';
+import { expired, providerLifetime, SignInRequired, withSessionTimeout } from './grant-store';
 
-import type { TraktAuthentication } from '@dvcol/trakt-http-client/models';
-import type { TraktGrant } from '@dvcol/trakt-v2';
+import type { TraktGrant, TraktRenewal } from '@dvcol/trakt-v2';
 
 import { traktClientSettings } from '~/settings/trakt.api';
 
-/** Only accept provider grants with a valid clock and both tokens. */
-function parseGrant(body: TraktAuthentication | TraktGrant) {
+/** Keep provider seconds and the local millisecond clock consistent for saved sessions. */
+function parseGrant(body: TraktRenewal) {
   const clock = providerLifetime(body);
-  if (!clock || !validToken(body?.access_token) || !validToken(body.refresh_token)) throw new Error('Invalid Trakt token response');
-
-  const { access_token, refresh_token, created_at, expires_in, scope, token_type } = body;
-  const grant = { access_token, refresh_token, created_at, expires_in, scope, token_type, ...clock };
+  if (!clock) throw new Error('Invalid Trakt token response');
+  const grant = { ...body, ...clock };
   if (expired(grant)) throw new Error('Invalid Trakt token lifetime');
   return grant;
 }
@@ -39,21 +35,24 @@ function loginOptions() {
   };
 }
 
-async function renewToken(refresh_token: string) {
-  const { client_id, client_secret, redirect_uri } = traktClientSettings;
-  const { token } = new TraktClient({ ...traktClientSettings }).authentication.oAuth;
-  const request = token.refresh({ client_id, client_secret, redirect_uri, refresh_token, grant_type: 'refresh_token' });
+/** Bound the account exchange separately from callers that can stop waiting for it. */
+async function renewToken(refreshToken: string) {
+  const controller = new AbortController();
+  const request = refreshTraktGrant({
+    clientId: traktClientSettings.client_id,
+    redirectUri: traktClientSettings.redirect_uri,
+    refreshToken,
+    signal: controller.signal,
+  });
 
-  const response = Promise.resolve(request)
-    .then(async result => parseGrant(await result.json()))
-    .catch(async (error: unknown) => {
-      if (error instanceof TraktApiResponseError && [400, 401].includes(error.response.status)) {
-        const body: unknown = await error.response.json().catch(() => undefined);
-        if (body && typeof body === 'object' && 'error' in body && body.error === 'invalid_grant') throw new SignInRequired();
-      }
-      throw error;
-    });
-  return withSessionTimeout(response, () => request.cancel());
+  try {
+    return parseGrant(await withSessionTimeout(request, () => controller.abort()));
+  } catch (error) {
+    if (error instanceof OAuthError && [400, 401].includes(error.status) && error.message === 'invalid_grant') {
+      throw new SignInRequired('Trakt rejected the saved session', { cause: error });
+    }
+    throw error;
+  }
 }
 
 export { loginOptions, renewToken };
