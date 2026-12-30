@@ -1578,12 +1578,14 @@ describe('calendar windows', () => {
     });
 
     it.each([
-      ['start', false],
-      ['end', false],
-      ['start', true],
-      ['end', true],
-    ] as const)('follows a pending %s reversal exactly once after failure=%s', async (first, failed) => {
+      ['start', false, 145, 1200],
+      ['end', false, 145, 1200],
+      ['start', true, 145, 1200],
+      ['end', true, 145, 1200],
+      ['start', false, 130, 1108],
+    ] as const)('follows a pending %s reversal exactly once after failure=%s at %i px per row', async (first, failed, size, bottom) => {
       expect.assertions(6);
+      sizes.itemSize = size;
       const { wrapper, store, rows, reads } = await mountWindow();
       try {
         await vi.advanceTimersByTimeAsync(1);
@@ -1592,11 +1594,11 @@ describe('calendar windows', () => {
         const other = first === 'start' ? 'end' : 'start';
         const near = first === 'start' ? '2026-12-06' : '2027-01-03';
         const far = first === 'start' ? '2027-01-03' : '2026-12-06';
-        viewport.scrollTop = first === 'start' ? 0 : 1200;
+        viewport.scrollTop = first === 'start' ? 0 : bottom;
         scrollTo.mockClear();
         surface.vm.$emit(first === 'start' ? 'onScrollTop' : 'onScrollBottom');
         await vi.advanceTimersByTimeAsync(400);
-        viewport.scrollTop = first === 'start' ? 1200 : 0;
+        viewport.scrollTop = first === 'start' ? bottom : 0;
         surface.vm.$emit('onPendingScroll', other);
         surface.vm.$emit('onPendingScroll', other);
         expect(reads()).toStrictEqual(['2026-12-20', near]);
@@ -1607,7 +1609,7 @@ describe('calendar windows', () => {
         expect(store.failed).toBe(failed ? first : undefined);
         expect(store.loading).toBeFalsy();
         expect(dates(rows())).toStrictEqual(sequence(failed && first === 'start' ? '2026-12-20' : '2026-12-06', failed ? 28 : 42));
-        const firstOffset = first === 'start' ? [1200 + 14 * 145] : [14 * 145];
+        const firstOffset = first === 'start' ? [bottom + 14 * size] : [14 * size];
         expect(offsets()).toStrictEqual(failed && first === 'start' ? [] : firstOffset);
       } finally {
         wrapper.unmount();

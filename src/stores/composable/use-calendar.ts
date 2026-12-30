@@ -59,8 +59,9 @@ export function spaceDate(data: CalendarItem[], { startDate, endDate, days }: { 
 
 type CalendarPosition = {
   row: Pick<ListScrollItem, 'date' | 'key'>;
-  fraction: number;
-  origin?: { target: VirtualListRef; index: number; size: number };
+  offset: number;
+  size: number;
+  origin?: { target: VirtualListRef; index: number };
 };
 
 function anchorIndex(rows: ListScrollItem[], anchor: CalendarPosition['row']) {
@@ -133,7 +134,7 @@ export const useCalendar = ({
     const index = Math.min(rows.length - 1, Math.floor(top / size));
     const row = rows[index];
     if (!row || row.loading) return;
-    return { row: { key: row.key, date: row.date }, fraction: top / size - index, origin: { target, index, size } };
+    return { row: { key: row.key, date: row.date }, offset: top - index * size, size, origin: { target, index } };
   };
 
   let saved: CalendarPosition | undefined;
@@ -141,11 +142,13 @@ export const useCalendar = ({
   const restore = (position?: CalendarPosition) => {
     const target = surface();
     if (!active || !position || !target) return;
-    const { row, fraction, origin } = position;
+    const { row, offset, size, origin } = position;
     if (origin && origin.target !== target) return;
     const index = anchorIndex(list.value, row);
-    if (index < 0 || (index === origin?.index && target.$props.itemSize === origin.size)) return;
-    const top = (index + fraction) * target.$props.itemSize;
+    const height = target.$props.itemSize;
+    if (index < 0 || (index === origin?.index && height === size)) return;
+    // WebKit can truncate a fractional row calculation one pixel below the intended offset.
+    const top = index * height + (height === size ? offset : (offset * height) / size);
     if (top === target.getScrollContainer?.()?.scrollTop) return;
     if (listRef.value?.scrollToAnchor) listRef.value.scrollToAnchor(top);
     else target.scrollTo({ top });
@@ -199,7 +202,7 @@ export const useCalendar = ({
           // A filter with no matches unmounts the list. Keep the occurrence without retaining the old viewport.
           const target = surface();
           const position = target && capture(target, previous);
-          if (position) saved = { row: position.row, fraction: position.fraction };
+          if (position) saved = { row: position.row, offset: position.offset, size: position.size };
           // A pending prepend must capture the viewer's next scroll against the filtered rows.
           if (replacing) {
             replacing.before = rows;
