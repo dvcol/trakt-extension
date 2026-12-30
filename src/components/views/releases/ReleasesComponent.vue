@@ -66,7 +66,8 @@ function cancelLookup() {
   selection = undefined;
 }
 
-watch(currentRoute, cancelLookup, { flush: 'sync' });
+// A new date, region or type changes the center. Old rows stay clickable until replacement finishes.
+watch([currentRoute, center, replacing], cancelLookup, { flush: 'sync' });
 onDeactivated(cancelLookup);
 onScopeDispose(cancelLookup);
 
