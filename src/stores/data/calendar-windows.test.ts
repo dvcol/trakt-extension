@@ -1,3 +1,4 @@
+import { TmdbMovieReleaseType } from '@dvcol/tmdb-http-client/models';
 import { mount } from '@vue/test-utils';
 import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
@@ -2090,8 +2091,95 @@ describe('calendar windows', () => {
     expect(store.failed).toBeUndefined();
   });
 
-  it('prevents a held page from loading the next region or finishing the old region', async () => {
+  it.each([
+    { filter: 'region', itemSize: 130, offset: 910, region: 'JP', release: TmdbMovieReleaseType.Theatrical },
+    { filter: 'type', itemSize: 145, offset: 1015, region: 'FR', release: TmdbMovieReleaseType.Digital },
+  ])('#510 shows the picked day once the new $filter has loaded', async ({ itemSize, offset, region, release }) => {
+    expect.assertions(6);
+    sizes.itemSize = itemSize;
+    const store = useReleasesStore();
+    await store.restoreState();
+    await store.fetchRegions();
+    const picked = new Date(2026, 11, 14);
+    store.clearState(picked, false);
+    const result = page(1, 1, [{ ...film, release_date: '2026-12-14' }]);
+    releases.mockResolvedValue(result);
+    const held = Promise.withResolvers<ReturnType<typeof page>>();
+    const wrapper = mount(ReleasesComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      scrollTo.mockClear();
+      viewport.scrollTop = 0;
+      releases.mockReturnValueOnce(held.promise);
+      store.region = region;
+      store.releaseType = release;
+      await vi.advanceTimersByTimeAsync(400);
+      expect(store.loading).toBeTruthy();
+      expect(offsets()).toStrictEqual([]);
+      held.resolve(result);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(releases).toHaveBeenCalledTimes(2);
+      expect(releases.mock.calls[1][0]).toMatchObject({ region, release: [release], from: new Date(2026, 11, 7) });
+      expect(store.savedCenter).toStrictEqual(picked);
+      expect(offsets()).toStrictEqual([offset]);
+    } finally {
+      held.resolve(result);
+      wrapper.unmount();
+    }
+  });
+
+  it('#510 returns to Today after retrying a failed release type change without pinning the date', async () => {
+    expect.assertions(6);
+    const store = useReleasesStore();
+    await store.restoreState();
+    const wrapper = mount(ReleasesComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      scrollTo.mockClear();
+      releases.mockRejectedValueOnce(new Error('offline'));
+      store.releaseType = TmdbMovieReleaseType.Digital;
+      await vi.advanceTimersByTimeAsync(1);
+      expect(store.failed).toBe('reload');
+      expect(offsets()).toStrictEqual([]);
+      await wrapper.get('[role=alert] button').trigger('click');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(store.failed).toBeUndefined();
+      expect(store.savedCenter).toBeUndefined();
+      expect(releases).toHaveBeenCalledTimes(3);
+      expect(offsets()).toStrictEqual([1015]);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('#510 loads only the latest release filters when the cached route returns', async () => {
     expect.assertions(4);
+    const store = useReleasesStore();
+    await store.restoreState();
+    await store.fetchRegions();
+    const active = ref(true);
+    const wrapper = mount({ setup: () => () => h(KeepAlive, null, { default: () => (active.value ? h(ReleasesComponent) : h('div')) }) });
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      active.value = false;
+      await nextTick();
+      scrollTo.mockClear();
+      store.region = 'JP';
+      store.releaseType = TmdbMovieReleaseType.Digital;
+      await vi.advanceTimersByTimeAsync(1);
+      expect(releases).toHaveBeenCalledTimes(1);
+      active.value = true;
+      await vi.advanceTimersByTimeAsync(1);
+      expect(releases).toHaveBeenCalledTimes(2);
+      expect(releases.mock.calls[1][0]).toMatchObject({ region: 'JP', release: [TmdbMovieReleaseType.Digital] });
+      expect(offsets()).toStrictEqual([1015]);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('prevents a held page from loading the next region or finishing the old region', async () => {
+    expect.assertions(5);
     const store = useReleasesStore();
     await store.restoreState();
     await store.fetchRegions();
@@ -2100,19 +2188,25 @@ describe('calendar windows', () => {
       .mockResolvedValueOnce(page(1, 3))
       .mockReturnValueOnce(held.promise)
       .mockResolvedValueOnce(page(1, 0, []));
-    const first = store.fetchReleases();
-    await vi.advanceTimersByTimeAsync(1);
-    store.region = 'JP';
-    held.resolve(page(2, 3));
-    await first;
-    await vi.advanceTimersByTimeAsync(1);
-    expect(releases.mock.calls.map(([q, p]) => [q.region, p.page])).toStrictEqual([
-      ['FR', 1],
-      ['FR', 2],
-      ['JP', 1],
-    ]);
-    expect(store.releases.some(row => row.id === 42)).toBeFalsy();
-    expect(store.releases).toHaveLength(14);
-    expect(store.loading).toBeFalsy();
+    const wrapper = mount(ReleasesComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      store.region = 'JP';
+      await vi.advanceTimersByTimeAsync(1);
+      held.resolve(page(2, 3));
+      await vi.advanceTimersByTimeAsync(1);
+      expect(releases.mock.calls.map(([q, p]) => [q.region, p.page])).toStrictEqual([
+        ['FR', 1],
+        ['FR', 2],
+        ['JP', 1],
+      ]);
+      expect(store.releases.some(row => row.id === 42)).toBeFalsy();
+      expect(store.releases).toHaveLength(14);
+      expect(store.loading).toBeFalsy();
+      expect(offsets()).toStrictEqual([1015]);
+    } finally {
+      held.resolve(page(2, 3));
+      wrapper.unmount();
+    }
   });
 });
