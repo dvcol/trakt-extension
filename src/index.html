@@ -112,6 +112,21 @@
       </div>
     </wc-trakt-extension>
     <button id="retry-shell" type="button" hidden>Side Trakt couldn’t load. Check your connection and try again.</button>
+    <button id="reload-shell" type="button" hidden>Side Trakt is taking longer than usual. Reload this page.</button>
+    <!-- This must run even when the entry module never arrives. -->
+    <script id="shell-recovery">
+      {
+        const reload = document.getElementById('reload-shell');
+        reload.addEventListener('click', () => window.location.reload());
+        const timer = setTimeout(() => {
+          reload.hidden = false;
+        }, 15_000);
+        customElements.whenDefined('wc-trakt-extension').then(() => {
+          clearTimeout(timer);
+          reload.remove();
+        });
+      }
+    </script>
     <script type="module" src="./views/options/main.ts"></script>
   </body>
 </html>
@@ -136,6 +151,7 @@
     flex-direction: column;
   }
 
+  #reload-shell,
   #retry-shell {
     position: fixed;
     right: 1rem;
@@ -146,6 +162,10 @@
     margin: auto;
     padding: 1rem;
     cursor: pointer;
+  }
+
+  #retry-shell:not([hidden]) + #reload-shell {
+    display: none;
   }
 
   #app-skeleton-container {
