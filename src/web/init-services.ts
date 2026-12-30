@@ -70,7 +70,7 @@ const restoreSettings = async (signal: AbortSignal, auth: ReturnType<typeof useA
 };
 
 const startServices = async (options: DefineOption['view'], signal: AbortSignal) => {
-  await initLocalI18n().promise;
+  await initLocalI18n();
   if (signal.aborted) return;
 
   await useActivityStore().initActivityStore(signal);

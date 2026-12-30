@@ -6,6 +6,8 @@ import { runInNewContext } from 'node:vm';
 import { JSDOM } from 'jsdom';
 import { describe, expect, it, vi } from 'vitest';
 
+import { catalogUrl } from '../../scripts/catalog';
+
 import type { Mock } from 'vitest';
 
 interface CacheEntry {
@@ -89,6 +91,16 @@ describe('built PWA', () => {
     expect(worker.clientsClaim).toHaveBeenCalledExactlyOnceWith();
     expect(worker.createHandlerBoundToURL).toHaveBeenCalledWith('index.html');
     expect(worker.registerRoute).toHaveBeenCalledWith(new NavigationRoute(shellHandler));
+  });
+
+  it('#246 resolves the deployed catalog from every emitted app chunk', async () => {
+    expect.assertions(2);
+    const { entries } = await loadWorker();
+    const base = new URL(scope, 'https://assets.example');
+    const chunks = entries.filter(entry => entry.url.endsWith('.chunk.js'));
+    const urls = chunks.map(entry => catalogUrl('en', new URL(entry.url, base).href).href);
+    expect(chunks.length).toBeGreaterThan(0);
+    expect(new Set(urls)).toStrictEqual(new Set(['https://assets.example/trakt-extension/_locales/en/messages.json']));
   });
 
   it('ships the Workbox runtime referenced by the generated worker', async () => {
