@@ -67,26 +67,30 @@ const {
   refreshList,
 } = useListStore();
 
+const target = computed(() => {
+  const { type, meta } = item.value;
+  if (!isListItemType(type)) return;
+  const id = meta?.ids?.[type]?.trakt;
+  if (!id) return;
+  return { type, id };
+});
+
 const isLoading = computed(() => {
   if (loading.value) return true;
-  if (!isListItemType(item.value.type)) return;
-  const itemId = item.value.meta?.ids?.[item.value.type]?.trakt;
-  if (!itemId) return;
+  if (!target.value) return;
   return isItemListLoading({
     listType: list.value.type,
     listId: listKey(list.value),
-    itemType: item.value.type,
-    itemId,
+    itemType: target.value.type,
+    itemId: target.value.id,
   });
 });
 
-const unavailable = computed(() => isListUnavailable(list.value));
+const unavailable = computed(() => isListUnavailable(list.value, target.value));
 
 const checked = computed(() => {
-  if (!isListItemType(item.value.type)) return false;
-  const id = item.value.meta?.ids?.[item.value.type]?.trakt;
-  if (!id) return false;
-  return isItemInList(listKey(list.value), item.value.type, id);
+  if (!target.value) return false;
+  return isItemInList(listKey(list.value), target.value.type, target.value.id);
 });
 
 const label = computed(() => {
@@ -96,14 +100,12 @@ const label = computed(() => {
 
 const onClick = () => {
   if (disabled.value || isLoading.value || unavailable.value) return;
-  if (!isListItemType(item.value.type)) return;
-  const trakt = item.value?.meta?.ids?.[item.value.type]?.trakt;
-  if (!trakt) return;
+  if (!target.value) return;
 
   const query = {
     list: list.value,
-    itemIds: { trakt },
-    itemType: item.value.type,
+    itemIds: { trakt: target.value.id },
+    itemType: target.value.type,
     remove: checked.value,
   };
   const request = addToOrRemoveFromList(query);

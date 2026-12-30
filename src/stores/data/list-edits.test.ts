@@ -203,6 +203,25 @@ describe('list write confirmation', () => {
     expect(add.watchlist).toHaveBeenCalledTimes(1);
   });
 
+  it.each([false, true])('#486 blocks an omitted member after a peer edit and releases it on account change (remove=%s)', async removing => {
+    expect.assertions(6);
+    const peer = stubProfileEdits();
+    const store = useListStore();
+    await store.initListStore();
+    read.watchlist.mockResolvedValueOnce(page(42)).mockResolvedValueOnce({ ...page(77), pagination: { page: 1, pageCount: 2 } });
+    await store.fetchListItems();
+    peer.publish('watchlist', 'trakt-extension.edits.production.viewer');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(member(42)).toBeUndefined();
+    await store.addToOrRemoveFromList({ ...action, remove: removing });
+    expect(add.watchlist).not.toHaveBeenCalled();
+    expect(remove.watchlist).not.toHaveBeenCalled();
+    expect(store.isListUnavailable(Watchlist, { type: 'movie', id: 42 })).toBeTruthy();
+    expect(store.isListUnavailable(Favorites, { type: 'movie', id: 42 })).toBeFalsy();
+    user.value = 'second';
+    expect(store.isListUnavailable(Watchlist, { type: 'movie', id: 42 })).toBeFalsy();
+  });
+
   it('warns when an opposite pending edit prevents adding the entire selection', async () => {
     expect.assertions(6);
     const held = Promise.withResolvers<unknown>();

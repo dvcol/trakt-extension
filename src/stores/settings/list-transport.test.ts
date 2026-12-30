@@ -8,6 +8,7 @@ import { useAuthSettingsStore } from './auth.store';
 import { DefaultLists, ListType } from '~/models/list.model';
 import { deferred } from '~/regression/fixtures';
 import { ErrorService } from '~/services/error.service';
+import { NotificationService } from '~/services/notification.service';
 import { stubProfileEdits } from '~/services/trakt/profile-edits.mock';
 import { TraktService } from '~/services/trakt.service';
 import { traktClientSettings } from '~/settings/trakt.api';
@@ -21,7 +22,7 @@ const transport = vi.hoisted(() => {
 });
 vi.mock('~/utils/i18n.utils', () => ({ useI18n: () => (key: string) => key }));
 vi.mock('~/services/logger.service', () => ({ Logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
-vi.mock('~/services/notification.service', () => ({ NotificationService: { error: vi.fn() } }));
+vi.mock('~/services/notification.service', () => ({ NotificationService: { error: vi.fn(), message: { warning: vi.fn() } } }));
 vi.mock('~/stores/data/simkl.store', () => ({ useSimklStore: () => ({}) }));
 
 const account = 'first';
@@ -60,6 +61,7 @@ describe('list write receipts', () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
+    vi.mocked(NotificationService.message.warning).mockClear();
     transport.mockReset();
     localStorage.clear();
     ErrorService.clear();
@@ -162,6 +164,62 @@ describe('list write receipts', () => {
     await expect(TraktService.add.list(list, current)).rejects.toMatchObject({ name: 'AbortError' });
     expect(current).toHaveBeenCalledTimes(1);
     expect(transport).not.toHaveBeenCalled();
+  });
+
+  it('#486 sends only resolved targets and applies only confirmed IDs from a mixed receipt', async () => {
+    expect.assertions(7);
+    const apply = vi.fn();
+    const reconcile = vi.fn();
+    const edits = useListEdits({
+      isAuthenticated: ref(true),
+      isListUnavailable: (_list, target) => target?.id === 77,
+      apply,
+      reconcile,
+    });
+    const missing = { ids: { trakt: 103 } };
+    transport.mockResolvedValueOnce(
+      Response.json({ added: { movies: 1 }, existing: { movies: 0 }, not_found: { movies: [missing] } }, { status: 201 }),
+    );
+    const result = await edits.addToOrRemoveFromList({
+      list: DefaultLists.Watchlist,
+      itemType: 'movie',
+      itemIds: [{ trakt: 42 }, { trakt: 77 }, missing.ids],
+    });
+    expect(result).toBe('partial');
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(transport.mock.calls[0][1]?.body))).toStrictEqual({ movies: [...movies, missing] });
+    expect(apply).toHaveBeenCalledExactlyOnceWith(expect.anything(), { status: 'partial', accepted: [{ trakt: 42 }] });
+    expect(reconcile).toHaveBeenCalledExactlyOnceWith(DefaultLists.Watchlist, 'unconfirmed');
+    expect(NotificationService.message.warning).toHaveBeenCalledWith('list_unresolved');
+    expect(NotificationService.message.warning).toHaveBeenCalledWith('list_partial');
+  });
+
+  it('#486 checks every target again after waiting for quota', async () => {
+    expect.assertions(4);
+    transport.mockResolvedValueOnce(Response.json(add)).mockResolvedValueOnce(Response.json({}, { status: 503 }));
+    await submit();
+    let unresolved = false;
+    const apply = vi.fn();
+    const edits = useListEdits({
+      isAuthenticated: ref(true),
+      isListUnavailable: (_list, target) => unresolved && target?.id === 77,
+      apply,
+      reconcile: vi.fn(),
+    });
+    const queued = edits.addToOrRemoveFromList({
+      list: DefaultLists.Watchlist,
+      itemType: 'movie',
+      itemIds: [{ trakt: 42 }, { trakt: 77 }],
+      remove: true,
+    });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(transport).toHaveBeenCalledTimes(1);
+    unresolved = true;
+    await vi.advanceTimersByTimeAsync(1500);
+    await queued;
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(apply).not.toHaveBeenCalled();
+    expect(edits.writingType(ListType.Watchlist)).toBeFalsy();
   });
 
   it('does not send if the initiating grant was replaced in another view', async () => {
