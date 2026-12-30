@@ -257,10 +257,6 @@ export default defineConfig(
     files: ['src/components/AppComponent.vue', 'src/components/icons/IconDownload.vue'],
     rules: { 'vuejs-accessibility/mouse-events-have-key-events': 'warn', 'vuejs-accessibility/no-static-element-interactions': 'warn' },
   },
-  {
-    files: ['src/components/common/list/ListItem.vue'],
-    rules: { 'vuejs-accessibility/mouse-events-have-key-events': 'warn' },
-  },
   { files: ['src/components/common/navbar/NavbarComponent.vue'], rules: { 'vuejs-accessibility/no-static-element-interactions': 'warn' } },
   { files: ['src/components/views/settings/SettingsLinks.vue'], rules: { 'vuejs-accessibility/no-autofocus': 'warn' } },
   {
