@@ -30,6 +30,7 @@ import {
 import {
   canFavorite,
   type ListEntity,
+  type ListTarget,
   listKey,
   listLabel,
   ListType,
@@ -58,6 +59,10 @@ const props = defineProps({
   },
   collectionLoading: {
     type: Boolean,
+    required: false,
+  },
+  listItem: {
+    type: Object as PropType<ListTarget>,
     required: false,
   },
   activeLists: {
@@ -205,7 +210,7 @@ const listOptions = computed(() =>
     .map(list => ({
       label: listLabel(list) ?? i18n(list.name),
       value: listKey(list),
-      disabled: isListUnavailable(list),
+      disabled: isListUnavailable(list, props.listItem),
       icon: getIcon(list),
     })),
 );

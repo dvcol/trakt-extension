@@ -27,6 +27,10 @@
     "message": "Skipped items that already have a pending change. Check them once it finishes.",
     "description": "An overlapping list edit could not submit all selected items."
   },
+  "common__notification__list_unresolved": {
+    "message": "Skipped items whose list membership is unclear. Load more of the list before trying again.",
+    "description": "A partial refresh omitted previously confirmed items."
+  },
   "common__notification__list_partial": {
     "message": "Trakt confirmed only some items. Check the list before trying again.",
     "description": "The provider rejected specific items in the selection."

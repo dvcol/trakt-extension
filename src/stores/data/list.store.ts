@@ -1,7 +1,7 @@
 import { defineStore, storeToRefs } from 'pinia';
 import { computed, onScopeDispose, reactive, ref, watch } from 'vue';
 
-import type { AnyList, AnyListDateTypes, ListEntity, ListItemTypes, ListTypes } from '~/models/list.model';
+import type { AnyList, AnyListDateTypes, ListEntity, ListItemTypes, ListTarget, ListTypes } from '~/models/list.model';
 
 import { ListType, isNamedList, listAddress, listKey } from '~/models/list.model';
 import { PageSize } from '~/models/page-size.model';
@@ -19,6 +19,7 @@ type Membership = {
   list: ListEntity;
   limit?: number;
   entries: Set<string>;
+  unresolved: Set<string>;
   changes: Map<string, boolean>;
   complete: boolean;
 };
@@ -42,8 +43,12 @@ export const useListStore = defineStore(ListStoreConstants.Store, () => {
 
   const unavailable = reactive(new Set<string>());
   const blockActions = (list: ListEntity) => unavailable.add(listKey(list));
-  const isListUnavailable = (list: ListEntity) => unavailable.has(listKey(list));
   const memberships = reactive(new Map<string, Membership>());
+  function isListUnavailable(list: ListEntity, target?: ListTarget) {
+    const key = listKey(list);
+    if (unavailable.has(key)) return true;
+    return !!target && !!memberships.get(key)?.unresolved.has(`${target.type}:${target.id}`);
+  }
   const saveState = async () => storage.local.set(ListStoreConstants.LocalPageSize, pageSize.value);
   const restoreState = async () => {
     const restored = await storage.local.get<number>(ListStoreConstants.LocalPageSize);
@@ -62,13 +67,20 @@ export const useListStore = defineStore(ListStoreConstants.Store, () => {
     record({ list, limit, rows, complete, merge }) {
       if (!isNamedList(list) && list.type !== ListType.Watchlist && list.type !== ListType.Favorites) return;
       const id = listKey(list);
-      // After a peer write the old positives and local receipts are no longer evidence for an unseen item.
+      // An item missing from a replacement page may have moved. Wait for a row or a complete list.
+      const known = memberships.get(id);
       const wasBlocked = unavailable.delete(id);
-      const previous = wasBlocked ? undefined : memberships.get(id);
+      const unresolved = !complete && known ? known.unresolved : new Set<string>();
+      if (!complete && known && (wasBlocked || !merge)) {
+        known.entries.forEach(key => unresolved.add(key));
+        if (wasBlocked) known.changes.forEach((_present, key) => unresolved.add(key));
+      }
+      const previous = wasBlocked ? undefined : known;
       const entries = merge && previous ? previous.entries : new Set<string>();
       /** A page may omit a confirmed change. An observed row or a complete read supersedes it. */
       const changes = !complete && previous ? previous.changes : new Map<string, boolean>();
       const observe = (key: string) => {
+        unresolved.delete(key);
         entries.add(key);
         changes.delete(key);
       };
@@ -78,7 +90,7 @@ export const useListStore = defineStore(ListStoreConstants.Store, () => {
         if (row.type === 'season') observe(`season:${row.season.ids.trakt}`);
         if (row.type === 'show') observe(`show:${row.show.ids.trakt}`);
       });
-      memberships.set(id, { list, limit, entries, changes, complete });
+      memberships.set(id, { list, limit, entries, changes, unresolved, complete });
     },
   });
   const edits = useListEdits({
@@ -91,7 +103,13 @@ export const useListStore = defineStore(ListStoreConstants.Store, () => {
     apply({ list, itemType, remove, targets }, { status, accepted }) {
       if (list.type === ListType.History || list.type === ListType.Collection) return;
       const key = listKey(list);
-      const membership = memberships.get(key) ?? { list, entries: new Set<string>(), changes: new Map<string, boolean>(), complete: false };
+      const membership = memberships.get(key) ?? {
+        list,
+        entries: new Set<string>(),
+        unresolved: new Set<string>(),
+        changes: new Map<string, boolean>(),
+        complete: false,
+      };
       if (status === 'unknown') {
         membership.complete = false;
         targets.forEach(ids => {

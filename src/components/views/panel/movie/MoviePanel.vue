@@ -272,6 +272,7 @@ onMounted(() => {
       :collected-loading="collectionLoading"
       :active-loading="listLoading"
       :active-lists="activeLists"
+      :list-item="{ type: 'movie', id: movieId }"
       :has-release="!!releaseDate"
       :watching="isWatching"
       :watch-progress="progress"
