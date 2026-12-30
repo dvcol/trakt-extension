@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue';
 
 import type { CalendarReadOptions } from '~/services/trakt/calendar-cache';
 
-import { dayKey, releaseDay, validCenter, validWeeks } from '~/models/calendar-day.model';
+import { dayKey, localCalendarWindow, releaseDay, validCenter, validWeeks } from '~/models/calendar-day.model';
 import { parseCalendar, type CalendarQuery, type CalendarEvent } from '~/models/calendar.model';
 import { Logger } from '~/services/logger.service';
 import { TraktService } from '~/services/trakt.service';
@@ -30,7 +30,12 @@ export const fetchCalendarData = async (query: CalendarQuery, options: CalendarR
     TraktService.calendar(query, 'movies', undefined, options),
   ]);
   const { items, skipped } = parseCalendar(shows, movies);
-  if (skipped) Logger.warn('Skipped invalid calendar entries', { count: skipped });
+  if (skipped) {
+    Logger.warn('Skipped invalid calendar entries', { count: skipped });
+    // An airing in the extra UTC hours cannot rescue a damaged local interval.
+    const { first, end } = localCalendarWindow(query.start_date, query.days);
+    if (!items.some(({ date }) => date >= first && date < end)) throw new TypeError('No valid calendar entries');
+  }
   return items;
 };
 
