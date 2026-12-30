@@ -235,8 +235,8 @@ export const useReleasesStore = defineStore(ReleasesStoreConstants.Store, () => 
   /** A changed region or release type replaces the window without discarding the picked day. */
   function updateSelection() {
     reset();
+    coverage.reselect();
     saveState().catch(error => Logger.error('Failed to save release settings', error));
-    fetchReleases().catch(() => Logger.warn('Unable to load releases for the new selection'));
   }
 
   const initReleasesStore = async () => {
