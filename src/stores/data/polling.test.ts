@@ -62,6 +62,30 @@ describe('foreground activity and watching', () => {
     vi.resetAllMocks();
   });
 
+  it('#477 applies current responses and ignores cancelled reads without throwIfAborted', async () => {
+    expect.assertions(5);
+    /** Mask the newer method only on the signals received by these requests. */
+    function reply<Value>(signal: AbortSignal, value: Value) {
+      Object.defineProperty(signal, 'throwIfAborted', { value: undefined });
+      return Promise.resolve(value);
+    }
+    activity.mockImplementationOnce((signal: AbortSignal) => reply(signal, first));
+    watching.mockImplementationOnce((_account: string, _options: undefined, signal: AbortSignal) => reply(signal, currentMovie));
+    await start();
+    expect(useActivityStore().activity.first).toStrictEqual(first);
+    expect(useWatchingStore().watching).toStrictEqual(currentMovie);
+    const held = Promise.withResolvers<typeof second>();
+    activity.mockImplementationOnce((signal: AbortSignal) => reply(signal, held.promise));
+    const pending = useActivityStore().fetchActivity();
+    visible(false);
+    held.resolve(second);
+    await pending;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(useActivityStore().activity.first).toStrictEqual(first);
+    expect(useActivityStore().loading).toBeFalsy();
+    expect(useWatchingStore().loading).toBeFalsy();
+  });
+
   it.each([-1, 1, 999, 1000.5, 2147483648, Infinity, '0', '30000', null])(
     '#475 restores safe defaults for invalid polling delay %o',
     async polling => {
