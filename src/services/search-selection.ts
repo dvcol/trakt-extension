@@ -18,8 +18,18 @@ function keyFor(target: Target) {
   return `search.selection.${target.surface}.${id}`;
 }
 
-/** A popup and a side panel each have a browser context distinct from their containing window. */
+/** Chrome can report windowId -1 for popups and panels. A live document holds one lock for its actual window. */
+function viewLock(target: Target) {
+  if (target.surface !== 'options' && typeof navigator.locks?.query === 'function') return `${keyFor(target)}.view`;
+}
+
+/** The worker and view see the same lock owner, even after the worker restarts. */
 async function currentContext(target: Target) {
+  const lock = viewLock(target);
+  if (lock) {
+    const snapshot = await readWithDeadline(() => navigator.locks.query(), new AbortController().signal, 3000);
+    return snapshot.held?.find(entry => entry.name === lock)?.clientId;
+  }
   const { surface } = target;
   if (surface === 'options' && !chrome.runtime?.getContexts) return keyFor(target);
   const filter: chrome.runtime.ContextFilter = {};
@@ -54,6 +64,13 @@ async function pending(area: chrome.storage.StorageArea, key: string, signal: Ab
   return items.data.filter(item => item.opened <= now && now - item.opened < lifetime);
 }
 
+/** Unknown window IDs cannot identify a destination, but a disappearing document can rule out a late replacement. */
+async function unassignedViews(target: Target) {
+  if (!viewLock(target) || !chrome.runtime.getContexts) return [];
+  const contexts = await chrome.runtime.getContexts({ contextTypes: [target.surface === 'panel' ? 'SIDE_PANEL' : 'POPUP'] });
+  return contexts.filter(entry => entry.windowId === -1).map(entry => entry.contextId);
+}
+
 /** A new view can register and disappear while the worker is still waiting for its first context lookup. */
 async function firstDocument(area: chrome.storage.StorageArea, target: Target, signal: AbortSignal) {
   const marker = `${keyFor(target)}.view`;
@@ -66,8 +83,14 @@ async function firstDocument(area: chrome.storage.StorageArea, target: Target, s
     signal.addEventListener('abort', () => area.onChanged.removeListener(changed), { once: true });
   });
   // A positive snapshot at click time takes precedence over a later, faster registration.
-  const existing = await currentContext(target);
-  return existing ?? Promise.race([registered, openedContext(target, signal)]);
+  const [existing, opening] = await Promise.all([currentContext(target), unassignedViews(target)]);
+  if (existing) return existing;
+  const first = await Promise.race([registered, openedContext(target, signal)]);
+  if (opening.length) {
+    const current = await unassignedViews(target);
+    if (opening.some(id => !current.includes(id))) return;
+  }
+  return first;
 }
 
 type Opening = { text: string; opened?: Promise<void> };
@@ -94,6 +117,7 @@ export async function queueSelection(target: Target, { text, opened }: Opening) 
   await withStorageLock(key, async () => {
     const [context] = await opening;
     if (context.status === 'rejected') throw context.reason;
+    if (!context.value) return;
     const items = await pending(area, key, new AbortController().signal);
     if ((await currentContext(target)) !== context.value) return;
     await area.set({ [key]: [...items, { text, opened: Date.now(), context: context.value }] });
@@ -119,10 +143,33 @@ export async function observeSelections(
   if (!session || signal.aborted) return;
   const target = await currentTarget(view);
   if (!target || signal.aborted) return;
+  const lock = viewLock(target);
+  const area = session;
+  const subscribe = () => subscribeToSelections({ area, target, signal }, accept);
+  if (!lock) return subscribe();
+  // Opening the popup or panel URL in a tab must not claim the toolbar's selection.
+  if (await chrome.tabs.getCurrent()) return;
+  await withStorageLock(
+    lock,
+    async () => {
+      await subscribe();
+      if (signal.aborted) return;
+      await new Promise<void>(resolve => {
+        signal.addEventListener('abort', () => resolve(), { once: true });
+      });
+    },
+    signal,
+  );
+}
+
+/** Claim queued items and new clicks only for this document. */
+async function subscribeToSelections(
+  { area, target, signal }: { area: chrome.storage.StorageArea; target: Target; signal: AbortSignal },
+  accept: (text: string) => Promise<void>,
+) {
   const context = await readWithDeadline(waiting => openedContext(target, waiting), signal, openTimeout);
   if (signal.aborted) return;
   const key = keyFor(target);
-  const area = session;
   const claim = () =>
     withStorageLock(
       key,
@@ -165,6 +212,11 @@ export async function observeSelections(
 
   // Announce the first document independently of the queue lock held during browser startup.
   const marker = `${key}.view`;
-  await area.set({ [marker]: context });
-  await area.remove(marker);
+  try {
+    await area.set({ [marker]: context });
+    await area.remove(marker);
+  } catch {
+    // The worker can still discover the live view during its next lookup.
+    if (!signal.aborted) console.error('Failed to announce the search destination.');
+  }
 }
