@@ -2,6 +2,7 @@ import { createPinia, disposePinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useAuthSettingsStore } from './auth.store';
+import { extensionLogin, loginCallback } from './login.mock';
 import { useUserSettingsStore } from './user.store';
 
 import type { Pinia } from 'pinia';
@@ -28,8 +29,10 @@ const profile = (name = 'Viewer', username = account) => ({ user: { username, na
 
 describe('trakt account reads', () => {
   let pinia: Pinia;
+  let extension: ReturnType<typeof extensionLogin>;
 
   beforeEach(async () => {
+    extension = extensionLogin();
     pinia = createPinia();
     setActivePinia(pinia);
     vi.useFakeTimers();
@@ -46,6 +49,7 @@ describe('trakt account reads', () => {
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();
+    extension.restore();
     vi.unstubAllGlobals();
     transport.mockReset();
     localStorage.clear();
@@ -288,10 +292,17 @@ describe('trakt account reads', () => {
     await auth.initAuthStore();
     transport
       .mockResolvedValueOnce(
-        Response.json({ access_token: 'candidate', refresh_token: 'candidate', created_at: Date.now() / 1000, expires_in: 3600 }),
+        Response.json({
+          access_token: 'candidate',
+          refresh_token: 'candidate',
+          created_at: Math.floor(Date.now() / 1000),
+          expires_in: 3600,
+          token_type: 'bearer',
+          scope: 'public',
+        }),
       )
       .mockResolvedValueOnce(Response.json(profile('Second', 'second')));
-    await TraktService.login('test');
+    await TraktService.login(await loginCallback());
     expect(transport).toHaveBeenCalledTimes(2);
     const [url, options] = transport.mock.calls[1];
     expect(new URL(String(url)).pathname).toMatch(/\/users\/settings$/u);
@@ -307,13 +318,20 @@ describe('trakt account reads', () => {
     const gate = deferred<Response>();
     transport
       .mockResolvedValueOnce(
-        Response.json({ access_token: 'candidate', refresh_token: 'candidate', created_at: Date.now() / 1000, expires_in: 3600 }),
+        Response.json({
+          access_token: 'candidate',
+          refresh_token: 'candidate',
+          created_at: Math.floor(Date.now() / 1000),
+          expires_in: 3600,
+          token_type: 'bearer',
+          scope: 'public',
+        }),
       )
       .mockImplementationOnce(() => {
         started.resolve();
         return gate.promise;
       });
-    const waiting = Promise.allSettled([TraktService.login('test')]);
+    const waiting = Promise.allSettled([TraktService.login(await loginCallback())]);
     await started.promise;
     try {
       await vi.advanceTimersByTimeAsync(15001);

@@ -18,16 +18,18 @@ import { createTab } from '@dvcol/web-extension-utils/chrome/tabs';
 
 import type { CancellablePromise } from '@dvcol/common-utils/http/fetch';
 import type { SimklUserSettings } from '@dvcol/simkl-http-client/models';
-import type { TraktAuthenticationApprove, TraktHistoryGetQuery } from '@dvcol/trakt-http-client/models';
+import type { TraktHistoryGetQuery } from '@dvcol/trakt-http-client/models';
 
 import type { ZodType } from 'zod';
 import type { CalendarQuery, CalendarFeed, CalendarVariant } from '~/models/calendar.model';
 import type { HistoryId, LoadedHistory } from '~/models/history-page.model';
+import type { TraktCallback } from '~/models/login/login-auth-response';
 import type { ImagePayload } from '~/models/poster.model';
 import type { RatingEdit } from '~/models/rating-edit.model';
 import type { SettingsAuth, UserSetting } from '~/models/trakt-service.model';
 import type { Cancellation, CheckinPayload, PlaybackCommand } from '~/models/watching.model';
 import type { ProfileSnapshots, SnapshotSource } from '~/services/trakt/profile-snapshots';
+import type { Approval } from '~/services/trakt/redirect';
 import type { LibraryRead, ReadContext } from '~/services/trakt/v2-api';
 
 import { airingWindow, dayKey } from '~/models/calendar-day.model';
@@ -61,13 +63,13 @@ import { media } from '~/services/trakt/media';
 import { clearProfileCache, ProfileChanged, removeLegacyCaches } from '~/services/trakt/profile-cache';
 import { ProfileClients } from '~/services/trakt/profile-clients';
 import { SnapshotInvalidated } from '~/services/trakt/profile-snapshots';
+import { reserveLogin, currentLogin, cancelLogin } from '~/services/trakt/profile-store';
 import { snapshotRequest } from '~/services/trakt/profile-trakt-client';
 import { postList, editRating, ratingSnapshots, type ListPayload, type ListPost, type PersonalListPayload } from '~/services/trakt/profile-write';
 import { renewRead } from '~/services/trakt/session-read';
-import { exchangeToken } from '~/services/trakt/token';
+import { renewToken } from '~/services/trakt/token';
 import { tmdbClientSettings } from '~/settings/tmdb.api';
 import { tmdbUsedApi } from '~/settings/tmdb.used.api';
-import { traktClientSettings } from '~/settings/trakt.api';
 import { useAppStateStore } from '~/stores/app-state.store';
 import { useSimklStore } from '~/stores/data/simkl.store';
 import { type SaveLogin, useAuthSettingsStore } from '~/stores/settings/auth.store';
@@ -234,7 +236,7 @@ export class TraktService {
   }
 
   static async renewGrant(token: string): Promise<NonNullable<SettingsAuth['trakt']>> {
-    return exchangeToken({ refresh_token: token });
+    return renewToken(token);
   }
 
   /** Only install a completed restore. An unchanged session needs no profile lookup or write. */
@@ -245,15 +247,30 @@ export class TraktService {
     await this.traktClient.importAuthentication(trakt ?? {});
   }
 
-  static async approve(params: TraktAuthenticationApprove = {}) {
-    const url = this.traktClient
-      .redirectToAuthenticationUrl(params)
-      .replace(`${traktClientSettings.corsProxy}/${traktClientSettings.corsPrefix}`, traktClientSettings.endpoint);
-    if (useAppStateStore().isModal) return createTab({ url });
-    window.location.href = url;
+  static async approve(params: Approval = {}) {
+    const { beginRedirect } = await import('./trakt/redirect');
+    await beginRedirect(params, async url => {
+      if (useAppStateStore().isModal) {
+        const tab = await createTab({ url });
+        if (!tab) throw new Error('Unable to open Trakt sign-in');
+        return;
+      }
+      window.location.href = url;
+    });
   }
 
-  private static async finishLogin(trakt: NonNullable<SettingsAuth['trakt']>, save: SaveLogin, signal?: AbortSignal) {
+  static async discardLogin(state: string, signal?: AbortSignal) {
+    await readWithDeadline(
+      async active => {
+        const { discard } = await import('./trakt/redirect');
+        await discard(state, active);
+      },
+      signal ?? new AbortController().signal,
+      5000,
+    );
+  }
+
+  private static async finishLogin(trakt: NonNullable<SettingsAuth['trakt']>, save: SaveLogin, signal: AbortSignal) {
     if (expired(trakt) || !validToken(trakt.refresh_token)) throw new Error('Invalid sign-in response');
     const profile = await readWithDeadline(
       async active => {
@@ -261,20 +278,32 @@ export class TraktService {
         if (active.aborted) throw new DOMException('Sign-in cancelled', 'AbortError');
         return identifyAccount(trakt, active);
       },
-      signal ?? this.profile.signal,
+      signal,
       15_000,
     );
     await save(trakt, { ...profile, isStaging: false });
   }
 
-  static async login(code: string, signal?: AbortSignal) {
-    const save = useAuthSettingsStore().beginLogin(signal);
-    const trakt = await exchangeToken({ code });
-    return this.finishLogin(trakt, save, signal);
+  static async login(callback: TraktCallback, signal = new AbortController().signal) {
+    const auth = useAuthSettingsStore();
+    const owner = await currentLogin(signal);
+    const save = auth.beginLogin(signal, owner);
+    const trakt = await readWithDeadline(
+      async active => {
+        const { exchangeRedirect } = await import('./trakt/redirect');
+        if (active.aborted) throw new DOMException('Sign-in cancelled', 'AbortError');
+        return exchangeRedirect({ ...callback, owner }, active);
+      },
+      signal,
+      15_000,
+    );
+    await this.finishLogin(trakt, save, signal);
   }
 
   static async loginDevice(signal: AbortSignal, showCode: (prompt: DevicePrompt | undefined) => void) {
-    const save = useAuthSettingsStore().beginLogin(signal);
+    const auth = useAuthSettingsStore();
+    const owner = await reserveLogin(signal);
+    const save = auth.beginLogin(signal, owner);
     const grant = await exchangeDevice(signal, showCode);
     showCode(undefined);
     return this.finishLogin(grant, save, signal);
@@ -283,6 +312,7 @@ export class TraktService {
   static async logout(account = useAuthSettingsStore().user) {
     const auth = useAuthSettingsStore();
     const profiles = useUserSettingsStore();
+    await cancelLogin();
     await auth.setAuth(undefined, account);
     await clearProfileCache('trakt', account);
     await profiles.setUserSetting(undefined, account);

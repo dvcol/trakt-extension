@@ -44,6 +44,7 @@ const productionManifest = {
     {
       resources: ['/views/options/index.html'],
       matches: [
+        'https://auth.trakt.tv/*',
         'https://api.trakt.tv/*',
         'https://api-staging.trakt.tv/*',
         'https://trakt.tv/*',

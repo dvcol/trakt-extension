@@ -58,12 +58,16 @@ async function viewScripts(root: string): Promise<string[][]> {
 
 describe('extension preparation', () => {
   it('writes the required files without development permissions (#248)', async () => {
-    expect.assertions(4);
+    expect.assertions(5);
     await withExtension(async root => {
       await prepare(root, { port: '44339' });
       const output = path.join(root, 'dist');
       const extension = await readFile(path.join(output, 'manifest.json'), 'utf8');
       expect(JSON.parse(extension)).toMatchObject({ default_locale: 'en', version: manifest.version });
+      const matches: unknown = expect.arrayContaining(['https://auth.trakt.tv/*']);
+      expect(JSON.parse(extension)).toMatchObject({
+        web_accessible_resources: [{ resources: ['/views/options/index.html'], matches }],
+      });
       expect(extension).not.toContain('localhost');
       await expect(readFile(path.join(output, 'icons/icon-512.png'), 'utf8')).resolves.toBe('icon');
       const messages = await readFile(path.join(output, '_locales/en/messages.json'), 'utf8');
