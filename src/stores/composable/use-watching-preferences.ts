@@ -1,6 +1,6 @@
 import { computed, ref } from 'vue';
 
-import { PollingIntervals } from '~/models/polling.model';
+import { pollingInterval, PollingIntervals } from '~/models/polling.model';
 import { Logger } from '~/services/logger.service';
 import { storage } from '~/utils/browser/browser-storage.utils';
 import { withStorageLock } from '~/utils/browser/storage-lock.utils';
@@ -13,7 +13,7 @@ type WatchingState = {
 
 /** A polling change in an older view must never turn replacement back on. */
 export function useWatchingPreferences(key: string) {
-  const interval = ref(PollingIntervals.ThirtySeconds);
+  const interval = ref<number>(PollingIntervals.ThirtySeconds);
   const replace = ref(false);
   const overrideSaveFailed = ref(false);
   let replacementRevision = 0;
@@ -39,7 +39,7 @@ export function useWatchingPreferences(key: string) {
     const saved = await lockedRead(signal);
     if (signal.aborted) return;
     if (selection === replacementRevision) replace.value = !overrideSaveFailed.value && saved?.override === true;
-    if (schedule === pollingRevision && saved?.polling !== undefined) interval.value = saved.polling;
+    if (schedule === pollingRevision) interval.value = pollingInterval(saved?.polling, PollingIntervals.ThirtySeconds);
   }
 
   function replacement(explicit?: boolean) {
@@ -64,10 +64,10 @@ export function useWatchingPreferences(key: string) {
 
   const polling = computed({
     get: () => interval.value,
-    set: (value: number = PollingIntervals.ThirtySeconds) => {
+    set: (value: number) => {
       pollingRevision += 1;
-      interval.value = value;
-      save({ polling: value }).catch(() => Logger.error('Failed to save watching interval'));
+      interval.value = pollingInterval(value, PollingIntervals.ThirtySeconds);
+      save({ polling: interval.value }).catch(() => Logger.error('Failed to save watching interval'));
     },
   });
   const override = computed({

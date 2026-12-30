@@ -1,5 +1,5 @@
 import { type Activity, activitySnapshot } from '~/models/activity.model';
-import { PollingIntervals } from '~/models/polling.model';
+import { pollingInterval, PollingIntervals } from '~/models/polling.model';
 import { storage } from '~/utils/browser/browser-storage.utils';
 import { withStorageLock } from '~/utils/browser/storage-lock.utils';
 import { coalescedWrite } from '~/utils/coalesced-write';
@@ -8,11 +8,6 @@ import { readWithDeadline } from '~/utils/read-deadline';
 type ActivityState = { activity: Record<string, Activity>; polling: number };
 const ACTIVITY_KEY = 'data.activity';
 const STORAGE_TIMEOUT = 15000;
-const MAX_INTERVAL = 2147483647;
-function pollingInterval(value: unknown) {
-  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= MAX_INTERVAL) return value;
-  return PollingIntervals.OneMinute;
-}
 
 /** One corrupt profile must not hide valid snapshots or the polling preference. */
 async function readActivity(): Promise<ActivityState> {
@@ -24,7 +19,7 @@ async function readActivity(): Promise<ActivityState> {
       if (snapshot.success) entries.push([account, snapshot.data]);
     });
   }
-  return { activity: Object.fromEntries(entries), polling: pollingInterval(state?.polling) };
+  return { activity: Object.fromEntries(entries), polling: pollingInterval(state?.polling, PollingIntervals.OneMinute) };
 }
 
 /** Merge only locally changed accounts. Never replay another tab's old snapshots on a settings write. */
@@ -79,4 +74,4 @@ function activityStorage() {
   };
 }
 
-export { ACTIVITY_KEY, activityStorage, pollingInterval, readActivity };
+export { ACTIVITY_KEY, activityStorage, readActivity };
