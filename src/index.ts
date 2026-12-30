@@ -1,16 +1,8 @@
-import type { DefineComponent, WebComponents } from './web/define-component.js';
-import type { Component } from 'vue';
-
 export const baseUrl = 'trakt-extension' as const;
 
-type TraktExtension = {
-  component: Component;
-  WebComponents: WebComponents;
-  defineComponent: DefineComponent;
-  default: DefineComponent;
-};
-
-export type { TraktExtension, DefineComponent, WebComponents };
+/** Module loaded from the hosted web component entry. */
+export type TraktExtension = typeof import('./web/define-component.js');
+export type { DefineComponent, WebComponents } from './web/define-component.js';
 
 declare global {
   interface Window {
