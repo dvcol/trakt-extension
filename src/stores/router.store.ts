@@ -21,17 +21,20 @@ const parseQuery = (location: Location) => {
   // Only the document query belongs to the provider. A hash can contain its own query.
   const url = new URL(location.href);
   const params = Object.fromEntries(url.searchParams);
-  if (url.searchParams.has('code')) {
-    url.searchParams.delete('code');
-    url.searchParams.delete('state');
+  if (url.searchParams.has('code') || url.searchParams.has('error')) {
+    if (url.searchParams.getAll('code').length > 1 || url.searchParams.getAll('state').length > 1) {
+      delete params.code;
+      delete params.state;
+    }
+    ['code', 'state', 'error', 'error_description', 'error_uri', 'simkl'].forEach(key => url.searchParams.delete(key));
     window.history.replaceState(window.history.state, document.title, url);
   }
   return params;
 };
 
 export const useRouterStore = defineStore('router', () => {
+  const routeParam = ref<Record<string, string> | undefined>(parseQuery(window.location));
   const initialLocation = ref({ ...window.location });
-  const routeParam = ref<Record<string, string> | undefined>(parseQuery(initialLocation.value));
   const lastRoute = ref<SavedRoute>();
 
   const setRouteParam = (params?: Record<string, string>) => {

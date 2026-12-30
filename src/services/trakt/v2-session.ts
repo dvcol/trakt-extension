@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { expired, type Grant, providerClock, providerLifetime, restoreAuth, SignInRequired, validToken } from './grant-store';
-import { exchangeToken } from './token';
+import { renewToken } from './token';
 
 import type { TraktGrant } from '@dvcol/trakt-v2';
 
@@ -24,7 +24,7 @@ function needsUpgrade(grant: Grant) {
 
 /** Hand the client an immutable provider snapshot only after the account's storage commit succeeds. */
 async function restoreV2Session(account: string, signal: AbortSignal, rejected?: TraktGrant) {
-  const saved = await restoreAuth(account, token => exchangeToken({ refresh_token: token }), { needsUpgrade, signal, rejected });
+  const saved = await restoreAuth(account, renewToken, { needsUpgrade, signal, rejected });
   if (!saved?.trakt) throw new SignInRequired();
   const grant = projectGrant(saved.trakt);
   if (!grant) throw new IncompleteGrant();

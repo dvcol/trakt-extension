@@ -7,14 +7,16 @@ import type { SettingsAuth, UserSetting } from '~/models/trakt-service.model';
 import { storage } from '~/utils/browser/browser-storage.utils';
 import { withStorageLock } from '~/utils/browser/storage-lock.utils';
 import { equalJson } from '~/utils/json-equal';
+import { readWithDeadline } from '~/utils/read-deadline';
 
 const marker = 'settings.last-user';
+const loginKey = 'settings.login-owner';
 const selectionLock = 'trakt-extension.selection';
 const profilePrefix = 'settings.user.';
 const profileKey = (account: string) => profilePrefix + encodeURIComponent(account);
 const profileLock = (key: string) => `trakt-extension.profile.${key}`;
 type Current = () => boolean;
-type Login = { account: string; profile: UserSetting; trakt: NonNullable<SettingsAuth['trakt']>; current: Current };
+type Login = { owner?: string; account: string; profile: UserSetting; trakt: NonNullable<SettingsAuth['trakt']>; current: Current };
 
 function checkCurrent(current?: Current) {
   if (current && !current()) throw new DOMException('Profile change cancelled', 'AbortError');
@@ -46,8 +48,41 @@ async function commitSelection(account: string | undefined, current: Current) {
   throw new DOMException('Selection superseded', 'AbortError');
 }
 
+/** Keep only an opaque identifier in shared local storage. The verifier stays in the initiating browser session. */
+function reserveLogin(signal: AbortSignal) {
+  return readWithDeadline(
+    active =>
+      withStorageLock(
+        selectionLock,
+        async () => {
+          const owner = crypto.getRandomValues(new Uint32Array(4)).join('-');
+          await storage.local.set(loginKey, owner);
+          return owner;
+        },
+        active,
+      ),
+    signal,
+    5000,
+  );
+}
+
+/** Bound the ownership check even when called under the shared account selection lock. */
+async function currentLogin(signal = new AbortController().signal) {
+  const owner = await readWithDeadline(() => storage.local.get<unknown>(loginKey), signal, 5000);
+  if (typeof owner !== 'string' || !owner) throw new DOMException('Login superseded', 'AbortError');
+  return owner;
+}
+
+function cancelLogin() {
+  return withStorageLock(selectionLock, () => storage.local.remove(loginKey));
+}
+
 function selectProfile(account: string | undefined, current: Current) {
-  return withStorageLock(selectionLock, () => commitSelection(account, current));
+  return withStorageLock(selectionLock, async () => {
+    checkCurrent(current);
+    await storage.local.remove(loginKey);
+    await commitSelection(account, current);
+  });
 }
 
 type ProfileWrite = {
@@ -108,11 +143,12 @@ function writeProfile({ account, profile, current, refresh }: ProfileWrite, comm
 /** Lock selection, profile and grant in that order. Write the marker last and undo earlier writes on failure. */
 function commitLogin(login: Login) {
   const { account, trakt, current } = login;
-  return withStorageLock(selectionLock, () =>
-    writeProfile(login, () =>
+  return withStorageLock(selectionLock, async () => {
+    if (login.owner && (await currentLogin()) !== login.owner) throw new DOMException('Login superseded', 'AbortError');
+    return writeProfile(login, () =>
       changeAuth(account, previous => ({ ...previous, trakt }), { current, select: () => commitSelection(account, current) }),
-    ),
-  );
+    );
+  });
 }
 
 function isAlias(key: string, value: UserSetting | undefined, account: string) {
@@ -142,4 +178,17 @@ async function clearProfile(account: string, onRemoved: () => void) {
   );
 }
 
-export { clearProfile, commitLogin, profileKey, profilePrefix, readAccounts, readProfiles, readSelection, selectProfile, writeProfile };
+export {
+  cancelLogin,
+  currentLogin,
+  reserveLogin,
+  clearProfile,
+  commitLogin,
+  profileKey,
+  profilePrefix,
+  readAccounts,
+  readProfiles,
+  readSelection,
+  selectProfile,
+  writeProfile,
+};

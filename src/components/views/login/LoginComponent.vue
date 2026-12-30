@@ -74,9 +74,9 @@ const onSignIn = async () => {
       signup: signUp.value,
       prompt: !useSession.value,
     });
-  } catch (error) {
+  } catch {
     rememberLogin(router);
-    Logger.error('Error:', error);
+    NotificationService.message.error(i18n('redirect_failed'));
   }
 };
 

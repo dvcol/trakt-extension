@@ -2,11 +2,10 @@ import { defineStore, storeToRefs } from 'pinia';
 
 import { computed, reactive, ref } from 'vue';
 
-import type { RecursiveRecord } from '@dvcol/common-utils/common';
 import type { SettingsAuth, UserSetting } from '~/models/trakt-service.model';
 
 import { isAccount } from '~/models/account.model';
-import { isLoginAuthResponseSuccess } from '~/models/login/login-auth-response';
+import { loginResponse, type LoginResponse } from '~/models/login/login-auth-response';
 import { Logger } from '~/services/logger.service';
 import { authPrefix, changeAuth, type Grant, restoreAuth, sameGrant, SignInRequired } from '~/services/trakt/grant-store';
 import { clearProfileCache } from '~/services/trakt/profile-cache';
@@ -39,7 +38,6 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
   const auth = computed(() => auths[user.value]);
 
   let generation = 0;
-  let loginAttempt = 0;
   let selection = 0;
   const sessionOwner = (signal?: AbortSignal) => {
     const owner = user.value;
@@ -178,7 +176,6 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
   /** Publish the new account only after the selection survives a restart. */
   const setCurrentUser = async (account = fallbackUser()) => {
     selection += 1;
-    loginAttempt += 1;
     const request = selection;
     loading.value = true;
     try {
@@ -258,21 +255,20 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
   };
 
   /** A sign-in belongs to the view and selection that started it, including device polling. */
-  const beginLogin = (signal?: AbortSignal): SaveLogin => {
-    loginAttempt += 1;
-    const attempt = loginAttempt;
+  const beginLogin = (signal?: AbortSignal, owner?: string): SaveLogin => {
+    const start = selection;
     const ownsSession = sessionOwner(signal);
     const profiles = useUserSettingsStore();
-    const ownsLogin = () => attempt === loginAttempt && ownsSession();
+    const ownsLogin = () => start === selection && ownsSession();
     return async (trakt, profile) => {
       const account = profile.user?.username;
       if (!isAccount(account)) {
         throw new Error('Missing Trakt profile');
       }
       if (!ownsLogin()) throw new DOMException('Sign-in cancelled', 'AbortError');
-      selection += 1;
-      const saved = await commitLogin({ account, profile, trakt, current: ownsLogin });
+      const saved = await commitLogin({ account, profile, trakt, current: ownsLogin, owner });
       if (!ownsLogin()) throw new DOMException('Sign-in cancelled', 'AbortError');
+      selection += 1;
       profiles.userSettings[account] = profile;
       updateSnapshot(account, saved);
       await activate(account, signal);
@@ -301,10 +297,13 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
     });
   };
 
-  const loginNewUser = async (query: { code: string; simkl?: boolean }, signal?: AbortSignal) => {
+  const loginNewUser = async (query: LoginResponse, signal?: AbortSignal) => {
+    const previousSelection = selection;
     try {
       loading.value = true;
-      if (query.simkl) {
+      if (query.type === 'denied') {
+        await TraktService.discardLogin(query.state, signal);
+      } else if (query.type === 'simkl') {
         Logger.debug('Logging in with Simkl');
         await syncRestoreUser(signal);
         if (signal?.aborted) return;
@@ -313,15 +312,19 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
           return;
         }
         await TraktService.simkl.login(query.code);
+        return;
       } else {
         Logger.debug('Logging in with Trakt.tv');
-        await TraktService.login(query.code, signal);
+        await TraktService.login(query.callback, signal);
+        return;
       }
     } catch {
-      Logger.error(`Failed to login with ${query.simkl ? 'Simkl' : 'Trakt.tv'}`);
+      Logger.error(`Failed to sign in with ${query.type === 'simkl' ? 'Simkl' : 'Trakt.tv'}`);
+      if (query.type === 'simkl') return;
     } finally {
       loading.value = false;
     }
+    if (selection === previousSelection && !signal?.aborted) await syncRestoreUser(signal);
   };
 
   let unsub: (() => void) | undefined;
@@ -329,11 +332,10 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
     await syncRestoreAuths(signal);
     if (signal?.aborted) return;
 
-    const query: RecursiveRecord = { ...routeParam.value };
-    // if the route has a query param, clear them for next time
+    const query = loginResponse(routeParam.value);
     if (routeParam.value) setRouteParam(undefined);
 
-    if (isLoginAuthResponseSuccess(query)) {
+    if (query) {
       await loginNewUser(query, signal);
     } else {
       await syncRestoreUser(signal);

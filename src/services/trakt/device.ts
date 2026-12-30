@@ -1,9 +1,6 @@
 import { validToken } from './grant-store';
-import { parseGrant } from './token';
+import { loginOptions } from './token';
 
-import type { TraktGrant } from '@dvcol/trakt-v2';
-
-import { traktClientSettings } from '~/settings/trakt.api';
 import { readWithDeadline } from '~/utils/read-deadline';
 
 const codeTimeout = 15_000;
@@ -30,21 +27,11 @@ function verificationUrl(value: string) {
 /** Keep the grant in this attempt until the caller can verify its profile. */
 async function exchangeDevice(signal: AbortSignal, showCode: (prompt: DevicePrompt) => void) {
   const deadline = Date.now() + codeTimeout;
-  let candidate: TraktGrant | undefined;
+  const options = loginOptions();
   const { oauth, device } = await readWithDeadline(
     async active => {
       const { createTrakt } = await import('@dvcol/trakt-v2');
-      const client = createTrakt({
-        clientId: traktClientSettings.client_id,
-        redirectUri: traktClientSettings.redirect_uri,
-        current: () => candidate,
-        async save(grant) {
-          candidate = grant;
-        },
-        async clear() {
-          candidate = undefined;
-        },
-      });
+      const client = createTrakt(options);
       return { oauth: client.oauth, device: await client.oauth.startDevice(active) };
     },
     signal,
@@ -71,8 +58,8 @@ async function exchangeDevice(signal: AbortSignal, showCode: (prompt: DeviceProm
   showCode({ userCode, verificationUrl: verificationUrl(device.verification_url), expiresAt, interval, lifetime });
   await readWithDeadline(active => oauth.poll(device, active), signal, expiresAt - Date.now());
   // A suspended page can resume with a reply queued ahead of the expiry timer.
-  if (!candidate || Date.now() >= expiresAt) throw new Error('Device code expired');
-  return parseGrant(candidate);
+  if (Date.now() >= expiresAt) throw new Error('Device code expired');
+  return options.approved();
 }
 
 export { exchangeDevice };
