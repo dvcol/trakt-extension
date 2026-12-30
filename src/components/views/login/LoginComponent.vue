@@ -48,6 +48,13 @@ const router = useRouter();
 const { isAuthenticated, recovery, loading } = useAuthSettingsStoreRefs();
 const { importAuth } = useAuthSettingsStore();
 
+const recoveryMessages = {
+  retry: 'restore_failed',
+  'sign-in': 'login_required',
+  unsaved: 'save_pending',
+  'other-window': 'save_elsewhere',
+} as const;
+
 const show = ref(false);
 
 const onRedirect = () => {
@@ -196,14 +203,18 @@ onBeforeUnmount(onCancel);
           min-width="16.25rem"
           @on-sign-in="onClick"
         >
-          <NFlex v-if="recovery && !useCode" vertical align="center" role="status">
-            <NText>{{
-              i18n(recovery === 'retry' ? 'restore_failed' : 'login_required')
-            }}</NText>
-            <NButton v-if="recovery === 'retry'" :loading="loading" @click="importAuth()">
-              {{ i18n('retry') }}
-            </NButton>
-          </NFlex>
+          <template v-if="recovery && !useCode" #message>
+            <NFlex class="recovery" vertical align="center" role="status">
+              <NText>{{ i18n(recoveryMessages[recovery]) }}</NText>
+              <NButton
+                v-if="recovery !== 'sign-in'"
+                :loading="loading"
+                @click="importAuth()"
+              >
+                {{ i18n('retry') }}
+              </NButton>
+            </NFlex>
+          </template>
           <NFlex class="checkboxes" vertical>
             <NCheckbox v-model:checked="signUp" :disabled="useCode">
               {{ i18n('checkbox__sign_up_for') }}
@@ -268,6 +279,12 @@ onBeforeUnmount(onCancel);
 
 .login-container {
   margin-top: layout.$header-navbar-height;
+}
+
+.recovery {
+  align-self: center;
+  max-width: 20rem;
+  text-align: center;
 }
 
 .checkboxes {

@@ -84,7 +84,7 @@ describe('recovering the selected session', () => {
     const auth = useAuthSettingsStore();
     await auth.initAuthStore();
     await expect(auth.waitAuthReady).resolves.toBeTruthy();
-    expect(auth.recovery).toBe('retry');
+    expect(auth.recovery).toBe('unsaved');
     await expect(storage.sync.get(key)).resolves.toStrictEqual(saved);
     const [target, init] = transport.mock.calls[0];
     const request = new Request(target, init);
@@ -203,7 +203,7 @@ describe('recovering the selected session', () => {
     vi.spyOn(storage.sync, 'set').mockRejectedValueOnce(new DOMException('storage full', 'QuotaExceededError'));
     gate.resolve(grant('fresh'));
     await restoring;
-    expect(auth.recovery).toBe('retry');
+    expect(auth.recovery).toBe('unsaved');
     await expect(storage.sync.get(key)).resolves.toStrictEqual(saved);
     await auth.importAuth();
     expect(auth.isAuthenticated).toBeTruthy();
@@ -279,7 +279,7 @@ describe('recovering the selected session', () => {
     vi.spyOn(storage.sync, 'set').mockRejectedValueOnce(new DOMException('storage full', 'QuotaExceededError'));
     gate.resolve(grant('pending', 1000));
     await restoring;
-    expect(auth.recovery).toBe('retry');
+    expect(auth.recovery).toBe('unsaved');
     vi.setSystemTime(Date.now() + 2000);
     refresh.mockResolvedValueOnce(grant('latest'));
     await auth.importAuth();

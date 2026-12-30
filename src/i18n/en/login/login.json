@@ -35,6 +35,14 @@
     "message": "Couldn’t restore your session. Try again when you’re online.",
     "description": "A saved session could not be restored"
   },
+  "login__save_pending": {
+    "message": "Keep this window open. Your renewed session hasn’t been saved. Check available storage and retry here without clearing site data.",
+    "description": "This window holds a renewed session that could not be saved"
+  },
+  "login__save_elsewhere": {
+    "message": "Another window has your unsaved session. Keep it open and retry there first. Then retry here.",
+    "description": "A different window needs to save a renewed session"
+  },
   "login__login_required": {
     "message": "Your session has expired. Sign in again to continue.",
     "description": "Trakt rejected the saved refresh token"
