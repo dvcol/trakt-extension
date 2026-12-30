@@ -118,11 +118,13 @@ async function protectPending(key: string) {
   });
 }
 
+export class PendingInAnotherView extends Error {}
+
 /** Only the owning view can retry a failed write. A subsequent login has a different lock name. */
 function checkPending(key: string, grant: Grant, locks?: LockManagerSnapshot) {
   if (!locks?.held?.length || !grant.refresh_token) return;
   const name = pendingLock(key, grant);
-  if (locks.held.some(lock => lock.name === name)) throw new Error('Another view has an unsaved Trakt session');
+  if (locks.held.some(lock => lock.name === name)) throw new PendingInAnotherView('Another view has an unsaved Trakt session');
 }
 
 export { backUpPending, checkPending, forgetPending, protectPending, ownerId, readBackup, rejection, removeBackup, unsaved, rememberRejection };

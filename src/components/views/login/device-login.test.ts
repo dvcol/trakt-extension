@@ -7,8 +7,9 @@ import LoginCard from './LoginCard.vue';
 import LoginComponent from './LoginComponent.vue';
 
 import type { DevicePrompt } from '~/services/trakt/device';
+import type { sessionRecovery } from '~/services/trakt/grant-store';
 
-const recovery = ref<'sign-in' | 'retry'>();
+const recovery = ref<ReturnType<typeof sessionRecovery>>();
 const { loginDevice, openLink, message, importAuth } = vi.hoisted(() => ({
   loginDevice: vi.fn(),
   importAuth: vi.fn(),
@@ -140,6 +141,28 @@ describe('device sign-in controls', () => {
       expect(app.getComponent(LoginCard).props('buttonDisabled')).toBe(disabled);
       expect(app.text()).toContain(messageKey);
       expect(app.text()).not.toContain('https://auth.trakt.tv/activate');
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it.each([
+    ['unsaved', 'save_pending'],
+    ['other-window', 'save_elsewhere'],
+    ['retry', 'restore_failed'],
+    ['sign-in', 'login_required'],
+  ] as const)('#527 explains %s before offering sign-in', async (reason, key) => {
+    expect.assertions(4);
+    recovery.value = reason;
+    const app = mount({ render: () => h(KeepAlive, () => h(LoginComponent)) });
+    try {
+      await nextTick();
+      expect(app.get('[role="status"]').text()).toContain(key);
+      expect(app.text()).not.toContain('sub_title');
+      const buttons = app.findAll('button:enabled');
+      expect(buttons.map(button => button.text())).toStrictEqual(reason === 'sign-in' ? ['sign_in'] : ['retry', 'sign_in']);
+      if (reason !== 'sign-in') await buttons[0].trigger('click');
+      expect(importAuth).toHaveBeenCalledTimes(reason === 'sign-in' ? 0 : 1);
     } finally {
       app.unmount();
     }

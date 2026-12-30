@@ -6,6 +6,7 @@ import {
   forgetPending,
   protectPending,
   ownerId,
+  PendingInAnotherView,
   readBackup,
   rejection,
   removeBackup,
@@ -15,6 +16,7 @@ import {
 
 import type { SavedTraktGrant, SettingsAuth } from '~/models/trakt-service.model';
 
+import { isAccount } from '~/models/account.model';
 import { storage } from '~/utils/browser/browser-storage.utils';
 import { withStorageLock } from '~/utils/browser/storage-lock.utils';
 import { readWithDeadline } from '~/utils/read-deadline';
@@ -66,6 +68,14 @@ const backup = z.object({ owner: z.string() });
 const pendingGrant = z.object({ grant: replacement });
 
 class SignInRequired extends Error {}
+
+/** A renewed session can still be waiting for storage in this window or a sibling. */
+function sessionRecovery(account: string, error: unknown) {
+  if (error instanceof SignInRequired) return 'sign-in';
+  if (error instanceof PendingInAnotherView) return 'other-window';
+  if (isAccount(account) && unsaved.has(authKey(account))) return 'unsaved';
+  return 'retry';
+}
 
 /** Only an explicit invalid_grant response rules out another exchange for this token pair. */
 class RejectedGrant extends SignInRequired {}
@@ -246,6 +256,7 @@ export {
   RejectedGrant,
   restoreAuth,
   sameGrant,
+  sessionRecovery,
   SignInRequired,
   validToken,
   withSessionTimeout,

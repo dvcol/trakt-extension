@@ -169,6 +169,26 @@ describe('trakt reads', () => {
     expect(transport.mock.calls).toHaveLength(1);
   });
 
+  it('#527 keeps the renewed session available for retry when both saves fail on wake', async () => {
+    expect.assertions(7);
+    vi.setSystemTime(Date.now() + 36000000);
+    const auth = useAuthSettingsStore();
+    const next = grant('renewed');
+    const refresh = vi.spyOn(TraktService, 'renewGrant').mockResolvedValue(next);
+    const full = new DOMException('storage full', 'QuotaExceededError');
+    vi.spyOn(storage.sync, 'set').mockRejectedValueOnce(full).mockRejectedValueOnce(full);
+    vi.spyOn(storage.local, 'set').mockRejectedValueOnce(full).mockRejectedValueOnce(full);
+    await expect(TraktService.activity()).rejects.toBe(full);
+    expect(auth.recovery).toBe('unsaved');
+    await auth.importAuth();
+    expect(auth.recovery).toBe('unsaved');
+    await auth.importAuth();
+    expect(auth.recovery).toBeUndefined();
+    expect(auth.isAuthenticated).toBeTruthy();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await expect(storage.sync.get(key)).resolves.toStrictEqual({ trakt: next });
+  });
+
   it('stops after the single retry on a second rejection', async () => {
     expect.assertions(4);
     const refresh = vi.spyOn(TraktService, 'renewGrant').mockResolvedValue(grant('renewed'));
