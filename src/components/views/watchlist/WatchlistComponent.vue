@@ -1,10 +1,19 @@
 <script lang="ts" setup>
-import { onActivated, onBeforeMount, onDeactivated, onMounted, ref, watch } from 'vue';
+import {
+  computed,
+  onActivated,
+  onBeforeMount,
+  onDeactivated,
+  onMounted,
+  ref,
+  watch,
+} from 'vue';
 
 import FloatingButton from '~/components/common/buttons/FloatingButton.vue';
 import { useBackToTop } from '~/components/common/buttons/use-back-to-top';
 import ListButtons from '~/components/common/list/ListButtons.vue';
 import ListScroll from '~/components/common/list/ListScroll.vue';
+import ListStatus from '~/components/common/list/ListStatus.vue';
 
 import {
   addLoadMore,
@@ -39,13 +48,15 @@ const { footerOpen, panelOpen, panelDirty } = useAppStateStoreRefs();
 
 const {
   filteredListItems,
+  listItems: confirmed,
   pagination,
   listLoading,
+  listFailure,
   pageSize,
   belowThreshold,
   searchList,
 } = useListStoreRefs();
-const { refreshList } = useListStore();
+const { refreshList, retryList } = useListStore();
 const { activeList } = useListsStoreRefs();
 
 const { scrolled, listRef, onClick } = useBackToTop();
@@ -54,7 +65,8 @@ const { onItemClick } = usePanelItem();
 const { user, isAuthenticated } = useAuthSettingsStoreRefs();
 const active = ref(false);
 const reload = () => {
-  if (active.value && isAuthenticated.value) return refreshList();
+  if (!active.value || !isAuthenticated.value) return;
+  return listFailure.value ? retryList() : refreshList();
 };
 const activate = () => {
   if (active.value) return;
@@ -73,9 +85,20 @@ const list = useListScroll<AnyList, AnyListDateTypes>(
   filteredListItems,
   anyListDateGetter,
 );
-const listItems = addLoadMore(list, pagination, searchList);
+const paginated = addLoadMore(list, pagination, searchList);
+const listItems = computed(() => (listFailure.value ? list.value : paginated.value));
+const failureMessage = computed(() => {
+  if (listLoading.value) return i18n('retrying');
+  if (listFailure.value?.changed) return i18n('changed');
+  return i18n(confirmed.value.length ? 'incomplete' : 'load');
+});
 
-const { onScroll, onUpdated, onLoadMore } = useListScrollEvents(refreshList, {
+const nextPage = (query: { page: number }) => {
+  if (listFailure.value) return Promise.resolve(false);
+  return refreshList(query);
+};
+
+const { onScroll, onUpdated, onLoadMore } = useListScrollEvents(nextPage, {
   data: listItems,
   pagination,
   loading: listLoading,
@@ -124,7 +147,17 @@ useActiveAndDocumentVisible({
 
 <template>
   <div class="container">
+    <ListStatus
+      v-if="listFailure"
+      :message="failureMessage"
+      :empty="!list.length"
+      :loading="listLoading"
+      :progress="listLoading"
+      :retry-label="i18n('retry')"
+      @retry="retryList"
+    />
     <ListScroll
+      v-if="!listFailure || list.length"
       ref="listRef"
       hide-date
       :items="listItems"
@@ -154,7 +187,10 @@ useActiveAndDocumentVisible({
         />
       </template>
     </ListScroll>
-    <FloatingButton :show="!footerOpen && scrolled" @on-click="onClick">
+    <FloatingButton
+      :show="!footerOpen && scrolled && list.length > 0"
+      @on-click="onClick"
+    >
       {{ i18n('back_to_top', 'common', 'button') }}
     </FloatingButton>
   </div>
