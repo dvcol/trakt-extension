@@ -61,10 +61,7 @@ const list = useListScroll(filteredHistory, 'watched_at');
 const paginated = addLoadMore(list, pagination, searchHistory);
 // The retry action owns the failed page. Hide pagination controls and completion labels until it succeeds.
 const history = computed(() => (failed.value ? list.value : paginated.value));
-const failureMessage = computed(() => {
-  if (loading.value) return i18n('retrying');
-  return i18n(plays.value.length ? 'incomplete' : 'load');
-});
+const failureMessage = computed(() => i18n(plays.value.length ? 'incomplete' : 'load'));
 
 const { scrolled, listRef, onClick } = useBackToTop();
 const { onItemClick } = usePanelItem();
@@ -101,6 +98,7 @@ usePlaybackRefresh({ refresh: reload, scrolled, panelOpen });
       :empty="!history.length"
       :loading="loading"
       :progress="loading"
+      :progress-message="i18n('retrying')"
       :retry-label="i18n('retry')"
       @retry="retryHistory"
     />

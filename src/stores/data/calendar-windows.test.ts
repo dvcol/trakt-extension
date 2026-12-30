@@ -194,7 +194,7 @@ describe('calendar windows', () => {
   });
 
   it('keeps stale dates during the retry and anchors the same day when another airing arrives', async () => {
-    expect.assertions(6);
+    expect.assertions(8);
     const store = useCalendarStore();
     const wrapper = mount(CalendarComponent);
     try {
@@ -208,8 +208,11 @@ describe('calendar windows', () => {
       expect(wrapper.get('[role="alert"]').text()).toContain('Showing previous results');
       const held = Promise.withResolvers<(typeof movie)[]>();
       calendar.mockImplementation(async (_query, type) => (type === 'movies' ? held.promise : []));
-      await wrapper.get('button').trigger('click');
+      const retry = wrapper.get('button');
+      await retry.trigger('click');
+      expect(retry.element.disabled).toBeTruthy();
       await vi.advanceTimersByTimeAsync(300);
+      expect(wrapper.get('[role=status] button').element).toBe(retry.element);
       expect(wrapper.get('[role="status"]').text()).toContain('Updating dates');
       expect(store.calendar).toBe(before);
       held.resolve([movie, { ...movie, movie: { title: 'Encore', ids: { trakt: 43 } } }]);
@@ -319,12 +322,14 @@ describe('calendar windows', () => {
   });
 
   it('indicates required region lookup on entry and on retry after an invalid saved region', async () => {
-    expect.assertions(7);
+    expect.assertions(10);
     const store = useReleasesStore();
     restore.mockResolvedValueOnce({ weeks: 1, region: { iso_3166_1: '?' } });
     await store.restoreState();
     const first = Promise.withResolvers<never[]>();
     const second = Promise.withResolvers<(typeof japan)[]>();
+    const firstPage = Promise.withResolvers<ReturnType<typeof page>>();
+    releases.mockReturnValueOnce(firstPage.promise);
     regions.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
     const wrapper = mount(ReleasesComponent);
     try {
@@ -333,14 +338,23 @@ describe('calendar windows', () => {
       expect(releases).not.toHaveBeenCalled();
       first.resolve([]);
       await vi.advanceTimersByTimeAsync(1);
-      expect(wrapper.get('button').text()).toBe('Try again');
-      await wrapper.get('button').trigger('click');
+      const retry = wrapper.get('button');
+      expect(retry.text()).toBe('Try again');
+      await retry.trigger('click');
       await vi.advanceTimersByTimeAsync(500);
+      expect(wrapper.get('[role=status] button').element).toBe(retry.element);
+      expect(retry.element.disabled).toBeTruthy();
       expect(wrapper.get('[role="status"]').text()).toContain('Loading dates');
       expect(regions.mock.calls).toStrictEqual([[{ force: false }], [{ force: true }]]);
       second.resolve([japan]);
       await vi.advanceTimersByTimeAsync(1);
-      expect(releases.mock.calls[0][0].region).toBe('JP');
+      // A second reload must not dismiss the active region retry while its first page is pending.
+      await store.fetchReleases();
+      await nextTick();
+      expect(releases.mock.calls.map(([query]) => query.region)).toStrictEqual(['JP']);
+      expect(wrapper.get('[role=status] button').element).toBe(retry.element);
+      firstPage.resolve(page());
+      await vi.advanceTimersByTimeAsync(1);
       expect(store.loading).toBeFalsy();
     } finally {
       wrapper.unmount();

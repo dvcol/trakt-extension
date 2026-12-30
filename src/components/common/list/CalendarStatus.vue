@@ -17,9 +17,11 @@ const props = defineProps<{
 defineEmits<{ retry: [] }>();
 
 const i18n = useI18n('common', 'calendar');
+const progressMessage = computed(() => {
+  const direction = props.progress ?? props.failed;
+  return i18n(direction === 'reload' && !props.empty ? 'updating' : 'loading');
+});
 const message = computed(() => {
-  if (props.progress)
-    return i18n(props.progress === 'reload' && !props.empty ? 'updating' : 'loading');
   if (props.filtered) return i18n('filtered');
   if (props.empty) return i18n('load');
   return i18n(props.failed ?? 'load');
@@ -32,6 +34,7 @@ const message = computed(() => {
     :empty="empty"
     :loading="loading"
     :progress="!!progress"
+    :progress-message="progressMessage"
     :retry-label="failed && !filtered ? i18n('retry') : undefined"
     @retry="$emit('retry')"
   />
