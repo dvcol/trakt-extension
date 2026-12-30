@@ -49,7 +49,10 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
   const { user, isAuthenticated } = useAuthSettingsStoreRefs();
   const pageSize = ref(PageSize.p100);
   const loadingPlaceholder = useLoadingPlaceholder<HistoryPlay>(pageSize);
-  const { history, pagination, visible, loading, failed, read, reset, reconnect, reloadAfterEdit } = useHistoryPages(user, loadingPlaceholder);
+  const { history, pagination, visible, loading, failed, read, reset, reconnect, retryHistory, reloadAfterEdit } = useHistoryPages(
+    user,
+    loadingPlaceholder,
+  );
   const latest = computed(() => latestPlays(history.value));
   let ready = false;
   let disposed = false;
@@ -210,6 +213,8 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
     pageSize,
     fetchHistory,
     refreshHistory,
+    failed,
+    retryHistory,
     searchHistory,
     filteredHistory,
     historyStart,
