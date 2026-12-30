@@ -407,6 +407,8 @@ const listPaddingBottom = computed(() => {
   }
 
   :deep(.v-vl) {
+    // Chromium can pull the viewport back from the edge when the list recycles rows.
+    overflow-anchor: none;
     overscroll-behavior: var(--overscroll-behavior, auto);
   }
 

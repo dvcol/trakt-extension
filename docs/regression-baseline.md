@@ -58,6 +58,15 @@ Run the built web app under `/trakt-extension/` on an isolated origin. The testi
 - Scroll up one page, then down past today. On December 27 the requested 14-day windows started on December 20, December 6 and January 3. The displayed rows jumped from January 1 to January 3 despite consecutive request windows (#189).
 - Navigate to History in the first tab. Opening an explicit Calendar link in another tab restored History (#226). Selecting Calendar manually and reloading showed the correct release again.
 
+## Chrome wheel regression (#497)
+
+Open Calendar in a 1280 × 720 viewport with one airing today and the other 13 days empty. Wait for Today to settle. Record the list’s maximum offset (scroll height minus viewport height), then send a single downward wheel event of 4,200 px over the list. Hold the next responses.
+
+- The offset should reach the recorded maximum on the first gesture. Expect one request per feed for the next interval. On #496 the list stopped two rows short (1,102 px instead of 1,392 px) and made no request.
+- Release the responses. The first fully visible day should stay in place. Scroll to the top and verify that inserting earlier dates preserves the visible day and its position.
+- Repeat on Releases with one film today. Check both the PWA and the unpacked extension. Use a real browser because jsdom does not apply scroll anchoring.
+- In History, load two pages of 100 plays each. Hold page two as you scroll to the end of page one. Release it and confirm the last play of page one stays visible. Return to the top and check that neither page was requested twice.
+
 ## Platform checks still open
 
 1. On installed iOS, compare a warm resume and a cold launch after an overnight wait, with a valid grant, an expired grant and an offline start. Record the pending startup step, elapsed time, refresh count, recovery UI and whether the saved grant survives. Omit credentials and personal data.
