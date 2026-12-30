@@ -1,16 +1,21 @@
 <script lang="ts" setup>
 import { NAnchor, NAnchorLink, NCard, NLayout, NLayoutSider } from 'naive-ui';
 
-import { computed, onDeactivated, ref } from 'vue';
+import { computed, onDeactivated, onScopeDispose, ref, watch } from 'vue';
 
 import type { Component, Ref } from 'vue';
 
 import PageLoading from '~/components/common/loading/PageLoading.vue';
 import { useAppStateStoreRefs } from '~/stores/app-state.store';
+import { usePageActivation } from '~/stores/composable/use-page-notice';
+import { useListsStore } from '~/stores/data/lists.store';
 import { useSimklStoreRefs } from '~/stores/data/simkl.store';
 import { useWatchingStoreRefs } from '~/stores/data/watching.store';
+import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
+import { defaultUser, useUserSettingsStore } from '~/stores/settings/user.store';
 import { useI18n } from '~/utils/i18n.utils';
 import lazyComponent from '~/utils/lazy.utils';
+import { useDocumentVisible } from '~/utils/store.utils';
 import { watchMedia } from '~/utils/window.utils';
 
 const SettingsAccount = lazyComponent(
@@ -121,7 +126,30 @@ const onLeave = (section: Section) => {
 const isCompact = watchMedia('(max-width: 600px)');
 
 const { floating, reverse } = useAppStateStoreRefs();
-const { isWatching } = useWatchingStoreRefs();
+const { isWatching: watching } = useWatchingStoreRefs();
+const { isAuthenticated, user } = useAuthSettingsStoreRefs();
+const { fetchUserStats } = useUserSettingsStore();
+const { fetchLists } = useListsStore();
+const active = ref(false);
+let waitingForVisibility = false;
+
+/** A profile can be selected before its saved session is ready for either read. */
+function loadProfile() {
+  if (!active.value || !isAuthenticated.value || user.value === defaultUser) return;
+  waitingForVisibility = document.hidden;
+  if (waitingForVisibility) return;
+  return Promise.all([fetchUserStats(user.value), fetchLists()]);
+}
+
+usePageActivation(active, loadProfile);
+watch([user, isAuthenticated], loadProfile);
+onScopeDispose(
+  useDocumentVisible({
+    onVisible: () => {
+      if (waitingForVisibility) return loadProfile();
+    },
+  }),
+);
 
 onDeactivated(() => {
   target.value = undefined;
@@ -130,11 +158,7 @@ onDeactivated(() => {
 </script>
 
 <template>
-  <NLayout
-    class="container"
-    :class="{ floating, reverse, watching: isWatching }"
-    has-sider
-  >
+  <NLayout class="container" :class="{ floating, reverse, watching }" has-sider>
     <NLayoutSider
       class="menu"
       bordered

@@ -3,7 +3,7 @@ import { formatTime } from '@dvcol/common-utils/common/format';
 import { chromeRuntimeId } from '@dvcol/web-extension-utils/chrome/runtime';
 import { NAvatar, NButton, NCard, NFlex, NIcon } from 'naive-ui';
 
-import { computed, ref, watch } from 'vue';
+import { computed, ref } from 'vue';
 
 import type { UserSetting } from '~/models/trakt-service.model';
 
@@ -14,21 +14,14 @@ import IconLogOut from '~/components/icons/IconLogOut.vue';
 import { Logger } from '~/services/logger.service';
 import { ResolveExternalLinks } from '~/settings/external.links';
 import { useOpenLink } from '~/stores/composable/use-links';
-import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { useLogout } from '~/stores/settings/use-logout';
-import {
-  defaultUser,
-  useUserSettingsStore,
-  useUserSettingsStoreRefs,
-} from '~/stores/settings/user.store';
+import { useUserSettingsStoreRefs } from '~/stores/settings/user.store';
 
 import { useI18n } from '~/utils/i18n.utils';
-import { useWatchActivated } from '~/utils/vue.utils';
 
 const openLink = useOpenLink();
 const i18n = useI18n('settings', 'account');
 
-const { fetchUserStats } = useUserSettingsStore();
 const { userSetting, userStat, userSettingLoading, userStatLoading } =
   useUserSettingsStoreRefs();
 const { logout } = useLogout();
@@ -83,20 +76,6 @@ const onClick = () => {
   if (!userData.value?.username) return;
   openLink(ResolveExternalLinks.trakt.account(userData.value.username));
 };
-
-const { user } = useAuthSettingsStoreRefs();
-useWatchActivated(
-  watch(
-    user,
-    async _user => {
-      if (!_user || _user === defaultUser) return;
-      await fetchUserStats(_user);
-    },
-    {
-      immediate: true,
-    },
-  ),
-);
 </script>
 
 <template>
