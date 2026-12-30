@@ -153,8 +153,11 @@ const importLinks = () => {
 };
 
 const exportCustomLinks = async () => {
-  if (!(await exportLinks())) return;
-  NotificationService.message.success(i18n('export_links_success'));
+  const result = await exportLinks();
+  if (!result) return;
+  NotificationService.message.success(
+    i18n(result === 'download' ? 'export_links_download' : 'export_links_success'),
+  );
 };
 
 const remove = (id: CustomLink['id']) => {
@@ -288,7 +291,7 @@ const containerRef = ref<HTMLDivElement>();
         class="export-button"
         type="info"
         secondary
-        :disabled="exporting"
+        :disabled="exporting || !links.length"
         @click="exportCustomLinks()"
       >
         <span>

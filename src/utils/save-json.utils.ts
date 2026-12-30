@@ -35,13 +35,13 @@ function download(name: string): Destination {
 }
 
 /** Invoke the picker in the click task. Only closing a complete write may replace an existing file. */
-export async function openExport(name: string, signal: AbortSignal): Promise<Destination | undefined> {
+export async function openExport(name: string, signal?: AbortSignal): Promise<Destination | undefined> {
   if (!('showSaveFilePicker' in window) || typeof window.showSaveFilePicker !== 'function') return download(name);
   const handle = await getNewFileHandle({ suggestedName: name }).catch((error: unknown) => {
     if (error instanceof DOMException && error.name === 'AbortError') return;
     throw error;
   });
-  if (!handle || signal.aborted) return;
+  if (!handle || signal?.aborted) return;
   const file = await handle.createWritable();
   return {
     write: chunk => file.write(chunk),
@@ -54,4 +54,18 @@ export async function openExport(name: string, signal: AbortSignal): Promise<Des
       file.abort().catch(() => Logger.warn('Unable to abort the failed export'));
     },
   };
+}
+
+/** Snapshot a complete document before the picker opens and commit only a successful write. */
+export async function saveJson(name: string, contents: unknown[]) {
+  const json = JSON.stringify(contents, null, 2);
+  const file = await openExport(name);
+  if (!file) return;
+  try {
+    await file.write(json);
+    return await file.commit();
+  } catch (error) {
+    file.abort();
+    throw error;
+  }
 }

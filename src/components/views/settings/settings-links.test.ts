@@ -100,6 +100,18 @@ describe('custom link imports', () => {
     expect(success).not.toHaveBeenCalled();
   });
 
+  it('enables export only once there are links to import again', async () => {
+    expect.assertions(3);
+    const { view, trigger, dialog } = mountEditor();
+    const download = view.get('button.export-button:not([aria-haspopup])');
+    expect(download.attributes('disabled')).toBeDefined();
+    expect(trigger.attributes('disabled')).toBeUndefined();
+    await trigger.trigger('click');
+    await dialog.get('textarea').setValue(JSON.stringify(movie));
+    await dialog.findAll('button')[1].trigger('click');
+    expect(download.attributes('disabled')).toBeUndefined();
+  });
+
   it('uses the restored view defaults and preserves unsaved edits on another link', async () => {
     expect.assertions(3);
     dictionary.value = { old: { id: 'old', label: 'Before', url: movie.url, scopes: ['movie'] } };
