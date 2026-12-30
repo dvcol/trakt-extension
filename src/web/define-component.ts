@@ -1,3 +1,5 @@
+import { loadShell } from './load-shell';
+
 export enum WebComponents {
   TraktExtension = 'wc-trakt-extension',
 }
@@ -9,8 +11,10 @@ export const defineComponent = async (options: DefineOption = {}, component: Web
   if (customElements.get(component)) {
     console.warn(`Custom element '${component}' is already defined.`);
   } else {
-    const [{ createElementInstance }, { lazyComponent }] = await Promise.all([import('~/web/create-wc'), import('~/utils/lazy.utils')]);
-    const ContainerComponent = lazyComponent(() => import('~/components/container/ContainerComponent.ce.vue'));
+    const [{ createElementInstance }, { lazyComponent }] = await loadShell(() =>
+      Promise.all([import('~/web/create-wc'), import('~/utils/lazy.utils')]),
+    );
+    const ContainerComponent = lazyComponent(() => loadShell(() => import('~/components/container/ContainerComponent.ce.vue')));
     const TraktExtensionWc = createElementInstance(ContainerComponent, { name: component, ...options });
     customElements.define(component, TraktExtensionWc);
   }
