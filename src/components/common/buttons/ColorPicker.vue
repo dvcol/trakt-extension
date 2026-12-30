@@ -8,10 +8,13 @@ import IconPencil from '~/components/icons/IconPencil.vue';
 import { useI18n } from '~/utils/i18n.utils';
 
 const { fallback } = defineProps({
+  inputId: {
+    type: String,
+    required: true,
+  },
   label: {
     type: String,
-    required: false,
-    default: 'picker',
+    required: true,
   },
   border: {
     type: String,
@@ -36,18 +39,29 @@ const onColor = () => {
 
 <template>
   <div class="form-button">
-    <input ref="picker" v-model="color" type="color" class="color-picker" />
+    <input :id="inputId" ref="picker" v-model="color" type="color" class="color-picker" />
     <NButtonGroup
       class="color-picker-button-group"
       :style="{ '--color-picker': color ?? border }"
     >
-      <NButton round tertiary @click="onColor()">
-        {{ i18n(label) }}
+      <NButton
+        round
+        tertiary
+        :aria-label="i18n({ key: 'picker_for', substitutions: [label] })"
+        @click="onColor"
+      >
+        {{ i18n('picker') }}
         <template #icon>
           <NIcon><IconPencil /></NIcon>
         </template>
       </NButton>
-      <NButton circle tertiary type="error" @click="color = fallback">
+      <NButton
+        circle
+        tertiary
+        type="error"
+        :aria-label="i18n({ key: 'reset_color', substitutions: [label] })"
+        @click="color = fallback"
+      >
         <template #icon>
           <NIcon><IconClose /></NIcon>
         </template>
@@ -90,6 +104,13 @@ const onColor = () => {
     :last-child {
       border-left: none;
     }
+  }
+
+  // The native color well has no visible width. Indicate its focus on the adjacent picker.
+  &:focus-visible + .color-picker-button-group,
+  &-button-group button:focus-visible {
+    outline: 2px solid currentcolor;
+    outline-offset: 2px;
   }
 }
 </style>
