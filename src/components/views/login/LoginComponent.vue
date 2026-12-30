@@ -122,6 +122,8 @@ const getCodes = async () => {
     await TraktService.loginDevice(controller.signal, next => {
       if (!controller.signal.aborted) deviceState.value = next ?? 'approved';
     });
+    // Activation can finish with a saved session that still needs a retry.
+    if (device === controller && !isAuthenticated.value) useCode.value = false;
   } catch {
     if (controller.signal.aborted) return;
     deviceState.value = 'failed';

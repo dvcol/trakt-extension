@@ -35,11 +35,10 @@ async function exchangeDevice(signal: AbortSignal, showCode: (prompt: DeviceProm
       return { oauth: client.oauth, device: await client.oauth.startDevice(active) };
     },
     signal,
-    codeTimeout,
+    { expiresAt: deadline },
   );
 
   if (signal.aborted) throw new DOMException('Device sign-in cancelled', 'AbortError');
-  if (Date.now() >= deadline) throw new Error('Device code request timed out');
   const { user_code: userCode, expiresAt, expires_in } = device;
   const lifetime = expires_in * 1000;
   const interval = device.interval * 1000;
@@ -56,9 +55,7 @@ async function exchangeDevice(signal: AbortSignal, showCode: (prompt: DeviceProm
     throw new Error('Invalid device code response');
   }
   showCode({ userCode, verificationUrl: verificationUrl(device.verification_url), expiresAt, interval, lifetime });
-  await readWithDeadline(active => oauth.poll(device, active), signal, expiresAt - Date.now());
-  // A suspended page can resume with a reply queued ahead of the expiry timer.
-  if (Date.now() >= expiresAt) throw new Error('Device code expired');
+  await readWithDeadline(active => oauth.poll(device, active), signal, { expiresAt });
   return options.approved();
 }
 
