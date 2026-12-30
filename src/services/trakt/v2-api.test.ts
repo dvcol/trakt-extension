@@ -259,6 +259,28 @@ describe('trakt reads', () => {
     expect(useAuthSettingsStore().recovery).toBe('retry');
   });
 
+  it('defers renewal if a pending GET receives a 401 after disconnection and expiry', async () => {
+    expect.assertions(6);
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+    const refresh = vi.spyOn(TraktService, 'renewGrant').mockImplementation(async () => grant('renewed'));
+    transport
+      .mockImplementationOnce(async () => {
+        vi.setSystemTime(Date.now() + 3600000);
+        online.mockReturnValue(false);
+        return unauthorized();
+      })
+      .mockResolvedValueOnce(Response.json(activity));
+
+    await expect(TraktService.activity()).rejects.toMatchObject({ name: 'NetworkError' });
+    expect(refresh).not.toHaveBeenCalled();
+    expect(useAuthSettingsStore().isAuthenticated).toBeTruthy();
+
+    online.mockReturnValue(true);
+    await expect(TraktService.activity()).resolves.toStrictEqual(activity);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
   it('renews when local expiry races the first 401', async () => {
     expect.assertions(2);
     const refresh = vi.spyOn(TraktService, 'renewGrant').mockImplementation(async () => grant('renewed'));
@@ -540,6 +562,29 @@ describe('trakt reads', () => {
       expect(String(input)).toBe(`https://api.trakt.tv/calendars/my/${path}/2026-12-27/7?extended=full`);
       expect(init?.redirect).toBe('error');
       expect(new Headers(init?.headers).get('authorization')).toBe('Bearer first');
+    });
+
+    it('keeps the active profile offline and renews once for all foreground reads on reconnect', async () => {
+      expect.assertions(7);
+      vi.setSystemTime(Date.now() + 86400000);
+      const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+      const refresh = vi.spyOn(TraktService, 'renewGrant').mockResolvedValue(grant('renewed'));
+      await expect(TraktService.calendar(query)).rejects.toMatchObject({ name: 'NetworkError' });
+      expect(refresh).not.toHaveBeenCalled();
+      expect(transport).not.toHaveBeenCalled();
+      expect(useAuthSettingsStore().isAuthenticated).toBeTruthy();
+
+      online.mockReturnValue(true);
+      transport.mockImplementation(async input => {
+        const path = new URL(String(input)).pathname;
+        if (path.endsWith('/watching')) return new Response(null, { status: 204 });
+        if (path.endsWith('/last_activities')) return Response.json(activity);
+        return Response.json([show]);
+      });
+      const reads = [TraktService.calendar(query), TraktService.activity(), TraktService.checkin.watching(account)];
+      await expect(Promise.all(reads)).resolves.toStrictEqual([[show], activity, undefined]);
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(transport).toHaveBeenCalledTimes(3);
     });
 
     it('replaces a cached day only after a successful forced refresh', async () => {
