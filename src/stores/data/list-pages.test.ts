@@ -478,7 +478,7 @@ describe('list reads', () => {
   });
 
   it('#455 keeps confirmed rows and retries a failed continuation without reading on scroll', async () => {
-    expect.assertions(8);
+    expect.assertions(10);
     const wrapper = mount(WatchlistComponent);
     try {
       await tick();
@@ -493,8 +493,11 @@ describe('list reads', () => {
       expect(watchlist).toHaveBeenCalledTimes(2);
       const held = Promise.withResolvers<unknown>();
       watchlist.mockReturnValueOnce(held.promise);
-      await wrapper.get('button').trigger('click');
+      const retry = wrapper.get('button');
+      await retry.trigger('click');
       await vi.advanceTimersByTimeAsync(1500);
+      expect(wrapper.get('[role=status] button').element).toBe(retry.element);
+      expect(retry.element.disabled).toBeTruthy();
       expect(visible()).toStrictEqual([17]);
       expect(watchlist).toHaveBeenCalledTimes(3);
       expect(watchlist).toHaveBeenLastCalledWith({ pagination: { page: 2, limit: 100 } }, true, expect.any(AbortSignal));

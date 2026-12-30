@@ -83,7 +83,7 @@ export const useReleasesStore = defineStore(ReleasesStoreConstants.Store, () => 
 
   const regionLoading = ref(true);
   // A navbar refresh is optional when a validated region is already available.
-  const regionRequest = ref<'pending' | 'failed'>();
+  const regionRequest = ref<'pending' | 'retrying' | 'failed'>();
   let retryRegions = false;
   const lifetime = new AbortController();
   onScopeDispose(() => lifetime.abort());
@@ -116,9 +116,13 @@ export const useReleasesStore = defineStore(ReleasesStoreConstants.Store, () => 
   });
   const { center, savedCenter, today, syncDay, replacing } = coverage;
   const { items: releases, startCalendar, endCalendar } = coverage;
-  const loading = computed(() => regionRequest.value === 'pending' || coverage.loading.value);
-  const progress = computed(() => (regionRequest.value === 'pending' ? 'reload' : coverage.progress.value));
-  const failed = computed(() => (regionRequest.value === 'failed' ? 'reload' : coverage.failed.value));
+  const loadingRegion = computed(() => regionRequest.value === 'pending' || regionRequest.value === 'retrying');
+  const loading = computed(() => loadingRegion.value || coverage.loading.value);
+  const progress = computed(() => (loadingRegion.value ? 'reload' : coverage.progress.value));
+  const failed = computed(() => {
+    if (regionRequest.value === 'failed' || regionRequest.value === 'retrying') return 'reload';
+    return coverage.failed.value;
+  });
   watch(
     center,
     () => {
@@ -208,15 +212,23 @@ export const useReleasesStore = defineStore(ReleasesStoreConstants.Store, () => 
   );
   const fetchReleases = async (mode: CalendarDirection = 'reload') => {
     syncDay();
+    if (loadingRegion.value) return false;
     const { signal } = coverage;
     if (!region.value) {
-      regionRequest.value = 'pending';
+      // Keep the failed action mounted through region discovery and the first page it unlocks.
+      regionRequest.value = regionRequest.value === 'failed' ? 'retrying' : 'pending';
       await fetchRegions();
       if (signal.aborted) return false;
     }
-    regionRequest.value = region.value ? undefined : 'failed';
-    if (!region.value) return false;
-    return !!(await coverage.fetchWindow(mode)) && !signal.aborted;
+    if (!region.value) {
+      regionRequest.value = 'failed';
+      return false;
+    }
+    try {
+      return !!(await coverage.fetchWindow(mode)) && !signal.aborted;
+    } finally {
+      if (!signal.aborted) regionRequest.value = undefined;
+    }
   };
 
   /** A changed region or release type replaces the window without discarding the picked day. */
