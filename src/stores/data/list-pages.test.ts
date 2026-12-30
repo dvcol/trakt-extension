@@ -1,7 +1,7 @@
 import { mount } from '@vue/test-utils';
 import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { defineComponent, h, KeepAlive, ref, type SetupContext } from 'vue';
+import { defineComponent, h, KeepAlive, ref } from 'vue';
 
 import { useListStore } from './list.store';
 
@@ -9,6 +9,8 @@ import ListButtonList from '~/components/common/list/ListButtonList.vue';
 import WatchlistComponent from '~/components/views/watchlist/WatchlistComponent.vue';
 import listLabels from '~/i18n/en/list/list.json';
 import { DefaultLists, listKey, ListType, type ListEntity } from '~/models/list.model';
+import { deferred } from '~/regression/fixtures';
+import { stubProfileEdits } from '~/services/trakt/profile-edits.mock';
 
 const { watchlist, favorites, list, notify, register } = vi.hoisted(() => ({
   watchlist: vi.fn(),
@@ -52,9 +54,6 @@ vi.mock('~/components/common/list/ListScroll.vue', () => ({
     props: { items: Array },
     setup: props => () => h('div', JSON.stringify(props.items)),
   }),
-}));
-vi.mock('~/components/common/list/ListButton.vue', () => ({
-  default: (_props: unknown, { slots }: SetupContext) => h('button', slots.default?.()),
 }));
 vi.mock('~/components/common/list/ListButtons.vue', () => ({ default: () => null }));
 vi.mock('~/components/common/buttons/FloatingButton.vue', () => ({ default: () => null }));
@@ -914,5 +913,110 @@ describe('list reads', () => {
     expect(store.isListTypeLoading(ListType.List).value).toBeFalsy();
     expect(visible()).toStrictEqual([]);
     expect(notify).not.toHaveBeenCalled();
+  });
+  describe('#484 edits in other views', () => {
+    let peer: ReturnType<typeof stubProfileEdits>;
+    beforeEach(async () => {
+      peer = stubProfileEdits();
+      await useListStore().initListStore();
+    });
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it('blocks stale actions and refreshes only the edited list with its original width', async () => {
+      expect.assertions(9);
+      const store = useListStore();
+      await store.fetchListItems({ limit: 50 });
+      await store.fetchAll([Favorites]);
+      const updated = deferred<{ data: never[] }>();
+      watchlist.mockReturnValueOnce(updated.promise);
+      peer.publish('watchlist');
+      expect(store.isListUnavailable(Watchlist)).toBeTruthy();
+      expect(store.isListUnavailable(Favorites)).toBeFalsy();
+      expect(visible()).toStrictEqual([17]);
+      expect(watchlist).toHaveBeenCalledTimes(2);
+      expect(watchlist.mock.calls[1][0]).toStrictEqual(watchlist.mock.calls[0][0]);
+      expect(watchlist.mock.calls[1][1]).toBeTruthy();
+      updated.resolve({ data: [] });
+      await tick();
+      expect(visible()).toStrictEqual([]);
+      expect(store.isListUnavailable(Watchlist)).toBeFalsy();
+      expect(favorites).toHaveBeenCalledTimes(1);
+    });
+
+    it('retains the last good rows with retry and no destructive actions after a failed read', async () => {
+      expect.assertions(6);
+      const store = useListStore();
+      await store.fetchListItems();
+      watchlist.mockRejectedValueOnce(new Error('offline'));
+      peer.publish('watchlist');
+      await tick();
+      expect(store.listFailure).toBeDefined();
+      expect(visible()).toStrictEqual([17]);
+      expect(store.isListUnavailable(Watchlist)).toBeTruthy();
+      watchlist.mockResolvedValueOnce({ data: [] });
+      await expect(store.retryList()).resolves.toBeTruthy();
+      expect(store.isListUnavailable(Watchlist)).toBeFalsy();
+      expect(visible()).toStrictEqual([]);
+    });
+
+    it('disables the rendered Remove action until a peer change is confirmed', async () => {
+      expect.assertions(4);
+      const store = useListStore();
+      const wrapper = mount(ListButtonList, { props: { item: movieRow, list: Watchlist, disableFetch: true } });
+      const held = deferred<{ data: never[] }>();
+      try {
+        await store.fetchListItems();
+        expect(wrapper.text()).toBe('remove');
+        watchlist.mockReturnValueOnce(held.promise);
+        peer.publish('watchlist');
+        await tick();
+        expect(wrapper.get('button').element.disabled).toBeTruthy();
+        held.resolve({ data: [] });
+        await tick();
+        expect(wrapper.text()).toBe('Watchlist');
+        expect(wrapper.get('button').element.disabled).toBeFalsy();
+      } finally {
+        held.resolve({ data: [] });
+        wrapper.unmount();
+      }
+    });
+
+    it('replaces stale visible rows when a wider panel refresh is still partial', async () => {
+      expect.assertions(6);
+      const store = useListStore();
+      await store.fetchListItems();
+      await store.fetchAll([Watchlist], { limit: 500 });
+      watchlist.mockResolvedValue(page(20));
+      peer.publish('watchlist');
+      await tick();
+      expect(visible()).toStrictEqual([20]);
+      expect(store.isListUnavailable(Watchlist)).toBeFalsy();
+      expect(store.isItemInList(Watchlist.id, 'movie', 20)).toBeTruthy();
+      expect(store.isItemInList(Watchlist.id, 'movie', 17)).toBeUndefined();
+      watchlist.mockRejectedValue(new Error('offline'));
+      peer.publish('watchlist');
+      await tick();
+      expect(store.listFailure).toBeDefined();
+      expect(store.isListUnavailable(Watchlist)).toBeTruthy();
+    });
+
+    it('rechecks only the named owner even when two lists have the same ID', async () => {
+      expect.assertions(5);
+      const mine = custom(9);
+      const shared = { ...mine, type: ListType.Collaboration, owner: { username: 'other' } };
+      const store = useListStore();
+      list.mockResolvedValue({ data: page(17).data });
+      await store.fetchAll([mine, shared], { limit: 500 });
+      list.mockResolvedValueOnce({ data: [] });
+      peer.publish('["other","9"]');
+      await tick();
+      expect(list).toHaveBeenCalledTimes(3);
+      expect(list.mock.calls[2][0]).toMatchObject({ id: 'other', list_id: '9', pagination: { limit: 500 } });
+      expect(store.isItemInList(listKey(mine), 'movie', 17)).toBeTruthy();
+      expect(store.isItemInList(listKey(shared), 'movie', 17)).toBeFalsy();
+      expect(visible()).toStrictEqual([]);
+    });
   });
 });

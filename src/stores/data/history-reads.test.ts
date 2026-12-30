@@ -9,7 +9,8 @@ import { useWatchingStore } from './watching.store';
 import HistoryComponent from '~/components/views/history/HistoryComponent.vue';
 import labels from '~/i18n/en/history/history.json';
 import { deferred, MOVIE } from '~/regression/fixtures';
-import { announceHistoryEdit } from '~/services/trakt/history-edits';
+import { announceProfileEdit } from '~/services/trakt/profile-edits';
+import { stubProfileEdits } from '~/services/trakt/profile-edits.mock';
 import { SnapshotInvalidated } from '~/services/trakt/profile-snapshots';
 import { storage } from '~/utils/browser/browser-storage.utils';
 
@@ -58,32 +59,9 @@ const ids = () => useHistoryStore().history.map(item => item.id);
 
 describe('#230 History read ownership', () => {
   let pinia: Pinia;
-  const channels = new Set<TestChannel>();
-  const messages: unknown[] = [];
-
-  class TestChannel {
-    readonly name: string;
-    onmessage?: (event: { data: unknown }) => void;
-
-    constructor(name: string) {
-      this.name = name;
-      channels.add(this);
-    }
-
-    postMessage(data: unknown) {
-      messages.push(data);
-      channels.forEach(channel => {
-        if (channel !== this && channel.name === this.name) channel.onmessage?.({ data });
-      });
-    }
-
-    close() {
-      channels.delete(this);
-    }
-  }
-
+  let peer: ReturnType<typeof stubProfileEdits>;
   beforeEach(async () => {
-    vi.stubGlobal('BroadcastChannel', TestChannel);
+    peer = stubProfileEdits();
     user.value = 'first';
     isAuthenticated.value = true;
     activity.historyRevision = 0;
@@ -96,8 +74,6 @@ describe('#230 History read ownership', () => {
   });
   afterEach(() => {
     disposePinia(pinia);
-    channels.clear();
-    messages.length = 0;
     vi.unstubAllGlobals();
     localStorage.clear();
     vi.useRealTimers();
@@ -741,12 +717,6 @@ describe('#230 History read ownership', () => {
   });
 
   describe('#482 edits from other History views', () => {
-    function changeFromPeer(name = 'trakt-extension.history.production.first') {
-      const peer = new TestChannel(name);
-      peer.postMessage('another document');
-      peer.close();
-    }
-
     it('disables removal and replaces the same range after a peer edit without replaying it locally', async () => {
       expect.assertions(9);
       const store = useHistoryStore();
@@ -755,11 +725,11 @@ describe('#230 History read ownership', () => {
         await vi.advanceTimersByTimeAsync(1);
         await store.setHistoryRange(dates);
         expect(ids()).toStrictEqual([2]);
-        announceHistoryEdit({ account: 'first', isStaging: false });
+        announceProfileEdit({ account: 'first', isStaging: false }, 'history');
         expect(activity.historyRevision).toBe(0);
-        expect(messages).toHaveLength(1);
+        expect(peer.messages).toHaveLength(1);
         const pending = hold();
-        changeFromPeer();
+        peer.publish('history');
         expect(store.canRemoveViewing).toBeFalsy();
         await nextTick();
         expect(history).toHaveBeenCalledTimes(3);
@@ -784,10 +754,10 @@ describe('#230 History read ownership', () => {
         await store.fetchHistory({ page: 2 });
         const list = wrapper.getComponent({ name: 'HistoryList' });
         list.vm.$emit('onScroll');
-        changeFromPeer('trakt-extension.history.staging.first');
-        changeFromPeer('trakt-extension.history.production.second');
+        peer.publish('history', 'trakt-extension.edits.staging.first');
+        peer.publish('history', 'trakt-extension.edits.production.second');
         expect(store.canRemoveViewing).toBeTruthy();
-        changeFromPeer();
+        peer.publish('history');
         await nextTick();
         list.vm.$emit('onScrollBottom', { scrollTo: vi.fn() });
         list.vm.$emit('onloadMore');
@@ -810,19 +780,19 @@ describe('#230 History read ownership', () => {
       expect.assertions(7);
       const lifetime = new AbortController();
       await useHistoryStore().initHistoryStore(lifetime.signal);
-      const [original] = channels;
-      expect(original?.name).toBe('trakt-extension.history.production.first');
+      const [original] = peer.channels;
+      expect(original?.name).toBe('trakt-extension.edits.production.first');
       user.value = 'second';
-      expect([...channels].map(channel => channel.name)).toStrictEqual(['trakt-extension.history.production.second']);
+      expect([...peer.channels].map(channel => channel.name)).toStrictEqual(['trakt-extension.edits.production.second']);
       expect(original.onmessage).toBeNull();
-      changeFromPeer();
+      peer.publish('history');
       expect(activity.historyRevision).toBe(0);
       isAuthenticated.value = false;
-      expect(channels.size).toBe(0);
+      expect(peer.channels.size).toBe(0);
       isAuthenticated.value = true;
-      expect(channels.size).toBe(1);
+      expect(peer.channels.size).toBe(1);
       lifetime.abort();
-      expect(channels.size).toBe(0);
+      expect(peer.channels.size).toBe(0);
     });
   });
 });

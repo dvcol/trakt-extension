@@ -3,11 +3,13 @@ import { computed, onScopeDispose, reactive, ref, watch } from 'vue';
 
 import type { AnyList, AnyListDateTypes, ListEntity, ListItemTypes, ListTypes } from '~/models/list.model';
 
-import { ListType, isNamedList, listKey } from '~/models/list.model';
+import { ListType, isNamedList, listAddress, listKey } from '~/models/list.model';
 import { PageSize } from '~/models/page-size.model';
 import { Logger } from '~/services/logger.service';
+import { namedListTopic } from '~/services/trakt/profile-edits';
 import { useListEdits } from '~/stores/composable/use-list-edits';
 import { useListPages } from '~/stores/composable/use-list-pages';
+import { useProfileEdits } from '~/stores/composable/use-profile-edits';
 import { useListsStoreRefs } from '~/stores/data/lists.store';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
@@ -39,6 +41,7 @@ export const useListStore = defineStore(ListStoreConstants.Store, () => {
   const threshold = ref(4);
 
   const unavailable = reactive(new Set<string>());
+  const blockActions = (list: ListEntity) => unavailable.add(listKey(list));
   const isListUnavailable = (list: ListEntity) => unavailable.has(listKey(list));
   const memberships = reactive(new Map<string, Membership>());
   const saveState = async () => storage.local.set(ListStoreConstants.LocalPageSize, pageSize.value);
@@ -59,8 +62,9 @@ export const useListStore = defineStore(ListStoreConstants.Store, () => {
     record({ list, limit, rows, complete, merge }) {
       if (!isNamedList(list) && list.type !== ListType.Watchlist && list.type !== ListType.Favorites) return;
       const id = listKey(list);
-      unavailable.delete(id);
-      const previous = memberships.get(id);
+      // After a peer write the old positives and local receipts are no longer evidence for an unseen item.
+      const wasBlocked = unavailable.delete(id);
+      const previous = wasBlocked ? undefined : memberships.get(id);
       const entries = merge && previous ? previous.entries : new Set<string>();
       /** A page may omit a confirmed change. An observed row or a complete read supersedes it. */
       const changes = !complete && previous ? previous.changes : new Map<string, boolean>();
@@ -79,7 +83,10 @@ export const useListStore = defineStore(ListStoreConstants.Store, () => {
   });
   const edits = useListEdits({
     isAuthenticated,
-    reconcile: pages.reconcileEdit,
+    reconcile(list, reason) {
+      if (reason === 'stale') blockActions(list);
+      return pages.reconcileEdit(list, reason !== 'confirmed');
+    },
     isListUnavailable,
     apply({ list, itemType, remove, targets }, { status, accepted }) {
       if (list.type === ListType.History || list.type === ListType.Collection) return;
@@ -102,7 +109,7 @@ export const useListStore = defineStore(ListStoreConstants.Store, () => {
     },
   });
   function forgetMembership(list: ListEntity) {
-    unavailable.add(listKey(list));
+    blockActions(list);
     memberships.delete(listKey(list));
     edits.forget(list);
   }
@@ -150,12 +157,22 @@ export const useListStore = defineStore(ListStoreConstants.Store, () => {
 
   const isListTypeLoading = (listType: ListTypes) => computed(() => pages.readingType(listType) || edits.writingType(listType));
 
-  let ready = false;
+  const ready = ref(false);
+  useProfileEdits(ready, key => {
+    if (key === 'history') return;
+    const affected = (list: ListEntity) => {
+      if (isNamedList(list)) return key === namedListTopic(listAddress(list));
+      return (list.type === ListType.Watchlist || list.type === ListType.Favorites) && key === list.type;
+    };
+    // A write can be queued even when the first membership read has failed.
+    edits.markStale(affected);
+    pages.refreshMemberships({ affected, stale: blockActions });
+  });
   let lifetime: AbortSignal | undefined;
   let disposed = false;
   function dispose() {
     disposed = true;
-    ready = false;
+    ready.value = false;
     lifetime?.removeEventListener('abort', dispose);
     pages.dispose();
     edits.dispose();
@@ -165,7 +182,7 @@ export const useListStore = defineStore(ListStoreConstants.Store, () => {
   watch(
     [pageSize, activeList],
     ([size], [priorSize]) => {
-      if (!ready) return;
+      if (!ready.value) return;
       searchList.value = '';
       if (size !== priorSize) saveState().catch(error => Logger.error('Failed to save list page size', error));
       return pages.refreshList();
@@ -179,7 +196,7 @@ export const useListStore = defineStore(ListStoreConstants.Store, () => {
     lifetime = signal;
     lifetime?.addEventListener('abort', dispose, { once: true });
     await restoreState();
-    if (!disposed) ready = true;
+    if (!disposed) ready.value = true;
   };
 
   return {

@@ -1,5 +1,6 @@
 import { expired, sameGrant, type Grant } from './grant-store';
 import { checkProfile, ProfileChanged } from './profile-cache';
+import { announceProfileEdit, namedListTopic } from './profile-edits';
 import { renewRead } from './session-read';
 import { snapshotRequest } from './snapshot-request';
 
@@ -107,6 +108,8 @@ export function postList(owner: ProfileClients, input: ListPost, currentEdit?: (
     },
     async invalidate(profile) {
       const results = await Promise.allSettled(affectedPages(profile, change).map(page => page.invalidateAfterEdit()));
+      if (change.resource === 'watchlist' || change.resource === 'favorites') announceProfileEdit(profile, change.resource);
+      if (change.resource === 'list') announceProfileEdit(profile, namedListTopic(change.payload));
       if (results.some(result => result.status === 'rejected')) Logger.warn('Unable to invalidate all affected list pages');
     },
   });

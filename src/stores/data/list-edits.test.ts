@@ -5,6 +5,8 @@ import { ref } from 'vue';
 import { useListStore } from './list.store';
 
 import { DefaultLists, DefaultListId, ListType, type ListEntity } from '~/models/list.model';
+import { ProfileChanged } from '~/services/trakt/profile-cache';
+import { stubProfileEdits } from '~/services/trakt/profile-edits.mock';
 import { useWatchedUpdates } from '~/stores/composable/use-list-update';
 
 const { add, remove, read, notify, progress, history, collection } = vi.hoisted(() => {
@@ -68,6 +70,7 @@ describe('list write confirmation', () => {
   });
   afterEach(() => {
     disposePinia(pinia);
+    vi.unstubAllGlobals();
     vi.useRealTimers();
     vi.resetAllMocks();
   });
@@ -152,6 +155,52 @@ describe('list write confirmation', () => {
     remove.watchlist.mockResolvedValueOnce(deleted);
     await expect(store.addToOrRemoveFromList({ ...action, remove: true })).resolves.toBe('confirmed');
     expect(member(42)).toBeTruthy();
+  });
+
+  it('stops a queued add after a peer edit even when the first lookup failed', async () => {
+    expect.assertions(4);
+    const peer = stubProfileEdits();
+    const store = useListStore();
+    await store.initListStore();
+    read.watchlist.mockRejectedValueOnce(new Error('offline'));
+    await store.refreshList({}, { updateState: false });
+    const held = Promise.withResolvers<void>();
+    const sent = vi.fn();
+    add.watchlist.mockImplementationOnce(async (_query: unknown, current: () => boolean) => {
+      await held.promise;
+      if (!current()) throw new ProfileChanged();
+      sent();
+      return accepted;
+    });
+    const queued = store.addToOrRemoveFromList(action);
+    peer.publish('watchlist', 'trakt-extension.edits.production.viewer');
+    held.resolve();
+    await expect(queued).resolves.toBeUndefined();
+    expect(sent).not.toHaveBeenCalled();
+    expect(notify.success).not.toHaveBeenCalled();
+    expect(store.isListTypeLoading(ListType.Watchlist).value).toBeFalsy();
+  });
+
+  it('keeps the newer removal when a late add receipt is followed by a failed read', async () => {
+    expect.assertions(6);
+    const peer = stubProfileEdits();
+    const store = useListStore();
+    await store.initListStore();
+    await store.fetchListItems();
+    const held = Promise.withResolvers<unknown>();
+    add.watchlist.mockReturnValueOnce(held.promise);
+    const editing = store.addToOrRemoveFromList(action);
+    peer.publish('watchlist', 'trakt-extension.edits.production.viewer');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(member(42)).toBeFalsy();
+    read.watchlist.mockRejectedValueOnce(new Error('offline'));
+    held.resolve(accepted);
+    await editing;
+    expect(member(42)).toBeFalsy();
+    expect(store.isListUnavailable(Watchlist)).toBeTruthy();
+    expect(store.listFailure).toBeDefined();
+    expect(notify.success).not.toHaveBeenCalled();
+    expect(add.watchlist).toHaveBeenCalledTimes(1);
   });
 
   it('warns when an opposite pending edit prevents adding the entire selection', async () => {
