@@ -5,6 +5,7 @@ import { computed, reactive, ref } from 'vue';
 import type { RecursiveRecord } from '@dvcol/common-utils/common';
 import type { SettingsAuth, UserSetting } from '~/models/trakt-service.model';
 
+import { isAccount } from '~/models/account.model';
 import { isLoginAuthResponseSuccess } from '~/models/login/login-auth-response';
 import { Logger } from '~/services/logger.service';
 import { authPrefix, changeAuth, type Grant, restoreAuth, sameGrant, SignInRequired } from '~/services/trakt/grant-store';
@@ -25,17 +26,6 @@ type SettingsAuthenticated = {
 };
 
 type SettingsAuths = Record<string, SettingsAuth>;
-
-function isAccount(account: unknown): account is string {
-  if (typeof account !== 'string' || !account.length || account.trim() !== account || account === defaultUser || account in Object.prototype)
-    return false;
-  try {
-    encodeURIComponent(account);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 const AuthStoreConstants = {
   Store: 'settings.auth',
@@ -142,6 +132,7 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
     const request = generation;
     const current = sessionOwner(signal);
     const profiles = useUserSettingsStore();
+    let refreshProfile = false;
 
     loading.value = true;
     restoring.value = true;
@@ -157,7 +148,7 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
       updateSnapshot(owner, saved);
       rejected = undefined;
       recovery.value = undefined;
-      if (saved?.trakt?.access_token && previous !== saved.trakt.access_token) await profiles.fetchUserSettings(TraktService.isStaging, current);
+      refreshProfile = !!saved?.trakt?.access_token && previous !== saved.trakt.access_token;
     } catch (error) {
       if (!current()) return;
       recovery.value = error instanceof SignInRequired ? 'sign-in' : 'retry';
@@ -167,6 +158,11 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
         loading.value = false;
         restoring.value = false;
       }
+    }
+
+    // A known account can resume as soon as its grant is installed. Fresh sign-ins still need identification.
+    if (refreshProfile && current()) {
+      profiles.fetchUserSettings(TraktService.isStaging, current).catch(() => Logger.warn('Unable to refresh the profile'));
     }
   };
 

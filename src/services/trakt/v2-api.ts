@@ -2,6 +2,7 @@ import { createTraktApi, HttpError } from '@dvcol/trakt-v2';
 
 import { expired, validToken, type Grant } from './grant-store';
 
+import { checkProfile } from './profile-cache';
 import { isPrivateUserDenial, renewRead } from './session-read';
 import { IncompleteGrant } from './v2-session';
 import { parseLibraryBody, readLibraryBody, readViewingBody } from './viewing-body';
@@ -17,6 +18,7 @@ import type { RatingEdit } from '~/models/rating-edit.model';
 
 import type { useAuthSettingsStore } from '~/stores/settings/auth.store';
 
+import { accountProfile } from '~/models/account.model';
 import { activitySnapshot } from '~/models/activity.model';
 import { matchesBatch } from '~/models/pagination.model';
 import { upNextPage } from '~/models/progress.model';
@@ -129,6 +131,44 @@ async function requestApi<Result>(
     }
     throw error;
   }
+}
+
+/** Validate a profile before publishing the identity or saving it on this device. */
+async function fetchAccount(client: ReturnType<typeof createTraktApi>, signal: AbortSignal) {
+  const response = await client.users.settings(undefined, { signal, cache: 'no-store' });
+  const result = accountProfile.safeParse(response.data);
+  if (response.status !== 200 || !result.success) throw new Error('Missing Trakt profile');
+  return result.data;
+}
+
+/** A sign-in has no selected account yet. Never refresh or replace the active grant on its behalf. */
+function identifyAccount(grant: Grant, signal: AbortSignal) {
+  const client = createTraktApi({
+    clientId: traktClientSettings.client_id,
+    fetch: fetchTrakt,
+    session: {
+      getToken: () => grant.access_token,
+      getSignal: () => signal,
+      async refresh() {
+        throw new Error('Trakt could not identify the new account');
+      },
+    },
+  });
+  return fetchAccount(client, signal);
+}
+
+async function readAccount(owner: ProfileClients, context: ReadContext, signal: AbortSignal) {
+  const profile = await requestApi(owner, signal, client => fetchAccount(client, signal), {
+    ...context,
+    async fetch(input, init) {
+      await checkProfile(owner, { requireSaved: true });
+      if (signal.aborted) throw new DOMException('Profile read cancelled', 'AbortError');
+      return fetchTrakt(input, init);
+    },
+  });
+  await checkProfile(owner, { requireSaved: true });
+  if (profile.user.username !== owner.account) throw new Error('Unexpected Trakt profile');
+  return profile;
 }
 
 function readActivity(owner: ProfileClients, context: ReadContext, signal?: AbortSignal) {
@@ -531,6 +571,8 @@ export {
   writeList,
   postRating,
   postRemoval,
+  identifyAccount,
+  readAccount,
   readActivity,
   readWatching,
   readCalendar,

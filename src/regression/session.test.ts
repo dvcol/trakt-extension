@@ -196,6 +196,8 @@ describe('session persistence and request ownership', () => {
     mockRotation({ username: 'second', name: 'second', status });
     const auth = useAuthSettingsStore();
     await auth.initAuthStore();
+    // Readiness no longer waits for optional account details.
+    await vi.waitUntil(() => !useUserSettingsStore().userSettingLoading);
     const firstSaved = await storage.sync.get<ReturnType<typeof grant>>(GRANT_KEY);
     const secondSaved = await storage.sync.get<ReturnType<typeof grant>>('settings.auth.second');
     expect(refresh).toHaveBeenCalledTimes(1);
@@ -213,6 +215,8 @@ describe('session persistence and request ownership', () => {
     mockRotation({ username: 'first', name: 'Example Viewer', status: 200 });
     const auth = useAuthSettingsStore();
     await auth.initAuthStore();
+    // Readiness no longer waits for optional account details.
+    await vi.waitUntil(() => !useUserSettingsStore().userSettingLoading);
     expect(transport).toHaveBeenCalledTimes(2);
     const profile = useUserSettingsStore().userSetting?.user?.username;
     expect({ active: auth.user, profile }).toStrictEqual({ active: 'first', profile: 'first' });

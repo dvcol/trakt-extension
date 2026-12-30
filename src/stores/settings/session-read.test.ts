@@ -3,6 +3,7 @@ import { createPinia, disposePinia, getActivePinia, setActivePinia } from 'pinia
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useAuthSettingsStore } from './auth.store';
+import { useUserSettingsStore } from './user.store';
 
 import type { Pinia } from 'pinia';
 
@@ -650,12 +651,14 @@ describe('foreground session recovery', () => {
       'sign out': () => session.setAuth(),
     };
     await changes[action]();
-    gate.resolve(grant('fresh'));
+    const renewed = grant('fresh');
+    gate.resolve(renewed);
     await expect(read).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.waitUntil(() => !useUserSettingsStore().userSettingLoading);
     const paths = transport.mock.calls.map(([input]) => new URL(String(input)).pathname.split('/').pop());
     expect(paths).toStrictEqual(action === 'switch' ? ['last_activities', 'settings'] : ['last_activities']);
     expect(session.user).toBe(action === 'switch' ? 'other' : account);
     const saved = await storage.sync.get(key);
-    expect(saved).toStrictEqual(action === 'sign out' ? undefined : { trakt: grant('fresh') });
+    expect(saved).toStrictEqual(action === 'sign out' ? undefined : { trakt: renewed });
   });
 });
