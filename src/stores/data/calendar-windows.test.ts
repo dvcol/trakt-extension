@@ -1287,7 +1287,133 @@ describe('calendar windows', () => {
     }
   });
 
+  it.each([
+    { latest: 'unchanged', expected: ['2026-12-06'], top: 0, offsetsAfter: [14 * 145] },
+    { latest: 'end', expected: ['2027-01-03'], top: 1200, offsetsAfter: [] },
+    { latest: undefined, expected: [], top: 700, offsetsAfter: [] },
+  ] as const)(
+    '#495 keeps the latest edge ($latest) across activity eviction with the center visible',
+    async ({ latest, expected, top, offsetsAfter }) => {
+      expect.assertions(4);
+      const store = useCalendarStore();
+      const wrapper = mount(CalendarComponent);
+      try {
+        await vi.advanceTimersByTimeAsync(1);
+        const interrupted = Promise.withResolvers<never[]>();
+        const replacement = Promise.withResolvers<never[]>();
+        calendar.mockReturnValueOnce(interrupted.promise).mockResolvedValueOnce([movie]).mockReturnValueOnce(replacement.promise);
+        visibility(true);
+        visibility(false);
+        await vi.advanceTimersByTimeAsync(400);
+        const surface = wrapper.getComponent({ name: 'ListSurface' });
+        viewport.scrollTop = 0;
+        scrollTo.mockClear();
+        surface.vm.$emit('onPendingScroll', 'start');
+        activity.clearingCalendar = true;
+        interrupted.resolve([]);
+        await vi.advanceTimersByTimeAsync(10);
+        activity.calendarRevision += 1;
+        activity.clearingCalendar = false;
+        await vi.advanceTimersByTimeAsync(400);
+        expect(store.loading).toBeTruthy();
+        viewport.scrollTop = top;
+        if (latest !== 'unchanged') surface.vm.$emit('onPendingScroll', latest);
+        replacement.resolve([]);
+        await vi.advanceTimersByTimeAsync(500);
+        expect(calendar.mock.calls.filter(([, type]) => type === 'movies').map(([query]) => query.start_date)).toStrictEqual([
+          '2026-12-20',
+          '2026-12-20',
+          '2026-12-20',
+          ...expected,
+        ]);
+        expect(offsets()).toStrictEqual(offsetsAfter);
+        expect(store.loading).toBeFalsy();
+      } finally {
+        wrapper.unmount();
+      }
+    },
+  );
+
+  it('#495 does not extend stale dates after a failed refresh or replay the scroll on retry', async () => {
+    expect.assertions(4);
+    const store = useCalendarStore();
+    const wrapper = mount(CalendarComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      const held = Promise.withResolvers<never[]>();
+      calendar.mockReturnValueOnce(held.promise);
+      visibility(true);
+      visibility(false);
+      await vi.advanceTimersByTimeAsync(400);
+      wrapper.getComponent({ name: 'ListSurface' }).vm.$emit('onPendingScroll', 'end');
+      held.reject(new Error('offline'));
+      await vi.advanceTimersByTimeAsync(400);
+      expect(store.failed).toBe('reload');
+      expect(calendar).toHaveBeenCalledTimes(4);
+      await wrapper.get('button').trigger('click');
+      await vi.advanceTimersByTimeAsync(400);
+      expect(store.failed).toBeUndefined();
+      expect(dates(store.calendar)).toStrictEqual(sequence('2026-12-20', 14));
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
   describe.each(['calendar', 'releases'] as const)('scroll demand in %s', route => {
+    /** Observe one request per interval across the two different feed shapes. */
+    async function mountWindow() {
+      const events = useCalendarStore();
+      const films = useReleasesStore();
+      await films.restoreState();
+      const store = route === 'calendar' ? events : films;
+      const rows = () => (route === 'calendar' ? events.calendar : films.releases);
+      const reads = () => {
+        if (route === 'releases') return releases.mock.calls.map(([query]) => dayKey(query.from));
+        return calendar.mock.calls.filter(([, type]) => type === 'movies').map(([query]) => query.start_date);
+      };
+      const wrapper = mount(route === 'calendar' ? CalendarComponent : ReleasesComponent);
+      return { store, rows, reads, wrapper };
+    }
+
+    /** Hold one feed until the viewer finishes scrolling. */
+    function holdNextRead() {
+      const held = Promise.withResolvers<never[]>();
+      if (route === 'calendar') calendar.mockReturnValueOnce(held.promise);
+      else releases.mockReturnValueOnce(held.promise.then(() => page(1, 0, [])));
+      return held;
+    }
+
+    it.each([
+      { edge: 'start', additional: ['2026-12-06'], top: 0, expected: [14 * 145] },
+      { edge: 'end', additional: ['2027-01-03'], top: 1200, expected: [] },
+      { edge: undefined, additional: [], top: 400, expected: [] },
+    ] as const)('#495 follows the last edge ($edge) reached during a same-day refresh', async ({ edge, additional, top, expected }) => {
+      expect.assertions(5);
+      const { wrapper, store, reads } = await mountWindow();
+      try {
+        await vi.advanceTimersByTimeAsync(1);
+        visibility(true);
+        const held = holdNextRead();
+        visibility(false);
+        await vi.advanceTimersByTimeAsync(400);
+        scrollTo.mockClear();
+        const surface = wrapper.getComponent({ name: 'ListSurface' });
+        surface.vm.$emit('onPendingScroll', 'start');
+        surface.vm.$emit('onPendingScroll', 'end');
+        viewport.scrollTop = top;
+        surface.vm.$emit('onPendingScroll', edge);
+        expect(store.loading).toBeTruthy();
+        expect(reads()).toStrictEqual(['2026-12-20', '2026-12-20']);
+        held.resolve([]);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(reads()).toStrictEqual(['2026-12-20', '2026-12-20', ...additional]);
+        expect(store.loading).toBeFalsy();
+        expect(offsets()).toStrictEqual(expected);
+      } finally {
+        wrapper.unmount();
+      }
+    });
+
     it.each([
       ['start', false],
       ['end', false],
@@ -1295,21 +1421,10 @@ describe('calendar windows', () => {
       ['end', true],
     ] as const)('follows a pending %s reversal exactly once after failure=%s', async (first, failed) => {
       expect.assertions(6);
-      const events = useCalendarStore();
-      const films = useReleasesStore();
-      await films.restoreState();
-      const store = route === 'calendar' ? events : films;
-      const rows = () => (route === 'calendar' ? events.calendar : films.releases);
-      const reads = () =>
-        route === 'calendar'
-          ? calendar.mock.calls.filter(([, type]) => type === 'movies').map(([q]) => q.start_date)
-          : releases.mock.calls.map(([q]) => dayKey(q.from));
-      const wrapper = mount(route === 'calendar' ? CalendarComponent : ReleasesComponent);
+      const { wrapper, store, rows, reads } = await mountWindow();
       try {
         await vi.advanceTimersByTimeAsync(1);
-        const held = Promise.withResolvers<never[]>();
-        if (route === 'calendar') calendar.mockReturnValueOnce(held.promise);
-        else releases.mockReturnValueOnce(held.promise.then(() => page(1, 0, [])));
+        const held = holdNextRead();
         const surface = wrapper.getComponent({ name: 'ListSurface' });
         const other = first === 'start' ? 'end' : 'start';
         const near = first === 'start' ? '2026-12-06' : '2027-01-03';

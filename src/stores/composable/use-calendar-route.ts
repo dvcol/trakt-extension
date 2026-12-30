@@ -40,19 +40,21 @@ export function useCalendarRoute(options: Options) {
   };
   const canLoad = () => active && !document.hidden && !filter?.value && isAuthenticated.value && !loading.value;
   /** The store records and reports read failures. DOM and lifecycle callbacks have no consumer for a rejected read. */
-  const run = async (request: () => Promise<unknown>, direction: CalendarDirection = 'reload'): Promise<void> => {
+  const run = async (request: () => Promise<unknown>, direction: CalendarDirection = 'reload', interrupted?: CalendarEdge): Promise<void> => {
     if (!canLoad()) return;
     reconnected.value = false;
     connection.recheck();
-    const pending: Demand = { edge: direction === 'reload' ? undefined : direction };
-    demand = direction === 'reload' ? undefined : pending;
+    const pending: Demand = { edge: direction === 'reload' ? interrupted : direction };
+    // A refresh keeps the current dates scrollable. A new selection has no usable edges yet.
+    demand = replacing.value || !rows.value.length ? undefined : pending;
     try {
       await request();
     } catch {
+      // After a failed refresh, retry the same dates before extending the window.
+      if (direction === 'reload' && demand === pending) cancel();
       Logger.debug('Calendar route update failed');
     }
-    // Wait for the prepend compensation before capturing the opposite edge’s anchor.
-    // During cache eviction the route still owns the interrupted scroll until invalidation arrives.
+    // Wait for scroll compensation and keep an interrupted edge until cache eviction finishes.
     if (demand !== pending || loading.value) return;
     cancel();
     const next = pending.edge;
@@ -155,10 +157,10 @@ export function useCalendarRoute(options: Options) {
       if (!dirty) return;
       const edge = demand?.edge;
       if (dirty !== previous) cancel();
-      // The visible rows still belong to the previous day during a replacement.
-      // An off-screen anchor for that window must not prevent the new day from loading.
       if (filtering) return;
-      if (replacing.value || !away) return load();
+      // A new day supersedes the old viewport. Refreshing the same dates keeps the last scroll.
+      if (replacing.value) return load();
+      if (!away) return run(refresh, 'reload', edge);
       if (edge && dirty !== previous) return run(edges[edge], edge);
     });
 
