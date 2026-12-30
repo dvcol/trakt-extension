@@ -1,7 +1,5 @@
 <script lang="ts" setup>
-import { computed, ref } from 'vue';
-
-const { disabled } = defineProps({
+defineProps({
   disabled: {
     type: Boolean,
     required: false,
@@ -13,9 +11,6 @@ const { disabled } = defineProps({
     default: false,
   },
 });
-
-const hover = ref(false);
-const animate = computed(() => !disabled || hover.value);
 </script>
 
 <template>
@@ -24,8 +19,8 @@ const animate = computed(() => !disabled || hover.value);
     width="1em"
     height="1em"
     viewBox="0 0 24 24"
-    @mouseenter="hover = true"
-    @mouseleave="hover = false"
+    aria-hidden="true"
+    focusable="false"
   >
     <g
       stroke="currentColor"
@@ -35,12 +30,12 @@ const animate = computed(() => !disabled || hover.value);
     >
       <path
         fill="none"
-        :stroke-dasharray="!animate ? 0 : 14"
-        :stroke-dashoffset="!animate ? 0 : 14"
+        :stroke-dasharray="disabled ? 0 : 14"
+        :stroke-dashoffset="disabled ? 0 : 14"
         d="M6 19h12"
       >
         <animate
-          v-if="animate"
+          v-if="!disabled"
           fill="freeze"
           attributeName="stroke-dashoffset"
           dur="0.4s"
@@ -49,7 +44,7 @@ const animate = computed(() => !disabled || hover.value);
       </path>
       <path fill="currentColor" d="M12 4 h2 v6 h2.5 L12 14.5M12 4 h-2 v6 h-2.5 L12 14.5">
         <animate
-          v-if="animate"
+          v-if="!disabled"
           attributeName="d"
           calcMode="linear"
           dur="1.5s"

@@ -251,12 +251,6 @@ export default defineConfig(
       'yml/quotes': yamlQuotes,
     },
   },
-  // The legacy preset registered accessibility without any active rules.
-  // Only warn for existing findings in these components. New components use the recommended errors.
-  {
-    files: ['src/components/icons/IconDownload.vue'],
-    rules: { 'vuejs-accessibility/mouse-events-have-key-events': 'warn', 'vuejs-accessibility/no-static-element-interactions': 'warn' },
-  },
   {
     // This consumer is copied out of the repo and imports the installed tarball.
     files: ['test/package/consumer.mts'],
