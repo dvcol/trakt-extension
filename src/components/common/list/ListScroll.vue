@@ -1,7 +1,7 @@
 <script lang="ts" setup>
 import { NFlex, NTimeline, NVirtualList } from 'naive-ui';
 
-import { computed, ref, toRefs } from 'vue';
+import { computed, ref, shallowReactive, toRefs } from 'vue';
 
 import type { PropType, Ref, Transition } from 'vue';
 
@@ -15,6 +15,7 @@ import ListLoadMore from '~/components/common/list/ListLoadMore.vue';
 import {
   type ListScrollItem,
   ListScrollItemType,
+  type RowHighlight,
   type VirtualListProps,
   type VirtualListRef,
 } from '~/models/list-scroll.model';
@@ -220,10 +221,20 @@ const onUpdatedHandler = () => {
   return emits('onUpdated', listApi.list);
 };
 
-const hoverDate = ref<string>();
-const onHover = ({ item, hover }: { item: ListScrollItem; hover: boolean }) => {
-  if (hover) hoverDate.value = item.date?.current?.toDateString();
-};
+// Each mounted row owns a stable date ref. A refresh can correct the date without replacing the row.
+const highlighted = shallowReactive<{
+  pointer?: RowHighlight['date'];
+  focus?: RowHighlight['date'];
+}>({});
+const highlightedDate = computed(() =>
+  (highlighted.focus ?? highlighted.pointer)?.value?.toDateString(),
+);
+
+/** A late blur or disposal from a recycled row must not clear its successor. */
+function highlight({ date, active, source }: RowHighlight) {
+  if (active) highlighted[source] = date;
+  else if (highlighted[source] === date) highlighted[source] = undefined;
+}
 
 const onLoadMore = (payload: { page: number; pageCount: number; pageSize: number }) => {
   emits('onloadMore', { listRef, ...payload });
@@ -339,14 +350,14 @@ const listPaddingBottom = computed(() => {
           :backdrop="showBackdrop"
           :poster-type="overridePanelType"
           :content-height="contentHeight"
-          :hover="hoverDate === item.date?.current?.toDateString()"
+          :hover="highlightedDate === item.date?.current?.toDateString()"
           :scroll-into-view="scrollIntoView?.includes(item.key)"
           :show-progress="showProgress"
           :show-played="showPlayed"
           :show-collected="showCollected"
           :show-watching="showWatching"
           :show-tag-loader="showTagLoader"
-          @on-hover="onHover"
+          @highlight="highlight"
           @on-item-click="(...args) => $emit('onItemClick', ...args)"
           @on-scroll-into-view="(...args) => $emit('onScrollIntoView', ...args)"
           @on-scroll-out-of-view="(...args) => $emit('onScrollOutOfView', ...args)"

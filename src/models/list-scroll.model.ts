@@ -115,6 +115,12 @@ export type AnchorLinkUrl = {
   onClick?: (event: MouseEvent, link: { url?: string; label?: string }) => void;
 };
 
+export type RowHighlight = {
+  source: 'pointer' | 'focus';
+  date: Readonly<Ref<Date | undefined>>;
+  active: boolean;
+};
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- meta is intentionally weakly typed
 export type ListScrollItem<T extends Record<string, any> = ListScrollItemMeta> = Omit<PosterItem, 'type'> & {
   id: string | number;

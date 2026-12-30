@@ -1,21 +1,17 @@
 <script setup lang="ts">
 import { NButtonGroup, NEmpty, NFlex, NSkeleton, NTime, NTimelineItem } from 'naive-ui';
 
-import {
-  computed,
-  defineProps,
-  onBeforeUnmount,
-  onMounted,
-  type PropType,
-  ref,
-  toRefs,
-} from 'vue';
+import { computed, onBeforeUnmount, onMounted, type PropType, ref, toRefs } from 'vue';
 
 import type { PosterItem } from '~/models/poster.model';
 
 import ListItemPanel from '~/components/common/list/ListItemPanel.vue';
 import PosterComponent from '~/components/common/poster/PosterComponent.vue';
-import { type ListScrollItem, ListScrollItemType } from '~/models/list-scroll.model';
+import {
+  type ListScrollItem,
+  ListScrollItemType,
+  type RowHighlight,
+} from '~/models/list-scroll.model';
 import { useAppStateStoreRefs } from '~/stores/app-state.store';
 import { useI18n } from '~/utils/i18n.utils';
 
@@ -109,7 +105,7 @@ const props = defineProps({
 });
 
 const emit = defineEmits<{
-  (e: 'onHover', event: { item: ListScrollItem; hover: boolean }): void;
+  (e: 'highlight', event: RowHighlight): void;
   (e: 'onItemClick', event: { item: ListScrollItem; force?: boolean }): void;
   (e: 'onScrollIntoView', event: { item: ListScrollItem; ref?: HTMLDivElement }): void;
   (e: 'onScrollOutOfView', event: { item: ListScrollItem; ref?: HTMLDivElement }): void;
@@ -146,7 +142,7 @@ const hoverTimeout = ref<ReturnType<typeof setTimeout>>();
 const overOpen = (e: MouseEvent) => {
   clearTimeout(hoverTimeout.value);
   if (open.value) return;
-  if (e.shiftKey || e.ctrlKey || e.shiftKey || e.metaKey) return;
+  if (e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
   const offsetWidth = (root.value?.clientWidth ?? window.innerWidth) - e.clientX;
   if (offsetWidth > 50) return;
   hoverTimeout.value = setTimeout(() => {
@@ -154,12 +150,19 @@ const overOpen = (e: MouseEvent) => {
   }, 100);
 };
 
-const onHover = (_event: MouseEvent, _hover: boolean) => {
-  emit('onHover', { item: item?.value, hover: _hover });
-  open.value = _hover && (_event.altKey || _event.ctrlKey);
-  if (!_hover) dragged.value = 0;
-  if (!_hover) return clearTimeout(hoverTimeout.value);
-  return overOpen(_event);
+const date = computed(() => item.value.date?.current);
+
+/** Leave the focused date highlighted even when the pointer leaves the list. */
+const onHover = (event: MouseEvent, active: boolean) => {
+  emit('highlight', { date, source: 'pointer', active });
+  open.value = active && (event.altKey || event.ctrlKey);
+  if (active) return overOpen(event);
+  dragged.value = 0;
+  clearTimeout(hoverTimeout.value);
+};
+
+const onFocus = (active: boolean) => {
+  emit('highlight', { date, source: 'focus', active });
 };
 
 const touchStart = ref<TouchEvent>();
@@ -194,7 +197,6 @@ const noHead = computed(
 const nextHasHead = computed(
   () => hideDate.value || nextHasHeader.value || !item?.value?.date?.sameDayAsNext,
 );
-const date = computed(() => item?.value?.date?.current);
 
 const isToday = computed(
   () => date.value?.toLocaleDateString() === new Date().toLocaleDateString(),
@@ -213,6 +215,11 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  clearTimeout(hoverTimeout.value);
+  clearTimeout(focusTimeout.value);
+  // A virtual row can disappear without a blur or mouseleave event.
+  onFocus(false);
+  emit('highlight', { date, source: 'pointer', active: false });
   if (!scrollIntoView.value) return;
   emit('onScrollOutOfView', {
     item: item?.value,
@@ -223,7 +230,20 @@ onBeforeUnmount(() => {
 const itemHeight = computed(() => (height?.value ? `${height.value}px` : undefined));
 
 const onClick = (e: MouseEvent | KeyboardEvent) =>
-  emit('onItemClick', { item: item?.value, force: e.shiftKey });
+  emit('onItemClick', { item: item.value, force: e.shiftKey });
+
+/** Only the row itself owns these shortcuts. Links and quick actions handle their own keys. */
+const onRowKey = (event: KeyboardEvent) => {
+  if (event.isComposing || event.defaultPrevented) return;
+  // A held Enter can open another tab on every repeat, even if a link stops propagation.
+  if (event.repeat) {
+    if (event.key === 'Enter') event.preventDefault();
+    return;
+  }
+  if (event.target !== event.currentTarget) return;
+  if (event.key === 'Enter') return onClick(event);
+  if (event.key === 'Alt' || event.key === 'Control') open.value = !open.value;
+};
 </script>
 
 <template>
@@ -249,9 +269,9 @@ const onClick = (e: MouseEvent | KeyboardEvent) =>
     :color="loading ? 'grey' : 'var(--trakt-color-dark)'"
     @click="onClick"
     @click.middle="open = !open"
-    @keydown.enter="onClick"
-    @keydown.alt="open = !open"
-    @keydown.ctrl="open = !open"
+    @keydown.capture="onRowKey"
+    @focusin="onFocus(true)"
+    @focusout="onFocus(false)"
     @mouseenter.passive="onHover($event, true)"
     @mouseleave.passive="onHover($event, false)"
     @mousemove.passive="overOpen"
@@ -277,7 +297,7 @@ const onClick = (e: MouseEvent | KeyboardEvent) =>
         <NFlex
           v-if="!hideDate"
           class="header"
-          :class="{ hover, today: isToday }"
+          :class="{ hover: hover, today: isToday }"
           vertical
           justify="flex-start"
           align="center"
@@ -331,7 +351,7 @@ const onClick = (e: MouseEvent | KeyboardEvent) =>
             ref="buttons"
             class="tile-buttons"
             :class="{
-              open,
+              open: open,
               dragged: dragged > 0 && dragged < 100,
               progress: showProgress,
             }"
