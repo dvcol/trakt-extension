@@ -2,7 +2,7 @@ import { createTraktApi, HttpError } from '@dvcol/trakt-http-client';
 
 import { expired, validToken, type Grant } from './grant-store';
 
-import { checkProfile } from './profile-cache';
+import { checkProfile, reserveProfileRead } from './profile-cache';
 import { isPrivateUserDenial, renewRead } from './session-read';
 import { parseLibraryBody, readLibraryBody, readViewingBody } from './viewing-body';
 
@@ -167,17 +167,26 @@ function identifyAccount(grant: Grant, signal: AbortSignal) {
 }
 
 async function readAccount(owner: ProfileClients, context: ReadContext, signal: AbortSignal) {
-  const profile = await requestApi(owner, signal, client => fetchAccount(client, signal), {
-    ...context,
-    async fetch(input, init) {
-      await checkProfile(owner, { requireSaved: true });
-      if (signal.aborted) throw new DOMException('Profile read cancelled', 'AbortError');
-      return fetchTrakt(input, init);
+  const result = await requestApi(
+    owner,
+    signal,
+    async client => {
+      const requestId = await reserveProfileRead(owner, signal);
+      const profile = await fetchAccount(client, signal);
+      return { profile, requestId };
     },
-  });
+    {
+      ...context,
+      async fetch(input, init) {
+        await checkProfile(owner, { requireSaved: true });
+        if (signal.aborted) throw new DOMException('Profile read cancelled', 'AbortError');
+        return fetchTrakt(input, init);
+      },
+    },
+  );
   await checkProfile(owner, { requireSaved: true });
-  if (profile.user.username !== owner.account) throw new Error('Unexpected Trakt profile');
-  return profile;
+  if (result.profile.user.username !== owner.account) throw new Error('Unexpected Trakt profile');
+  return result;
 }
 
 function readActivity(owner: ProfileClients, context: ReadContext, signal?: AbortSignal) {

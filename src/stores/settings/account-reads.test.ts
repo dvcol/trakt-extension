@@ -8,6 +8,7 @@ import { useUserSettingsStore } from './user.store';
 import type { Pinia } from 'pinia';
 
 import { deferred } from '~/regression/fixtures';
+import { clearProfileCache } from '~/services/trakt/profile-cache';
 import { TraktService } from '~/services/trakt.service';
 import { traktClientSettings } from '~/settings/trakt.api';
 import { storage } from '~/utils/browser/browser-storage.utils';
@@ -135,6 +136,139 @@ describe('trakt account reads', () => {
     }
     expect(store.userSetting).toMatchObject(profile('New'));
     await expect(storage.sync.get(profileKey)).resolves.toMatchObject(profile('New'));
+  });
+
+  it.each(['Current', 'Original'])('#505 rejects a late response after another view saved %s', async name => {
+    expect.assertions(5);
+    await storage.sync.set(profileKey, profile('Original'));
+    await useAuthSettingsStore().initAuthStore();
+    const store = useUserSettingsStore();
+    await store.initUserStore();
+    const started = deferred<void>();
+    const gate = deferred<Response>();
+    transport
+      .mockImplementationOnce(() => {
+        started.resolve();
+        return gate.promise;
+      })
+      .mockResolvedValueOnce(Response.json(profile(name)));
+    const waiting = store.fetchUserSettings();
+    const peer = createPinia();
+    try {
+      await started.promise;
+      // Both documents have already restored this grant. A second login would replace the test transport's owner.
+      useAuthSettingsStore(peer).$patch({ user: account, auths: { [account]: { trakt: grant('first') } } });
+      const other = useUserSettingsStore(peer);
+      await other.fetchUserSettings();
+      expect(other.userSetting).toMatchObject(profile(name));
+      await expect(storage.sync.get(profileKey)).resolves.toMatchObject(profile(name));
+    } finally {
+      gate.resolve(Response.json(profile('Stale')));
+      await waiting;
+      disposePinia(peer);
+      setActivePinia(pinia);
+    }
+    expect(store.userSetting?.user?.name).not.toBe('Stale');
+    expect(store.userSettingLoading).toBeFalsy();
+    await expect(storage.sync.get(profileKey)).resolves.toMatchObject(profile(name));
+  });
+
+  it.each(['set', 'get'] as const)('#505 lets logout finish while a profile marker %s is stalled', async operation => {
+    expect.assertions(4);
+    await storage.sync.set(profileKey, profile());
+    await useAuthSettingsStore().initAuthStore();
+    const store = useUserSettingsStore();
+    await store.initUserStore();
+    const gate = deferred<void>();
+    const started = deferred<void>();
+    const { get, set } = storage.local;
+    const hold = async (name: string) => {
+      if (!name.endsWith(':profile-read')) return;
+      started.resolve();
+      await gate.promise;
+    };
+    const stall = {
+      set: () =>
+        vi.spyOn(storage.local, 'set').mockImplementation(async (name, value) => {
+          await hold(name);
+          return set(name, value);
+        }),
+      get: () =>
+        vi.spyOn(storage.local, 'get').mockImplementation(async <Stored>(name: string) => {
+          await hold(name);
+          return get<Stored>(name);
+        }),
+    };
+    stall[operation]();
+    transport.mockResolvedValueOnce(Response.json(profile('Late')));
+    const read = store.fetchUserSettings();
+    await started.promise;
+    const logout = TraktService.logout(account);
+    try {
+      await vi.advanceTimersByTimeAsync(15001);
+      await expect(Promise.race([logout, Promise.resolve('blocked')])).resolves.toBeUndefined();
+      await expect(storage.sync.get(profileKey)).resolves.toBeUndefined();
+    } finally {
+      gate.resolve();
+      await Promise.all([read, logout]);
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    await expect(storage.local.getAll('^trakt-profile:first:')).resolves.toStrictEqual({});
+    expect(store.userSetting).toBeUndefined();
+  });
+
+  it('#505 removes a stalled reservation if another view signed out while it was saving', async () => {
+    expect.assertions(3);
+    await useAuthSettingsStore().initAuthStore();
+    const gate = deferred<void>();
+    const started = deferred<void>();
+    const { set } = storage.local;
+    vi.spyOn(storage.local, 'set').mockImplementationOnce(async (name, value) => {
+      started.resolve();
+      await gate.promise;
+      return set(name, value);
+    });
+    const read = useUserSettingsStore().fetchUserSettings();
+    await started.promise;
+    try {
+      await storage.sync.remove(key);
+      await clearProfileCache('trakt', account);
+    } finally {
+      gate.resolve();
+      await read;
+    }
+    await expect(storage.local.getAll('^trakt-profile:first:')).resolves.toStrictEqual({});
+    await expect(storage.sync.get(profileKey)).resolves.toBeUndefined();
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it('#505 preserves a pending refresh when quota cleanup evicts calendar data', async () => {
+    expect.assertions(3);
+    vi.stubGlobal('chrome', undefined);
+    const usage = vi.spyOn(storage.local, 'getBytesInUse').mockResolvedValue(0);
+    await useAuthSettingsStore().initAuthStore();
+    const store = useUserSettingsStore();
+    const started = deferred<void>();
+    const gate = deferred<Response>();
+    transport
+      .mockImplementationOnce(() => {
+        started.resolve();
+        return gate.promise;
+      })
+      .mockResolvedValueOnce(Response.json([]));
+    const read = store.fetchUserSettings();
+    await started.promise;
+    try {
+      const purge = vi.spyOn(storage.local, 'removeAll');
+      usage.mockResolvedValueOnce(Number.MAX_SAFE_INTEGER);
+      await TraktService.calendar({ start_date: '2026-12-27', days: 7 });
+      expect(purge).toHaveBeenCalledExactlyOnceWith('^trakt-profile:first:(?!meta:)');
+    } finally {
+      gate.resolve(Response.json(profile('Current')));
+      await read;
+    }
+    expect(store.userSetting).toMatchObject(profile('Current'));
+    await expect(storage.sync.get(profileKey)).resolves.toMatchObject(profile('Current'));
   });
 
   it('does not repopulate a profile after another tab signs out', async () => {

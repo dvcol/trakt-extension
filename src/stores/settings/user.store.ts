@@ -78,11 +78,11 @@ export const useUserSettingsStore = defineStore(UserStoreConstants.Store, () => 
     try {
       return await readWithDeadline(
         async signal => {
-          const profile = await TraktService.getUserSettings(signal);
+          const { profile, requestId } = await TraktService.getUserSettings(signal);
           const active = () => !signal.aborted && pending === request && current();
           if (!active()) return;
           const next = { ...profile, isStaging };
-          const refresh = { signal, auth: { trakt: auths.value[owner]?.trakt } };
+          const refresh = { signal, requestId, auth: { trakt: auths.value[owner]?.trakt } };
           await writeProfile({ account: owner, profile: next, current: active, refresh });
           if (active()) userSettings[owner] = next;
           return next;
