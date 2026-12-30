@@ -29,7 +29,7 @@ const remoteEdit = () => {
 vi.mock('~/services/trakt.service', () => ({ TraktService: { watchlist, favorites, list } }));
 vi.mock('~/services/logger.service', () => ({ Logger: { warn: vi.fn(), error: vi.fn() } }));
 vi.mock('~/services/error.service', () => ({ ErrorService: { registerDictionary: register } }));
-vi.mock('~/services/notification.service', () => ({ NotificationService: { error: notify } }));
+vi.mock('~/services/notification.service', () => ({ NotificationService: { error: notify, message: { error: notify } } }));
 vi.mock('~/stores/settings/auth.store', () => ({ useAuthSettingsStoreRefs: () => ({ user, isAuthenticated }) }));
 vi.mock('~/stores/data/lists.store', () => ({ useListsStoreRefs: () => ({ activeList }) }));
 vi.mock('~/stores/data/activity.store', () => ({
@@ -572,13 +572,40 @@ describe('list reads', () => {
     expect(notify).not.toHaveBeenCalled();
   });
 
+  it('#461 reports a hidden activity failure and dismisses it when the list is reactivated', async () => {
+    expect.assertions(5);
+    const shown = ref(true);
+    const wrapper = mount({ setup: () => () => h(KeepAlive, null, { default: () => (shown.value ? h(WatchlistComponent) : h('div')) }) });
+    try {
+      await tick();
+      shown.value = false;
+      await tick();
+      const destroy = vi.fn();
+      notify.mockReturnValueOnce({ destroy });
+      const error = new Error('offline');
+      watchlist.mockRejectedValueOnce(error);
+      remoteEdit();
+      await tick();
+      expect(notify).toHaveBeenCalledExactlyOnceWith('Couldn’t load the list.');
+      expect(destroy).not.toHaveBeenCalled();
+      shown.value = true;
+      await tick();
+      expect(destroy).toHaveBeenCalledTimes(1);
+      expect(useListStore().listFailure).toBeUndefined();
+      expect(visible()).toStrictEqual([17]);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
   it('#455 keeps the first failure visible until a retry confirms an empty list', async () => {
-    expect.assertions(7);
+    expect.assertions(8);
     watchlist.mockRejectedValueOnce(new Error('503'));
     const wrapper = mount(WatchlistComponent);
     try {
       await vi.advanceTimersByTimeAsync(6000);
       expect(wrapper.get('[role="alert"]').text()).toContain('Couldn’t load the list.');
+      expect(notify).not.toHaveBeenCalled();
       expect(wrapper.findComponent({ name: 'ListRows' }).exists()).toBeFalsy();
       const retry = wrapper.get('button');
       expect(retry.text()).toBe('Try again');
@@ -700,7 +727,7 @@ describe('list reads', () => {
   });
 
   it.each([50, 1500])('#280 retains rows and pagination through a %i ms refresh failure and accepts an empty retry', async delay => {
-    expect.assertions(9);
+    expect.assertions(10);
     const store = useListStore();
     await store.fetchListItems();
     const held = Promise.withResolvers<unknown>();
@@ -714,6 +741,7 @@ describe('list reads', () => {
     expect(store.pagination.page).toBe(1);
     expect(store.listLoading).toBeFalsy();
     expect(store.belowThreshold).toBeFalsy();
+    expect(store.listFailure?.page).toBe(1);
     expect(notify).toHaveBeenCalledTimes(1);
     watchlist.mockResolvedValueOnce({ data: [], pagination: { page: 1, pageCount: 0 } });
     await store.fetchListItems();
@@ -722,7 +750,7 @@ describe('list reads', () => {
   });
 
   it('#280 retains the last page through timeouts and mismatched cursors', async () => {
-    expect.assertions(8);
+    expect.assertions(9);
     const store = useListStore();
     await store.fetchListItems();
     const held = Promise.withResolvers<unknown>();
@@ -734,6 +762,7 @@ describe('list reads', () => {
     await expect(store.refreshList({ page: 2 })).resolves.toBeFalsy();
     expect(store.pagination.page).toBe(1);
     expect(store.isItemInList(Watchlist.id, 'movie', 18)).toBeUndefined();
+    expect(store.listFailure).toStrictEqual({ page: 2, changed: true });
     await store.fetchListItems({ page: 2 });
     held.resolve(page(20, 2));
     await tick();
@@ -767,7 +796,7 @@ describe('list reads', () => {
     expect(store.isItemInList(Favorites.id, 'movie', 33)).toBeTruthy();
     expect(visible()).toStrictEqual([17]);
     expect(store.listLoading).toBeFalsy();
-    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledExactlyOnceWith('Couldn’t check list membership.', expect.any(Error));
   });
 
   it.each(['earlier', 'later'] as const)('#198 lets the %s panel release its shared read independently', async phase => {

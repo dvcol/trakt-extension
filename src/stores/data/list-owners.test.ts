@@ -29,7 +29,7 @@ vi.mock('~/stores/settings/extension.store', () => ({ useExtensionSettingsStoreR
 vi.mock('~/services/trakt.service', () => ({ TraktService: { lists, list, add: { list: add }, remove: { list: remove } } }));
 vi.mock('~/services/logger.service', () => ({ Logger: { warn: vi.fn(), error: vi.fn() } }));
 vi.mock('~/services/error.service', () => ({ ErrorService: { registerDictionary: vi.fn() } }));
-vi.mock('~/services/notification.service', () => ({ NotificationService: { message: { success, warning: vi.fn() }, error } }));
+vi.mock('~/services/notification.service', () => ({ NotificationService: { message: { success, warning: vi.fn(), error }, error } }));
 vi.mock('~/stores/settings/auth.store', () => ({ useAuthSettingsStoreRefs: () => ({ user, isAuthenticated }) }));
 vi.mock('~/stores/data/activity.store', () => ({
   useActivityStore: () => ({
@@ -154,8 +154,9 @@ describe('#201 shared list ownership', () => {
   });
 
   it.each([401, 403, 404])('clears only the inaccessible owner after a %s response', async status => {
-    expect.assertions(8);
+    expect.assertions(10);
     const store = useListStore();
+    store.viewActive = true;
     await store.fetchAll([south]);
     await store.fetchListItems({ list: north });
     expect(visible()).toStrictEqual([92]);
@@ -165,10 +166,24 @@ describe('#201 shared list ownership', () => {
     expect([member(north), member(south)]).toStrictEqual([undefined, true]);
     expect(store.listLoading).toBeFalsy();
     expect(store.isListUnavailable(north)).toBeTruthy();
+    expect(store.listFailure?.page).toBe(1);
+    expect(error).not.toHaveBeenCalled();
     await store.addToOrRemoveFromList({ ...action, list: north });
     expect(add).not.toHaveBeenCalled();
     await store.refreshList({ list: north });
     expect(store.isListUnavailable(north)).toBeFalsy();
+  });
+
+  it('#461 shows one inline retry when a background read loses access to the selected collaboration', async () => {
+    expect.assertions(3);
+    const store = useListStore();
+    store.viewActive = true;
+    await store.fetchListItems({ list: north });
+    list.mockRejectedValueOnce(new HttpError(new Response(null, { status: 403 })));
+    await store.refreshList({ list: north, limit: 500 }, { updateState: false });
+    expect(visible()).toStrictEqual([]);
+    expect(store.listFailure?.page).toBe(1);
+    expect(error).not.toHaveBeenCalled();
   });
 
   it('#459 refreshes only known owners and forgets access denied on a remote change', async () => {
@@ -188,7 +203,7 @@ describe('#201 shared list ownership', () => {
   });
 
   it('keeps the same list on a transient failure and never substitutes another owner', async () => {
-    expect.assertions(5);
+    expect.assertions(6);
     const store = useListStore();
     await store.fetchListItems({ list: north });
     list.mockRejectedValue(new Error('offline'));
@@ -198,6 +213,7 @@ describe('#201 shared list ownership', () => {
     expect(visible()).toStrictEqual([]);
     expect([member(north), member(south)]).toStrictEqual([true, undefined]);
     expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'south', list_id: '1234' }), true, expect.any(AbortSignal));
+    expect(store.listFailure?.page).toBe(1);
     expect(error).toHaveBeenCalledTimes(2);
   });
 

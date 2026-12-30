@@ -12,7 +12,7 @@ const { history } = vi.hoisted(() => ({ history: vi.fn() }));
 vi.mock('~/services/trakt.service', () => ({ TraktService: { history } }));
 vi.mock('~/services/logger.service', () => ({ Logger: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('~/services/error.service', () => ({ ErrorService: { registerDictionary: vi.fn() } }));
-vi.mock('~/services/notification.service', () => ({ NotificationService: { error: vi.fn() } }));
+vi.mock('~/services/notification.service', () => ({ NotificationService: { error: vi.fn(), message: { error: vi.fn() } } }));
 vi.mock('~/stores/settings/auth.store', () => ({ useAuthSettingsStoreRefs: () => ({ user: ref('viewer'), isAuthenticated: ref(true) }) }));
 vi.mock('~/stores/data/activity.store', () => ({ useActivityStore: () => ({ evicted: {} }) }));
 

@@ -6,7 +6,6 @@ import { useCalendarSelection } from './use-calendar-selection';
 import { dayKey } from '~/models/calendar-day.model';
 import { ErrorService } from '~/services/error.service';
 import { Logger } from '~/services/logger.service';
-import { NotificationService } from '~/services/notification.service';
 import { type CalendarItem, getEmptyWeeks, spaceDate } from '~/stores/composable/use-calendar';
 import { readWithDeadline } from '~/utils/read-deadline';
 import { ErrorCount, type ErrorDictionary } from '~/utils/retry.utils';
@@ -147,9 +146,7 @@ function useCalendarWindow({ source, weeks, read, canRead }: Options) {
       if (signal.aborted) return;
       failures.value = [...failures.value.filter(previous => previous !== mode), mode];
       errors[key] = ErrorCount.fromDictionary(errors, key, error);
-      const message = `Failed to fetch ${source}`;
-      Logger.error(message);
-      NotificationService.error(message, error);
+      Logger.error(`Failed to fetch ${source}`);
       throw error;
     } finally {
       clearTimeout(timer);

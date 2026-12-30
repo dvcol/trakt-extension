@@ -19,7 +19,7 @@ const transport = vi.hoisted(() => {
   return request;
 });
 vi.mock('~/services/logger.service', () => ({ Logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
-vi.mock('~/services/notification.service', () => ({ NotificationService: { error: vi.fn() } }));
+vi.mock('~/services/notification.service', () => ({ NotificationService: { error: vi.fn(), message: { error: vi.fn() } } }));
 vi.mock('~/stores/data/simkl.store', () => ({ useSimklStore: () => ({}) }));
 
 const account = 'first';
