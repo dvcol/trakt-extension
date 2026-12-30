@@ -1,7 +1,7 @@
 <script lang="ts" setup>
 import { NIcon, NSelect, NSwitch, type SelectOption } from 'naive-ui';
 
-import { type Component, computed, h, onBeforeMount, ref, watch } from 'vue';
+import { type Component, computed, h, ref } from 'vue';
 
 import SettingsFormItem from '~/components/views/settings/SettingsFormItem.vue';
 import {
@@ -22,14 +22,11 @@ import { useListsStore, useListsStoreRefs } from '~/stores/data/lists.store';
 import { useMovieStoreRefs } from '~/stores/data/movie.store';
 import { useRatingsStoreRefs } from '~/stores/data/ratings.store';
 import { useSearchStoreRefs } from '~/stores/data/search.store';
-import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import {
   useExtensionSettingsStore,
   useExtensionSettingsStoreRefs,
 } from '~/stores/settings/extension.store';
-import { defaultUser } from '~/stores/settings/user.store';
 import { useI18n } from '~/utils/i18n.utils';
-import { useWatchActivated } from '~/utils/vue.utils';
 
 const i18n = useI18n('settings', 'tabs');
 
@@ -50,7 +47,7 @@ const {
   iconOnly,
 } = useExtensionSettingsStoreRefs();
 
-const { getIcon, fetchLists } = useListsStore();
+const { getIcon } = useListsStore();
 const { myLists, listsLoading } = useListsStoreRefs();
 
 const selectedLists = computed({
@@ -100,18 +97,6 @@ const renderLabel = (option: ListOption) => [
   }),
   option.label?.toString(),
 ];
-
-onBeforeMount(() => {
-  fetchLists();
-});
-
-const { user } = useAuthSettingsStoreRefs();
-useWatchActivated(
-  watch(user, async _user => {
-    if (!_user || _user === defaultUser) return;
-    await fetchLists();
-  }),
-);
 
 const { init: initMovie } = useMovieStoreRefs();
 const { pageSize: historyPageSize, init: initHistory } = useHistoryStoreRefs();
