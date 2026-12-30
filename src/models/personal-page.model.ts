@@ -81,6 +81,7 @@ function ratingPage(type?: string, page = 1) {
 
 const stats = z.object({ data: statistics });
 
+export type PersonalList = z.infer<typeof list>;
 type PersonalListItem = z.infer<typeof listRow> | z.infer<typeof collectedMovie> | z.infer<typeof collectedShow>;
 type PersonalRating = z.infer<typeof rating>;
 type PersonalStats = z.infer<typeof statistics>;

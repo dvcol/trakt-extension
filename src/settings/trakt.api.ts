@@ -1,44 +1,19 @@
-import { Config as TraktConfig } from '@dvcol/trakt-http-client/config';
-
 import { chromeRuntimeId } from '@dvcol/web-extension-utils/chrome/runtime';
-
-import type { TraktClientSettings } from '@dvcol/trakt-http-client/models';
 
 import { WebConfig } from '~/settings/web.config';
 
-export const Config = {
-  UserAgent: `${import.meta.env.PKG_NAME}/${import.meta.env.PKG_VERSION}`,
-};
+export const productionOrigin = 'https://api.trakt.tv';
 
-export const Production = {
-  ID: import.meta.env.VITE_TRAKT_PRODUCTION_ID,
-  Secret: import.meta.env.VITE_TRAKT_PRODUCTION_SECRET,
-  TraktEndpoint: TraktConfig.Endpoint.Production,
-  RedirectionUrl: `chrome-extension://${chromeRuntimeId}/views/options/index.html`,
-} as const;
-
-export const Staging = {
-  ID: import.meta.env.VITE_TRAKT_STAGING_ID,
-  Secret: import.meta.env.VITE_TRAKT_STAGING_SECRET,
-  TraktEndpoint: TraktConfig.Endpoint.Staging,
-  RedirectionUrl: `chrome-extension://${chromeRuntimeId}/views/options/index.html`,
-} as const;
-
-const client = Production;
-
-const traktClientSettings: TraktClientSettings = {
-  client_id: client.ID,
-  client_secret: client.Secret,
-  redirect_uri: client.RedirectionUrl,
-  endpoint: client.TraktEndpoint,
-
-  useragent: Config.UserAgent,
-};
-
-if (!chromeRuntimeId) {
-  traktClientSettings.redirect_uri = new URL(window.location.pathname, window.location.origin).href.replace(/\/$/, '');
-  traktClientSettings.corsProxy = WebConfig.CorsProxy;
-  traktClientSettings.corsPrefix = WebConfig.CorsPrefix.ApiTrakt;
+/** Keep the extension callback and the installed PWA path aligned with their registered redirects. */
+function redirectUri() {
+  if (chromeRuntimeId) return `chrome-extension://${chromeRuntimeId}/views/options/index.html`;
+  return new URL(window.location.pathname, window.location.origin).href.replace(/\/$/u, '');
 }
 
-export { traktClientSettings };
+export const traktClientSettings = {
+  client_id: import.meta.env.VITE_TRAKT_PRODUCTION_ID,
+  redirect_uri: redirectUri(),
+  endpoint: productionOrigin,
+  corsProxy: chromeRuntimeId ? undefined : WebConfig.CorsProxy,
+  corsPrefix: chromeRuntimeId ? undefined : WebConfig.CorsPrefix.ApiTrakt,
+};

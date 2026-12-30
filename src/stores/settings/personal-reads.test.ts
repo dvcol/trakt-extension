@@ -1,4 +1,4 @@
-import { HttpError } from '@dvcol/trakt-v2';
+import { HttpError } from '@dvcol/trakt-http-client';
 import { shallowMount } from '@vue/test-utils';
 import { createPinia, disposePinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -922,7 +922,7 @@ describe('personal page recovery', () => {
       expect.assertions(4);
       const old = new ProfileClients(account);
       try {
-        await old.trakt.importAuthentication(grant(account));
+        old.setGrant(grant(account));
         const first = { data: [row(1)] };
         const legacy = {
           key: previous,

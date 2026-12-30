@@ -1,4 +1,4 @@
-import { HttpError, RateLimit } from '@dvcol/trakt-v2';
+import { HttpError, RateLimit } from '@dvcol/trakt-http-client';
 import { createPinia, disposePinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 

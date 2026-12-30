@@ -1,6 +1,6 @@
 import { vi } from 'vitest';
 
-import type { TraktMovieExtended } from '@dvcol/trakt-http-client/models';
+import type { MovieDetail } from '~/models/media-detail.model';
 
 /** Compare exact outcomes so a new exception or a different failure cannot pass as a known bug. */
 export function expectedOutcome<Baseline, Target>({ baseline, target }: { baseline: Baseline; target: Target }) {
@@ -33,7 +33,7 @@ export function requestProfile(call: Parameters<typeof fetch>) {
   throw new Error('Missing or unexpected fixture authorization');
 }
 
-export const FILM: TraktMovieExtended = {
+export const FILM: MovieDetail = {
   ...MOVIE,
   tagline: '',
   overview: '',

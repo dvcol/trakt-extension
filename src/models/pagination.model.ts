@@ -1,7 +1,5 @@
 import { z } from 'zod';
 
-import type { TraktClientPagination } from '@dvcol/trakt-http-client/models';
-
 const pageNumber = z.int().positive();
 const count = z.int().nonnegative();
 export const pageMetadata = z.object({
@@ -41,7 +39,7 @@ export function matchesPage(page: number) {
   };
 }
 
-export type StorePagination = Partial<TraktClientPagination>;
+export type StorePagination = Partial<PageCounts>;
 
 export const pageLoaded = (pagination?: StorePagination) => {
   if (!pagination) return false;

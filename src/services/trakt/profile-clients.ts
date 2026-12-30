@@ -1,31 +1,46 @@
 import { CacheRetention } from '@dvcol/common-utils/common/cache';
 import { SimklClient } from '@dvcol/simkl-http-client';
-import { minimalTraktApi } from '@dvcol/trakt-http-client/api/minimal';
+import { RateLimit } from '@dvcol/trakt-http-client';
+import { getActivePinia, type Pinia } from 'pinia';
 
 import { CalendarCache } from './calendar-cache';
 import { HistoryCache } from './history-cache';
 import { profileCache } from './profile-cache';
 import { ProfileSnapshots } from './profile-snapshots';
-import { ProfileTraktClient } from './profile-trakt-client';
 
 import type { SimklApiResponse } from '@dvcol/simkl-http-client/models';
-import type { TraktApiResponse } from '@dvcol/trakt-http-client/models';
-import type { SettingsAuth } from '~/models/trakt-service.model';
+import type { SavedTraktGrant, SettingsAuth } from '~/models/trakt-service.model';
 import type { TraktChromeCacheStore } from '~/utils/cache.utils';
 
 import { simklClientSettings } from '~/settings/simkl.api';
 import { simklUsedApi } from '~/settings/simkl.used.api';
-import { traktClientSettings } from '~/settings/trakt.api';
+import { productionOrigin, traktClientSettings } from '~/settings/trakt.api';
 
-type ProfileCaches = { trakt: TraktChromeCacheStore<TraktApiResponse>; simkl: TraktChromeCacheStore<SimklApiResponse> };
+type ProfileCaches = { trakt: TraktChromeCacheStore<unknown>; simkl: TraktChromeCacheStore<SimklApiResponse> };
+
+type RateBudgets = { anonymous: RateLimit; accounts: Map<string, RateLimit> };
+const quotas = new WeakMap<Pinia, RateBudgets>();
+
+/** One app shares a client ID and network route. Changing accounts only changes the authenticated allowance. */
+function rateLimits(account: string) {
+  const scope = account && getActivePinia();
+  if (!scope) return { anonymous: new RateLimit(), authenticated: new RateLimit() };
+  const budgets = quotas.get(scope) ?? { anonymous: new RateLimit(), accounts: new Map<string, RateLimit>() };
+  const authenticated = budgets.accounts.get(account) ?? new RateLimit();
+  budgets.accounts.set(account, authenticated);
+  quotas.set(scope, budgets);
+  return { anonymous: budgets.anonymous, authenticated };
+}
 
 /** Each bound endpoint, including cached progress, belongs to one profile for its entire lifetime. */
 export class ProfileClients {
   private readonly lifetime = new AbortController();
   readonly signal = this.lifetime.signal;
   readonly account: string;
+  readonly isStaging = traktClientSettings.endpoint !== productionOrigin;
   readonly caches: ProfileCaches;
-  readonly trakt: ProfileTraktClient;
+  readonly limits;
+  private grant: SavedTraktGrant = {};
   readonly calendar: CalendarCache;
   readonly history: HistoryCache;
   readonly snapshots;
@@ -39,7 +54,7 @@ export class ProfileClients {
       trakt: profileCache('trakt', this, previous?.trakt.retention ?? CacheRetention.Week),
       simkl: companionCache(this, previous?.simkl.retention ?? CacheRetention.Week),
     };
-    this.trakt = new ProfileTraktClient(this, { ...traktClientSettings, cacheStore: this.caches.trakt }, {}, minimalTraktApi);
+    this.limits = rateLimits(account);
     this.simkl = new SimklClient({ ...simklClientSettings, cacheStore: this.caches.simkl }, {}, simklUsedApi);
     this.calendar = new CalendarCache(this);
     this.history = new HistoryCache(this);
@@ -74,8 +89,13 @@ export class ProfileClients {
     };
   }
 
+  /** Keep a snapshot of the installed session. Only the account store can replace or renew it. */
+  setGrant(grant?: SettingsAuth['trakt']) {
+    this.grant = { ...grant };
+  }
+
   get auth(): SettingsAuth {
-    return { trakt: this.trakt.auth, simkl: this.simkl.auth };
+    return { trakt: { ...this.grant }, simkl: this.simkl.auth };
   }
 
   get companionSignal() {

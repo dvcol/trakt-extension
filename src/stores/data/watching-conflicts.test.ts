@@ -1,4 +1,4 @@
-import { HttpError } from '@dvcol/trakt-v2';
+import { HttpError } from '@dvcol/trakt-http-client';
 import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 

@@ -182,7 +182,7 @@ describe('personal progress responses', () => {
     expect.assertions(3);
     const other = new ProfileClients(account);
     try {
-      await other.trakt.importAuthentication(grant(account));
+      other.setGrant(grant(account));
       const gate = deferred<Response>();
       transport.mockReturnValueOnce(gate.promise);
       const store = useMovieStore();

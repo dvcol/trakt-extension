@@ -1,8 +1,8 @@
-import { OAuthError, refreshTraktGrant } from '@dvcol/trakt-v2';
+import { OAuthError, refreshTraktGrant } from '@dvcol/trakt-http-client';
 
 import { expired, providerLifetime, SignInRequired, withSessionTimeout } from './grant-store';
 
-import type { TraktGrant, TraktRenewal } from '@dvcol/trakt-v2';
+import type { TraktGrant, TraktRenewal } from '@dvcol/trakt-http-client';
 
 import { traktClientSettings } from '~/settings/trakt.api';
 

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { expired, type Grant, providerClock, providerLifetime, restoreAuth, SignInRequired, validToken } from './grant-store';
 import { renewToken } from './token';
 
-import type { TraktGrant } from '@dvcol/trakt-v2';
+import type { TraktGrant } from '@dvcol/trakt-http-client';
 
 const providerGrant = providerClock.extend({
   access_token: z.string().refine(validToken),

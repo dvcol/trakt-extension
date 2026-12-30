@@ -89,6 +89,28 @@ describe('episode rows', () => {
     localStorage.clear();
   });
 
+  it.each([
+    ['series_premiere', 'primary'],
+    ['season_premiere', 'primary'],
+    ['mid_season_premiere', 'info'],
+    ['series_finale', 'error'],
+    ['season_finale', 'error'],
+    ['mid_season_finale', 'info'],
+  ])('keeps the provider label and color for %s', (kind, color) => {
+    expect.assertions(1);
+    const tags = getTags({ episode: { ...episode, episode_type: kind } }, { type: 'episode' });
+    expect(tags).toContainEqual({ label: kind, i18n: ['common', 'tag'], type: color, bordered: false });
+  });
+
+  it.each([
+    [1, 'series_premiere'],
+    [2, 'season_premiere'],
+  ] as const)('labels the first episode of season %i without provider metadata', (season, label) => {
+    expect.assertions(1);
+    const tags = getTags({ episode: { ...episode, season, number: 1 } }, { type: 'episode' });
+    expect(tags?.map(tag => tag.label)).toContain(label);
+  });
+
   describe.each(['episodeNumber', 'seasonNumber'] as const)('#281 Up Next %s', field => {
     it.each([
       undefined,

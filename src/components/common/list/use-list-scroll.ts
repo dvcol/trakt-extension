@@ -1,5 +1,3 @@
-import { TraktEpisodeType, type TraktEpisodeTypes } from '@dvcol/trakt-http-client/models';
-
 import { computed, isRef, ref, watch } from 'vue';
 
 import type { Ref } from 'vue';
@@ -113,48 +111,24 @@ const openInSeason = () => getI18n()('open_season_in_trakt', 'common', 'tooltip'
 
 const getEpisodeTypeTag = (episode: ListScrollSourceItem['episode']): ListScrollItemTag | undefined => {
   if (!episode) return;
-  const type = 'episode_type' in episode ? episode.episode_type : undefined;
-  let premiere: TraktEpisodeTypes | null = null;
+  const { episode_type: type, season, number } = episode;
+  let label: string;
   let color: ListScrollItemTag['type'] = 'primary';
-  // let finale: TraktEpisodeTypes;
-  if (type === TraktEpisodeType.SeriesPremiere || (episode.season === 1 && episode.number === 1)) {
-    premiere = TraktEpisodeType.SeriesPremiere;
-  } else if (type === TraktEpisodeType.MidSeasonPremiere) {
-    premiere = TraktEpisodeType.MidSeasonPremiere;
+  if (type === 'series_premiere' || (season === 1 && number === 1)) {
+    label = 'series_premiere';
+  } else if (type === 'mid_season_premiere') {
+    label = type;
     color = 'info';
-  } else if (type === TraktEpisodeType.SeasonPremiere || episode.number === 1) {
-    premiere = TraktEpisodeType.SeasonPremiere;
-  }
-
-  if (premiere) {
-    return {
-      label: premiere,
-      i18n: ['common', 'tag'],
-      type: color,
-      bordered: false,
-    };
-  }
-  if (!type) return;
-
-  let finale: TraktEpisodeTypes | null = null;
-  if (type === TraktEpisodeType.SeriesFinale) {
-    finale = TraktEpisodeType.SeriesFinale;
+  } else if (type === 'season_premiere' || number === 1) {
+    label = 'season_premiere';
+  } else if (type === 'series_finale' || type === 'season_finale') {
+    label = type;
     color = 'error';
-  } else if (type === TraktEpisodeType.MidSeasonFinale) {
-    finale = TraktEpisodeType.MidSeasonFinale;
+  } else if (type === 'mid_season_finale') {
+    label = type;
     color = 'info';
-  } else if (type === TraktEpisodeType.SeasonFinale) {
-    finale = TraktEpisodeType.SeasonFinale;
-    color = 'error';
-  }
-
-  if (!finale) return;
-  return {
-    label: finale,
-    i18n: ['common', 'tag'],
-    type: color,
-    bordered: false,
-  };
+  } else return;
+  return { label, i18n: ['common', 'tag'], type: color, bordered: false };
 };
 
 export const getTags = (
