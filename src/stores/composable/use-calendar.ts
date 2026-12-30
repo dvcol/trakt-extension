@@ -20,7 +20,7 @@ type CalendarRow = {
   tags?: ListScrollItemTag[];
 };
 
-export type CalendarItem = CalendarRow & (CalendarEvent | { movie?: never; show?: never; episode?: never });
+export type CalendarItem = CalendarRow & (CalendarEvent | { movie?: never; show?: never; episode?: never; released?: string });
 
 export const getPlaceholder = (date: Date): CalendarItem => ({ type: ListScrollItemType.Placeholder, id: `empty:${dayKey(date)}`, date });
 export const getLoadingPlaceholder = (date: Date): CalendarItem => ({ id: `loading:${dayKey(date)}`, type: ListScrollItemType.Loading, date });
@@ -67,7 +67,7 @@ function anchorIndex(rows: ListScrollItem[], anchor: CalendarPosition['row']) {
   const exact = rows.findIndex(item => item.key === anchor.key);
   if (exact >= 0 || !anchor.date) return exact;
 
-  const day = Date.parse(dayKey(anchor.date.current));
+  const day = Date.parse(anchor.date.day ?? dayKey(anchor.date.current));
   let nearest = -1;
   let distance = Number.POSITIVE_INFINITY;
   rows.forEach((item, index) => {
@@ -181,7 +181,7 @@ export const useCalendar = ({
 
   if (getCurrentScope()) {
     // The chosen day may have loaded while a new search hid it.
-    if (filter)
+    if (filter) {
       watch(
         filter,
         value => {
@@ -190,6 +190,7 @@ export const useCalendar = ({
         },
         { flush: 'post' },
       );
+    }
     // Capture the last visible row before a shorter response clamps the old offset.
     watch(
       [list, () => filter?.value],
@@ -205,6 +206,14 @@ export const useCalendar = ({
             replacing.position = undefined;
           }
           return;
+        }
+        // A zone change can regroup existing rows before the replacement request finishes.
+        const target = surface();
+        if (active && target && changingDate?.value && term === priorTerm && rows.length && previous.length) {
+          const position = capture(target, previous);
+          nextTick(() => {
+            if (changingDate.value && list.value === rows) restore(position);
+          });
         }
         // A pending page can settle while every row is still filtered out.
         if (changingDate?.value || (!rows.length && !term)) saved = undefined;
