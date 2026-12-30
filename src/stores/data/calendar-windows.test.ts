@@ -701,6 +701,140 @@ describe('calendar windows', () => {
     });
   });
 
+  describe('calendar filter position', () => {
+    /** Each day shares a movie and episode ID. The 27th also has a later airing of that same episode. */
+    const openCalendar = async () => {
+      const days = sequence('2026-12-20', 14);
+      const films = days.map(released => ({ ...movie, released }));
+      const airings = days.map(day => ({
+        first_aired: `${day}T10:00:00Z`,
+        show: { title: 'Valley', ids: { trakt: 7 } },
+        episode: { title: 'River', ids: { trakt: 42 }, season: 2, number: 1 },
+      }));
+      airings.push({ ...airings[7], first_aired: '2026-12-27T16:00:00Z' });
+      calendar.mockImplementation(async (_query, type) => (type === 'movies' ? films : airings));
+      const store = useCalendarStore();
+      const wrapper = mount(CalendarComponent);
+      await vi.advanceTimersByTimeAsync(1);
+      scrollTo.mockClear();
+      return { store, wrapper };
+    };
+
+    it.each([130, 145])('keeps the filtered airing and its offset at %i px even when the viewer scrolls before clearing', async size => {
+      expect.assertions(4);
+      sizes.itemSize = size;
+      const { store, wrapper } = await openCalendar();
+      try {
+        viewport.scrollTop = 16.25 * size;
+        store.filter = 'River';
+        await nextTick();
+        expect(viewport.scrollTop).toBe(8.25 * size);
+        expect(store.filteredCalendar[8]?.date.toISOString()).toBe('2026-12-27T16:00:00.000Z');
+        viewport.scrollTop = 7.5 * size;
+        store.filter = '';
+        await nextTick();
+        expect(viewport.scrollTop).toBe(15.5 * size);
+        expect(calendar).toHaveBeenCalledTimes(2);
+      } finally {
+        wrapper.unmount();
+      }
+    });
+
+    it.each([0, 1])('keeps the filtered view when an older page adds %i matches after a scroll', async count => {
+      expect.assertions(3);
+      const { store, wrapper } = await openCalendar();
+      const earlier = {
+        first_aired: '2026-12-10T10:00:00Z',
+        show: { title: 'Valley', ids: { trakt: 7 } },
+        episode: { title: 'River', ids: { trakt: 41 }, season: 1, number: 1 },
+      };
+      const held = Promise.withResolvers<(typeof earlier)[]>();
+      try {
+        viewport.scrollTop = 0;
+        calendar.mockReturnValueOnce(held.promise);
+        wrapper.getComponent({ name: 'ListSurface' }).vm.$emit('onScrollTop');
+        await vi.advanceTimersByTimeAsync(1);
+        viewport.scrollTop = 16.25 * 145;
+        store.filter = 'River';
+        await nextTick();
+        expect(viewport.scrollTop).toBe(8.25 * 145);
+        viewport.scrollTop = 7.5 * 145;
+        held.resolve([earlier].slice(0, count));
+        await vi.advanceTimersByTimeAsync(1);
+        expect(viewport.scrollTop).toBe((7.5 + count) * 145);
+        expect(calendar).toHaveBeenCalledTimes(4);
+      } finally {
+        wrapper.unmount();
+      }
+    });
+
+    it('restores the nearest day after filtering out the anchor', async () => {
+      expect.assertions(2);
+      const { store, wrapper } = await openCalendar();
+      try {
+        viewport.scrollTop = 15.5 * 145;
+        store.filter = 'Moonrise';
+        await nextTick();
+        expect(viewport.scrollTop).toBe(7.5 * 145);
+        expect(dayKey(store.filteredCalendar[7].date)).toBe('2026-12-27');
+      } finally {
+        wrapper.unmount();
+      }
+    });
+
+    it('keeps the same airing when a prepend completes during a zero-match filter', async () => {
+      expect.assertions(4);
+      const { store, wrapper } = await openCalendar();
+      const held = Promise.withResolvers<never[]>();
+      try {
+        viewport.scrollTop = 0;
+        calendar.mockReturnValueOnce(held.promise);
+        wrapper.getComponent({ name: 'ListSurface' }).vm.$emit('onScrollTop');
+        await vi.advanceTimersByTimeAsync(1);
+        viewport.scrollTop = 15.5 * 145;
+        store.filter = 'no match';
+        await nextTick();
+        expect(store.filteredCalendar).toHaveLength(0);
+        viewport.scrollTop = 0;
+        held.resolve([]);
+        await vi.advanceTimersByTimeAsync(1);
+        attached.value = false;
+        await nextTick();
+        expect(store.filteredCalendar).toHaveLength(0);
+        store.filter = '';
+        await nextTick();
+        attached.value = true;
+        await nextTick();
+        expect(store.filteredCalendar[29]?.date.toISOString()).toBe('2026-12-27T10:00:00.000Z');
+        expect(viewport.scrollTop).toBe(29.5 * 145);
+      } finally {
+        wrapper.unmount();
+      }
+    });
+
+    it('keeps the offset through no results and a remount', async () => {
+      expect.assertions(3);
+      const { store, wrapper } = await openCalendar();
+      try {
+        viewport.scrollTop = 15.5 * 145;
+        store.filter = 'no match';
+        await nextTick();
+        expect(store.filteredCalendar).toHaveLength(0);
+        attached.value = false;
+        viewport.scrollTop = 0;
+        await nextTick();
+        store.filter = '';
+        await nextTick();
+        expect(scrollTo).not.toHaveBeenCalled();
+        attached.value = true;
+        await nextTick();
+        expect(viewport.scrollTop).toBe(15.5 * 145);
+      } finally {
+        wrapper.unmount();
+      }
+    });
+  });
+
   it.each(['before', 'same tick', 'during', 'again'] as const)('replays the final picked day once when filtering %s', async mode => {
     expect.assertions(6);
     const store = useCalendarStore();

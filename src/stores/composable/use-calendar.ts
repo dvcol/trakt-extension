@@ -57,7 +57,13 @@ export function spaceDate(data: CalendarItem[], { startDate, endDate, days }: { 
   });
 }
 
-function anchorIndex(rows: ListScrollItem[], anchor: ListScrollItem) {
+type CalendarPosition = {
+  row: Pick<ListScrollItem, 'date' | 'key'>;
+  fraction: number;
+  origin?: { target: VirtualListRef; index: number; size: number };
+};
+
+function anchorIndex(rows: ListScrollItem[], anchor: CalendarPosition['row']) {
   const exact = rows.findIndex(item => item.key === anchor.key);
   if (exact >= 0 || !anchor.date) return exact;
 
@@ -121,22 +127,24 @@ export const useCalendar = ({
   let pendingCenter: ListScrollItem[] | undefined;
 
   let lastTop = 0;
-  const capture = (target: VirtualListRef, rows: ListScrollItem[], size = target.$props.itemSize) => {
+  const capture = (target: VirtualListRef, rows: ListScrollItem[], size = target.$props.itemSize): CalendarPosition | undefined => {
     const viewport = target.getScrollContainer?.();
     const top = Math.max(0, viewport?.isConnected === false ? lastTop : (viewport?.scrollTop ?? 0));
     const index = Math.min(rows.length - 1, Math.floor(top / size));
     const row = rows[index];
     if (!row || row.loading) return;
-    return { target, row, index, fraction: top / size - index, size };
+    return { row: { key: row.key, date: row.date }, fraction: top / size - index, origin: { target, index, size } };
   };
 
-  let saved: ReturnType<typeof capture>;
+  let saved: CalendarPosition | undefined;
   let replacing: { before: ListScrollItem[]; target: VirtualListRef; position?: typeof saved } | undefined;
-  const restore = (position: typeof saved, nearest = false) => {
-    if (!active || !position || position.target !== surface()) return;
-    const { row, target, fraction, size } = position;
-    const index = nearest ? anchorIndex(list.value, row) : list.value.findIndex(item => item.key === row.key);
-    if (index < 0 || (index === position.index && target.$props.itemSize === size)) return;
+  const restore = (position?: CalendarPosition) => {
+    const target = surface();
+    if (!active || !position || !target) return;
+    const { row, fraction, origin } = position;
+    if (origin && origin.target !== target) return;
+    const index = anchorIndex(list.value, row);
+    if (index < 0 || (index === origin?.index && target.$props.itemSize === origin.size)) return;
     const top = (index + fraction) * target.$props.itemSize;
     if (top === target.getScrollContainer?.()?.scrollTop) return;
     if (listRef.value?.scrollToAnchor) listRef.value.scrollToAnchor(top);
@@ -165,9 +173,9 @@ export const useCalendar = ({
   };
 
   const restoreView = () => {
-    if (!active) return;
+    if (!active || !surface() || !list.value.length) return;
     if (pendingCenter) centerWhenReady();
-    else restore(saved, true);
+    else restore(saved);
     saved = undefined;
   };
 
@@ -178,14 +186,28 @@ export const useCalendar = ({
         filter,
         value => {
           if (!value && filteredCenter && !changingDate?.value) showCenter();
+          else restoreView();
         },
         { flush: 'post' },
       );
     // Capture the last visible row before a shorter response clamps the old offset.
     watch(
-      list,
-      (rows, previous) => {
-        if (!rows.length) saved = undefined;
+      [list, () => filter?.value],
+      ([rows, term], [previous, priorTerm]) => {
+        if (active && term !== priorTerm && !changingDate?.value && !filteredCenter) {
+          // A filter with no matches unmounts the list. Keep the occurrence without retaining the old viewport.
+          const target = surface();
+          const position = target && capture(target, previous);
+          if (position) saved = { row: position.row, fraction: position.fraction };
+          // A pending prepend must capture the viewer's next scroll against the filtered rows.
+          if (replacing) {
+            replacing.before = rows;
+            replacing.position = undefined;
+          }
+          return;
+        }
+        // A pending page can settle while every row is still filtered out.
+        if (changingDate?.value || (!rows.length && !term)) saved = undefined;
         if (active && replacing?.before === previous && replacing.target === surface()) {
           replacing.position = capture(replacing.target, previous);
         }
@@ -203,7 +225,7 @@ export const useCalendar = ({
         };
         viewport?.addEventListener?.('scroll', remember, { passive: true });
         cleanup(() => viewport?.removeEventListener?.('scroll', remember));
-        centerWhenReady();
+        restoreView();
       },
       { flush: 'post' },
     );
@@ -214,7 +236,7 @@ export const useCalendar = ({
       itemSize,
       (size, previous) => {
         const target = surface();
-        if (active && target && size && previous) saved = capture(target, list.value, previous);
+        if (active && target && size && previous && list.value.length) saved = capture(target, list.value, previous);
       },
       { flush: 'sync' },
     );
@@ -230,7 +252,7 @@ export const useCalendar = ({
   if (getCurrentInstance()) {
     onDeactivated(() => {
       const target = surface();
-      if (target) saved = capture(target, list.value);
+      if (target && list.value.length) saved = capture(target, list.value);
       active = false;
     });
     onActivated(async () => {
@@ -270,7 +292,7 @@ export const useCalendar = ({
       if ((await fetchData(direction)) === false) return;
       await nextTick();
       if (!active || request !== revision || target !== surface()) return;
-      restore(update.position ?? capture(target, before), true);
+      restore(update.position ?? capture(target, update.before));
     } finally {
       if (replacing === update) replacing = undefined;
     }
