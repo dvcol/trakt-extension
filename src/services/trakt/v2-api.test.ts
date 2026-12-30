@@ -7,10 +7,14 @@ import { CalendarRevision, CalendarRevisionChanged } from './calendar-cache';
 import { authKey, SignInRequired } from './grant-store';
 import { ProfileClients } from './profile-clients';
 
+import { NotificationService } from '~/services/notification.service';
 import { TraktService } from '~/services/trakt.service';
 import { traktClientSettings } from '~/settings/trakt.api';
+import { useActivityStore } from '~/stores/data/activity.store';
 import { useWatchingStore } from '~/stores/data/watching.store';
 import { useAuthSettingsStore } from '~/stores/settings/auth.store';
+import { useBadgeStore } from '~/stores/settings/badge.store';
+import * as messages from '~/utils/browser/browser-message.utils';
 import { storage } from '~/utils/browser/browser-storage.utils';
 
 const transport = vi.hoisted(() => {
@@ -586,6 +590,78 @@ describe('trakt reads', () => {
       await expect(Promise.all(reads)).resolves.toStrictEqual([[show], activity, undefined]);
       expect(refresh).toHaveBeenCalledTimes(1);
       expect(transport).toHaveBeenCalledTimes(3);
+    });
+
+    it.each(['reconnect', 'activity', 'peer', 'closing'] as const)('#503 replaces an interrupted toolbar read after %s', async reason => {
+      expect.assertions(4);
+      const send = vi.spyOn(messages, 'sendMessage').mockResolvedValue(undefined);
+      const held = Promise.withResolvers<Response>();
+      const started = Promise.withResolvers<void>();
+      const peer = new ProfileClients(account);
+      const poll = useActivityStore();
+      peer.setGrant(grant(account));
+      let first = true;
+      transport.mockImplementation(async url => {
+        if (String(url).includes('/movies/')) return Response.json([movie]);
+        if (!first) return Response.json([show]);
+        first = false;
+        started.resolve();
+        return held.promise;
+      });
+      const interrupt = {
+        reconnect: async () => {
+          window.dispatchEvent(new Event('offline'));
+          window.dispatchEvent(new Event('online'));
+          window.dispatchEvent(new Event('online'));
+          await vi.advanceTimersByTimeAsync(10);
+          held.reject(new Error('Interrupted'));
+        },
+        activity: async () => {
+          poll.clearingCalendar = true;
+          await TraktService.evict.calendar();
+          poll.clearingCalendar = false;
+          held.resolve(Response.json([]));
+        },
+        closing: async () => {
+          const pending = Promise.withResolvers<unknown[]>();
+          const reading = Promise.withResolvers<void>();
+          const input = { start_date: '2026-12-26', days: 8 };
+          const refresh = peer.calendar.read(
+            'shows',
+            input,
+            undefined,
+            () => {
+              reading.resolve();
+              return pending.promise;
+            },
+            { force: true },
+          );
+          await reading.promise;
+          peer.close();
+          await Promise.allSettled([refresh]);
+          pending.resolve([]);
+          held.resolve(Response.json([]));
+        },
+        peer: async () => {
+          await peer.calendar.clear();
+          held.resolve(Response.json([]));
+        },
+      };
+      try {
+        await storage.sync.set('settings.badge', { enableBadge: true, badgeMode: 'calendar' });
+        await useBadgeStore().initBadgeStore();
+        await started.promise;
+        await vi.advanceTimersByTimeAsync(10);
+        expect(transport).toHaveBeenCalledTimes(2);
+        await interrupt[reason]();
+        await vi.advanceTimersByTimeAsync(10);
+        expect(transport).toHaveBeenCalledTimes(reason === 'closing' ? 3 : 4);
+        expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ payload: expect.objectContaining({ text: '2' }) }));
+        expect(NotificationService.error).not.toHaveBeenCalled();
+      } finally {
+        held.resolve(Response.json([]));
+        peer.close();
+      }
     });
 
     it('replaces a cached day only after a successful forced refresh', async () => {
