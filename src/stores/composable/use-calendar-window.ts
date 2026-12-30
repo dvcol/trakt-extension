@@ -1,9 +1,9 @@
 import { DateUtils } from '@dvcol/common-utils/common/date';
 import { computed, onScopeDispose, reactive, ref, shallowRef, watch, type Ref } from 'vue';
 
-import { useCalendarSelection } from './use-calendar-selection';
+import { calendarZone, midnight, useCalendarSelection } from './use-calendar-selection';
 
-import { dayKey } from '~/models/calendar-day.model';
+import { dayKey, localCalendarWindow, releaseDay } from '~/models/calendar-day.model';
 import { ErrorService } from '~/services/error.service';
 import { Logger } from '~/services/logger.service';
 import { CalendarRevision, CalendarRevisionChanged } from '~/services/trakt/calendar-cache';
@@ -16,7 +16,7 @@ import { clearProxy } from '~/utils/vue.utils';
 type CalendarEdge = 'start' | 'end';
 type CalendarDirection = CalendarEdge | 'reload';
 type Interval = { startDate: Date; endDate: Date; days: number; revision?: CalendarRevision };
-type Page = { start: Date; end: Date; rows: CalendarItem[] };
+type Page = { start: string; days: number; zone: string; rows: CalendarItem[] };
 type Options = {
   source: 'calendar' | 'releases';
   weeks: Ref<number>;
@@ -26,21 +26,26 @@ type Options = {
 
 const pageTimeout = 30000;
 
-function midnight(value: Date) {
-  const copy = new Date(value);
-  copy.setHours(0, 0, 0, 0);
-  return copy;
-}
-
 /** A page owns [start, end). Its rows and both boundaries enter the committed window together. */
 function useCalendarWindow({ source, weeks, read, canRead }: Options) {
   const days = computed(() => weeks.value * 14);
   const replacing = ref(false);
-  const { apply, ...selection } = useCalendarSelection(replace, canRead);
+  const { apply, zone, ...selection } = useCalendarSelection(replace);
   const initial = computed(() => midnight(DateUtils.weeks.previous(weeks.value, selection.center.value)));
   const pages = shallowRef<Page[]>([]);
-  const first = computed(() => pages.value[0]?.start ?? initial.value);
-  const after = computed(() => pages.value.at(-1)?.end ?? DateUtils.next(days.value, initial.value));
+  /** Keep the original civil bounds even when the new zone's refresh fails. */
+  const retained = computed(() => {
+    const [page] = pages.value;
+    if (!page) return;
+    const moved = page.zone !== zone.value;
+    // Some zones skipped an entire date. Never shift the retained page to a different start.
+    const start = releaseDay(page.start);
+    if (!start) return;
+    const length = page.days * pages.value.length;
+    return { first: start, end: midnight(DateUtils.next(length, start)), length, moved };
+  });
+  const first = computed(() => retained.value?.first ?? initial.value);
+  const after = computed(() => retained.value?.end ?? DateUtils.next(days.value, initial.value));
   // A date picker or another consumer can mutate a Date. Keep private cursors separate.
   const startCalendar = computed(() => new Date(first.value));
   const endCalendar = computed(() => new Date(after.value));
@@ -90,7 +95,23 @@ function useCalendarWindow({ source, weeks, read, canRead }: Options) {
     pages.value = [];
   };
 
-  const rows = computed(() => pages.value.flatMap(page => page.rows));
+  const rows = computed(() => {
+    const range = retained.value;
+    if (!range) return [];
+    const committed = pages.value.flatMap(page => page.rows);
+    if (!range.moved) return committed;
+
+    // An episode can cross a page boundary. Rebuild the whole retained interval from the original events.
+    const events: CalendarItem[] = [];
+    committed.forEach(item => {
+      if ('episode' in item && item.episode) events.push(item);
+      else if ('released' in item && item.released) {
+        const date = releaseDay(item.released);
+        if (date) events.push({ ...item, date });
+      }
+    });
+    return spaceDate(events, { startDate: range.first, endDate: DateUtils.previous(1, range.end), days: range.length });
+  });
   const items = computed(() => {
     if (!delayed.value) return rows.value;
     // Keep the viewer’s anchor fixed until the earlier page is committed.
@@ -104,7 +125,8 @@ function useCalendarWindow({ source, weeks, read, canRead }: Options) {
   function starts(mode: CalendarDirection) {
     if (mode === 'start') return [DateUtils.previous(days.value, first.value)];
     if (mode === 'end') return [after.value];
-    return pages.value.length && !replacing.value ? pages.value.map(page => page.start) : [initial.value];
+    if (replacing.value || !pages.value.length) return [initial.value];
+    return pages.value.map(page => localCalendarWindow(page.start, page.days).first);
   }
 
   /** Only report success for a complete window that still belongs to this selection. */
@@ -132,8 +154,8 @@ function useCalendarWindow({ source, weeks, read, canRead }: Options) {
         const retry = !!errors[key];
         // eslint-disable-next-line no-await-in-loop -- keep one interval in flight during a long refresh
         const data = await readWithDeadline(active => read(range, active, retry), signal, pageTimeout);
-        if (signal.aborted) return;
-        next.push({ start: startDate, end, rows: spaceDate(data, range) });
+        if (signal.aborted || zone.value !== calendarZone()) return;
+        next.push({ start: key, days: length, zone: zone.value, rows: spaceDate(data, range) });
       }
       return next;
     };
@@ -150,7 +172,7 @@ function useCalendarWindow({ source, weeks, read, canRead }: Options) {
       else pages.value = next;
       replacing.value = false;
       next.forEach(page => {
-        delete errors[dayKey(page.start)];
+        delete errors[page.start];
       });
       failures.value = failures.value.filter(previous => previous !== mode);
       return true;

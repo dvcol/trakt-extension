@@ -794,6 +794,167 @@ describe('calendar windows', () => {
     expect(dayKey(selected.center)).toBe(dayKey(chosen));
   });
 
+  it.each(['calendar', 'releases'] as const)('#191 retains the picked %s dates after a failed wake in a new zone', async route => {
+    expect.assertions(9);
+    vi.stubEnv('TZ', 'Europe/Paris');
+    const events = useCalendarStore();
+    const films = useReleasesStore();
+    await films.restoreState();
+    const store = route === 'calendar' ? events : films;
+    const rows = () => (route === 'calendar' ? events.filteredCalendar : films.releases);
+    store.clearState(new Date(2026, 11, 27), false);
+    const wrapper = mount(route === 'calendar' ? CalendarComponent : ReleasesComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      expect(dates(rows())).toStrictEqual(sequence('2026-12-20', 14));
+      visibility(true);
+      vi.stubEnv('TZ', 'America/Los_Angeles');
+      calendar.mockRejectedValue(new Error('offline'));
+      releases.mockRejectedValue(new Error('offline'));
+      visibility(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(store.failed).toBe('reload');
+      expect(dayKey(store.center)).toBe('2026-12-27');
+      expect(dayKey(store.startCalendar)).toBe('2026-12-20');
+      expect(dayKey(store.endCalendar)).toBe('2027-01-03');
+      expect(dates(rows())).toStrictEqual(sequence('2026-12-20', 14));
+      events.filter = 'Moonrise';
+      expect(dates(rows().filter(row => row.id === 42))).toStrictEqual(['2026-12-27']);
+      events.filter = '';
+      calendar.mockImplementation(async (_query, type) => (type === 'movies' ? [movie] : []));
+      releases.mockResolvedValue(page());
+      await wrapper.get('[role=alert] button').trigger('click');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(store.failed).toBeUndefined();
+      expect(dates(rows())).toStrictEqual(sequence('2026-12-20', 14));
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('#191 regroups an airing across a page boundary and back while offline', async () => {
+    expect.assertions(7);
+    vi.stubEnv('TZ', 'Europe/Paris');
+    const store = useCalendarStore();
+    const event = { ...airing, first_aired: '2027-01-03T04:30:00Z' };
+    calendar.mockImplementation(async (query, type) => (query.start_date === '2027-01-03' && type === 'shows' ? [event] : []));
+    await store.fetchCalendar();
+    await store.fetchCalendar('end');
+    const episodeDays = () => dates(store.calendar.filter(row => row.id === 8));
+    expect(episodeDays()).toStrictEqual(['2027-01-03']);
+    vi.stubEnv('TZ', 'America/Los_Angeles');
+    store.syncDay();
+    expect(episodeDays()).toStrictEqual(['2027-01-02']);
+    expect(dates(store.calendar)).toStrictEqual(sequence('2026-12-20', 28));
+    expect(store.calendar.find(row => row.id === 'empty:2027-01-03')?.type).toBe('placeholder');
+    vi.stubEnv('TZ', 'Europe/Paris');
+    store.syncDay();
+    expect(episodeDays()).toStrictEqual(['2027-01-03']);
+    expect(dates(store.calendar)).toStrictEqual(sequence('2026-12-20', 28));
+    expect(calendar).toHaveBeenCalledTimes(4);
+  });
+
+  it('#191 discards a response settled in a different zone before the wake event', async () => {
+    expect.assertions(5);
+    vi.stubEnv('TZ', 'Europe/Paris');
+    const store = useCalendarStore();
+    await store.fetchCalendar();
+    const held = Promise.withResolvers<(typeof movie)[]>();
+    calendar.mockImplementation(async (_query, type) => (type === 'movies' ? held.promise : []));
+    const refresh = store.fetchCalendar();
+    await vi.advanceTimersByTimeAsync(1);
+    vi.stubEnv('TZ', 'America/Los_Angeles');
+    held.resolve([{ ...movie, released: '2027-01-02' }]);
+    await expect(refresh).resolves.toBeFalsy();
+    store.syncDay();
+    calendar.mockRejectedValue(new Error('offline'));
+    await expect(store.fetchCalendar()).rejects.toThrow('offline');
+    expect(store.failed).toBe('reload');
+    expect(dates(store.calendar.filter(row => row.id === 42))).toStrictEqual(['2026-12-27']);
+    expect(dates(store.calendar)).toStrictEqual(sequence('2026-12-20', 14));
+  });
+
+  it.each([
+    { day: '2026-12-28', before: 9, after: 8, offsetsAfter: [8.25 * 145] },
+    { day: '2026-12-26', before: 6, after: 6, offsetsAfter: [] },
+  ])('#191 keeps $day and its offset when an airing replaces a placeholder', async ({ day, before, after, offsetsAfter }) => {
+    expect.assertions(3);
+    vi.stubEnv('TZ', 'Europe/Paris');
+    const store = useCalendarStore();
+    const event = { ...airing, first_aired: '2026-12-27T03:00:00Z' };
+    calendar.mockImplementation(async (_query, type) => (type === 'shows' ? [event] : [movie]));
+    const wrapper = mount(CalendarComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      expect(dayKey(store.calendar[before].date)).toBe(day);
+      viewport.scrollTop = (before + 0.25) * 145;
+      scrollTo.mockClear();
+      visibility(true);
+      vi.stubEnv('TZ', 'America/Los_Angeles');
+      calendar.mockRejectedValue(new Error('offline'));
+      visibility(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(dayKey(store.calendar[after].date)).toBe(day);
+      expect(offsets()).toStrictEqual(offsetsAfter);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('#191 changes the picker timestamp when only the local day changes', () => {
+    expect.assertions(3);
+    vi.setSystemTime(new Date('2026-12-29T02:30:00Z'));
+    vi.stubEnv('TZ', 'Europe/Paris');
+    const store = useReleasesStore();
+    const before = store.center.getTime();
+    expect(dayKey(store.center)).toBe('2026-12-29');
+    vi.stubEnv('TZ', 'America/Los_Angeles');
+    store.syncDay();
+    expect(dayKey(store.center)).toBe('2026-12-28');
+    expect(store.center.getTime()).not.toBe(before);
+  });
+
+  it('#191 updates Today while filtering without reading until the filter clears', async () => {
+    expect.assertions(5);
+    vi.stubEnv('TZ', 'Europe/Paris');
+    const store = useCalendarStore();
+    const wrapper = mount(CalendarComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      store.filter = 'Moonrise';
+      visibility(true);
+      vi.stubEnv('TZ', 'America/Los_Angeles');
+      vi.setSystemTime(new Date(2026, 11, 28, 12));
+      visibility(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(dayKey(store.center)).toBe('2026-12-28');
+      expect(store.savedCenter).toBeUndefined();
+      expect(dates(store.filteredCalendar)).toStrictEqual(['2026-12-27']);
+      expect(calendar).toHaveBeenCalledTimes(2);
+      store.filter = '';
+      await vi.advanceTimersByTimeAsync(1);
+      expect(calendar.mock.calls.slice(2).map(([query]) => query.start_date)).toStrictEqual(['2026-12-21', '2026-12-21']);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('#191 can retry if the new zone skipped the first date of the previous interval', async () => {
+    expect.assertions(4);
+    vi.stubEnv('TZ', 'Europe/Paris');
+    const store = useCalendarStore();
+    store.clearState(new Date(2012, 0, 6), false);
+    calendar.mockResolvedValue([]);
+    await store.fetchCalendar();
+    expect(dayKey(store.startCalendar)).toBe('2011-12-30');
+    vi.stubEnv('TZ', 'Pacific/Apia');
+    store.syncDay();
+    expect(store.calendar).toHaveLength(0);
+    await store.fetchCalendar();
+    expect(store.failed).toBeUndefined();
+    expect(store.calendar).toHaveLength(14);
+  });
+
   describe.each(['calendar', 'releases'] as const)('local day in %s', route => {
     const setup = async () => {
       const events = useCalendarStore();

@@ -200,10 +200,12 @@ export const getContentLink = (item: Pick<ListScrollSourceItem, 'show' | 'type'>
   };
 };
 
+type ListRow<Item> = { key: string; item: Item; day?: string };
+
 /** Search IDs are per media type. For history and lists the ID already belongs to the entry. */
 function distinctEntries<T extends ListScrollSourceItem>(items: T[]) {
   const seen = new Set<string>();
-  const entries: { key: string; item: T }[] = [];
+  const entries: ListRow<T>[] = [];
   items.forEach(item => {
     const type = item.type ?? getType(item);
     const entry = `${type}:${item.id}`;
@@ -224,7 +226,7 @@ export const computeNewArray = <T extends ListScrollSourceItemWithDate<D>, D ext
   if (valid.length !== array.length) Logger.error('Skipped rows without IDs', { count: array.length - valid.length });
   const rows = dateFn === 'date' ? calendarRows(valid, item => item[dateFn]) : distinctEntries(valid);
   const items = rows.map(row => row.item);
-  return rows.map(({ item, key }, index) => {
+  return rows.map(({ item, key, day }, index) => {
     const _item: ListScrollItem = {
       ...item,
       index,
@@ -241,6 +243,7 @@ export const computeNewArray = <T extends ListScrollSourceItemWithDate<D>, D ext
     if (!_item.getProgressQuery) _item.getProgressQuery = getProgressQuery(item);
 
     _item.date = getDate(item, items, index, dateFn);
+    if (_item.date && day) _item.date.day = day;
     _item.meta = {
       source: item,
       historyRow: dateFn === 'watched_at',

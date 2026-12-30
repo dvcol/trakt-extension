@@ -62,6 +62,8 @@ const parseData = ({
     const entry = {
       ...movie,
       date,
+      // A regional re-release keeps its displayed day across time zone changes.
+      released: dayKey(date),
       type: ListScrollItemType.Movie,
       title: movie.title,
       content: movie.overview,
