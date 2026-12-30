@@ -51,15 +51,17 @@ watch([user, isAuthenticated], reload, { flush: 'sync' });
 const list = useListScroll(filteredHistory, 'watched_at');
 
 const paginated = addLoadMore(list, pagination, searchHistory);
-// The retry action owns the failed page. Hide pagination controls and completion labels until it succeeds.
-const history = computed(() => (failed.value ? list.value : paginated.value));
+const activity = useActivityStore();
+// Page boundaries can shift after an edit. Keep the current rows until returning to the top or retrying.
+const canPage = computed(() => !failed.value && !activity.evicted.history);
+const history = computed(() => (canPage.value ? paginated.value : list.value));
 const failureMessage = computed(() => i18n(plays.value.length ? 'incomplete' : 'load'));
 
 const { scrolled, listRef, onClick } = useBackToTop();
 const { onItemClick } = usePanelItem();
 
 const nextPage = async (query: { page: number }) =>
-  !failed.value && refreshHistory(query);
+  canPage.value && refreshHistory(query);
 const { onScroll, onUpdated, onLoadMore } = useListScrollEvents(nextPage, {
   data: history,
   pagination,
@@ -71,7 +73,6 @@ const { onScroll, onUpdated, onLoadMore } = useListScrollEvents(nextPage, {
 const { getImageSettings } = useExtensionSettingsStore();
 const imageSettings = getImageSettings(Route.History);
 
-const activity = useActivityStore();
 watch([() => activity.historyRevision, () => activity.evicted.history, scrolled], () => {
   if (activity.evicted.history && (!scrolled.value || !history.value.length))
     return reload();

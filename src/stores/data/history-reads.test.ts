@@ -9,13 +9,21 @@ import { useWatchingStore } from './watching.store';
 import HistoryComponent from '~/components/views/history/HistoryComponent.vue';
 import labels from '~/i18n/en/history/history.json';
 import { deferred, MOVIE } from '~/regression/fixtures';
+import { announceHistoryEdit } from '~/services/trakt/history-edits';
 import { SnapshotInvalidated } from '~/services/trakt/profile-snapshots';
 import { storage } from '~/utils/browser/browser-storage.utils';
 
 const { history, notify } = vi.hoisted(() => ({ history: vi.fn(), notify: vi.fn() }));
 const user = ref('first');
 const isAuthenticated = ref(true);
-const activity = reactive({ historyRevision: 0, evicted: { history: false } });
+const activity = reactive({
+  historyRevision: 0,
+  evicted: { history: false },
+  invalidateHistory() {
+    activity.historyRevision += 1;
+    activity.evicted.history = true;
+  },
+});
 vi.mock('~/services/trakt.service', () => ({ TraktService: { history } }));
 vi.mock('~/services/logger.service', () => ({ Logger: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('~/services/notification.service', () => ({ NotificationService: { error: notify, message: { error: notify } } }));
@@ -50,7 +58,32 @@ const ids = () => useHistoryStore().history.map(item => item.id);
 
 describe('#230 History read ownership', () => {
   let pinia: Pinia;
+  const channels = new Set<TestChannel>();
+  const messages: unknown[] = [];
+
+  class TestChannel {
+    readonly name: string;
+    onmessage?: (event: { data: unknown }) => void;
+
+    constructor(name: string) {
+      this.name = name;
+      channels.add(this);
+    }
+
+    postMessage(data: unknown) {
+      messages.push(data);
+      channels.forEach(channel => {
+        if (channel !== this && channel.name === this.name) channel.onmessage?.({ data });
+      });
+    }
+
+    close() {
+      channels.delete(this);
+    }
+  }
+
   beforeEach(async () => {
+    vi.stubGlobal('BroadcastChannel', TestChannel);
     user.value = 'first';
     isAuthenticated.value = true;
     activity.historyRevision = 0;
@@ -63,6 +96,9 @@ describe('#230 History read ownership', () => {
   });
   afterEach(() => {
     disposePinia(pinia);
+    channels.clear();
+    messages.length = 0;
+    vi.unstubAllGlobals();
     localStorage.clear();
     vi.useRealTimers();
     vi.resetAllMocks();
@@ -702,5 +738,91 @@ describe('#230 History read ownership', () => {
     } finally {
       wrapper.unmount();
     }
+  });
+
+  describe('#482 edits from other History views', () => {
+    function changeFromPeer(name = 'trakt-extension.history.production.first') {
+      const peer = new TestChannel(name);
+      peer.postMessage('another document');
+      peer.close();
+    }
+
+    it('disables removal and replaces the same range after a peer edit without replaying it locally', async () => {
+      expect.assertions(9);
+      const store = useHistoryStore();
+      const wrapper = mount(HistoryComponent);
+      try {
+        await vi.advanceTimersByTimeAsync(1);
+        await store.setHistoryRange(dates);
+        expect(ids()).toStrictEqual([2]);
+        announceHistoryEdit({ account: 'first', isStaging: false });
+        expect(activity.historyRevision).toBe(0);
+        expect(messages).toHaveLength(1);
+        const pending = hold();
+        changeFromPeer();
+        expect(store.canRemoveViewing).toBeFalsy();
+        await nextTick();
+        expect(history).toHaveBeenCalledTimes(3);
+        expect(history.mock.calls[2][0]).toStrictEqual(history.mock.calls[1][0]);
+        expect(history.mock.calls[2][1]).toBeTruthy();
+        pending.resolve(result(3));
+        await vi.advanceTimersByTimeAsync(1);
+        expect(ids()).toStrictEqual([3]);
+        expect(store.canRemoveViewing).toBeTruthy();
+      } finally {
+        wrapper.unmount();
+      }
+    });
+
+    it('preserves both pages at the bottom until the viewer returns to the top', async () => {
+      expect.assertions(7);
+      const wrapper = mount(HistoryComponent);
+      try {
+        await vi.advanceTimersByTimeAsync(1);
+        const store = useHistoryStore();
+        history.mockResolvedValueOnce(result(3, 2));
+        await store.fetchHistory({ page: 2 });
+        const list = wrapper.getComponent({ name: 'HistoryList' });
+        list.vm.$emit('onScroll');
+        changeFromPeer('trakt-extension.history.staging.first');
+        changeFromPeer('trakt-extension.history.production.second');
+        expect(store.canRemoveViewing).toBeTruthy();
+        changeFromPeer();
+        await nextTick();
+        list.vm.$emit('onScrollBottom', { scrollTo: vi.fn() });
+        list.vm.$emit('onloadMore');
+        await vi.advanceTimersByTimeAsync(100);
+        expect(ids()).toStrictEqual([2, 3]);
+        expect(store.canRemoveViewing).toBeFalsy();
+        expect(history).toHaveBeenCalledTimes(2);
+        history.mockResolvedValueOnce(result(4));
+        list.vm.$emit('onScrollTop');
+        await vi.advanceTimersByTimeAsync(1);
+        expect(ids()).toStrictEqual([4]);
+        expect(store.canRemoveViewing).toBeTruthy();
+        expect(history).toHaveBeenCalledTimes(3);
+      } finally {
+        wrapper.unmount();
+      }
+    });
+
+    it('releases the old account on a switch, logout and teardown', async () => {
+      expect.assertions(7);
+      const lifetime = new AbortController();
+      await useHistoryStore().initHistoryStore(lifetime.signal);
+      const [original] = channels;
+      expect(original?.name).toBe('trakt-extension.history.production.first');
+      user.value = 'second';
+      expect([...channels].map(channel => channel.name)).toStrictEqual(['trakt-extension.history.production.second']);
+      expect(original.onmessage).toBeNull();
+      changeFromPeer();
+      expect(activity.historyRevision).toBe(0);
+      isAuthenticated.value = false;
+      expect(channels.size).toBe(0);
+      isAuthenticated.value = true;
+      expect(channels.size).toBe(1);
+      lifetime.abort();
+      expect(channels.size).toBe(0);
+    });
   });
 });

@@ -40,6 +40,12 @@ export const useActivityStore = defineStore(ACTIVITY_KEY, () => {
   /** A slow Calendar reload can span more than one poll while its pending flag remains true. */
   const calendarRevision = ref(0);
   const historyRevision = ref(0);
+
+  /** Keep concurrent edits distinct even while the previous refresh is pending. */
+  function invalidateHistory() {
+    historyRevision.value += 1;
+    evicted.history = true;
+  }
   // A second edit can arrive before the first change has been acknowledged by Watchlist.
   const listChanges = shallowRef<ListChanges>();
   const getEvicted = (route: Route) => computed(() => evicted[route]);
@@ -104,10 +110,7 @@ export const useActivityStore = defineStore(ACTIVITY_KEY, () => {
           calendarRevision.value += 1;
           evicted.calendar = true;
         }
-        if (routes.history) {
-          historyRevision.value += 1;
-          evicted.history = true;
-        }
+        if (routes.history) invalidateHistory();
         if (routes.watchlist) evicted.watchlist = true;
         if (routes.settings) evicted.settings = true;
       }
@@ -122,6 +125,7 @@ export const useActivityStore = defineStore(ACTIVITY_KEY, () => {
     evicted,
     calendarRevision,
     historyRevision,
+    invalidateHistory,
     listChanges,
     getEvicted,
     polling: computed({
