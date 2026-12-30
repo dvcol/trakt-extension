@@ -357,7 +357,8 @@ describe('restore a saved Trakt account', () => {
     vi.spyOn(storage.sync, 'set').mockRejectedValueOnce(new Error('quota'));
     await expect(restore()).rejects.toThrow('quota');
     expect(held.size).toBe(1);
-    await expect(other.restoreAuth(account, renewToken)).rejects.toThrow('Another view');
+    const waiting = other.restoreAuth(account, renewToken).catch((error: unknown) => other.sessionRecovery(account, error));
+    await expect(waiting).resolves.toBe('other-window');
     await expect(restore()).resolves.toMatchObject({ trakt: provider });
     expect(held.size).toBe(0);
     expect(transport).toHaveBeenCalledTimes(1);

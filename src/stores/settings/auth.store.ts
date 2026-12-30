@@ -7,7 +7,7 @@ import type { SettingsAuth, UserSetting } from '~/models/trakt-service.model';
 import { isAccount } from '~/models/account.model';
 import { loginResponse, type LoginResponse } from '~/models/login/login-auth-response';
 import { Logger } from '~/services/logger.service';
-import { authPrefix, changeAuth, type Grant, restoreAuth, sameGrant, SignInRequired } from '~/services/trakt/grant-store';
+import { authPrefix, changeAuth, type Grant, restoreAuth, sameGrant, sessionRecovery, SignInRequired } from '~/services/trakt/grant-store';
 import { clearProfileCache } from '~/services/trakt/profile-cache';
 import { commitLogin, readAccounts, readSelection, selectProfile } from '~/services/trakt/profile-store';
 import { TraktService } from '~/services/trakt.service';
@@ -44,7 +44,7 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
     const request = generation;
     return () => !signal?.aborted && request === generation && user.value === owner;
   };
-  const recovery = ref<'retry' | 'sign-in'>();
+  const recovery = ref<ReturnType<typeof sessionRecovery>>();
   const restoring = ref(false);
 
   const authenticated = computed<SettingsAuthenticated>(() => ({
@@ -75,7 +75,7 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
   const pauseSession = async (grant: Grant, error: unknown) => {
     if (!isAuthenticated.value || !sameGrant(auth.value?.trakt, grant)) return;
     rejected = { account: user.value, grant };
-    recovery.value = error instanceof SignInRequired ? 'sign-in' : 'retry';
+    recovery.value = sessionRecovery(user.value, error);
     await TraktService.importAuthentication({ ...auth.value, trakt: undefined });
   };
 
@@ -149,7 +149,7 @@ export const useAuthSettingsStore = defineStore(AuthStoreConstants.Store, () => 
       refreshProfile = !!saved?.trakt?.access_token && previous !== saved.trakt.access_token;
     } catch (error) {
       if (!current()) return;
-      recovery.value = error instanceof SignInRequired ? 'sign-in' : 'retry';
+      recovery.value = sessionRecovery(owner, error);
       Logger.warn('Unable to restore the saved Trakt session', recovery.value);
     } finally {
       if (request === generation) {
