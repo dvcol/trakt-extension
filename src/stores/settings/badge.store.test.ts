@@ -31,6 +31,7 @@ const isAuthenticated = ref(true);
 const isProgressEnabled = ref(true);
 vi.mock('~/stores/settings/auth.store', () => ({ useAuthSettingsStoreRefs: () => ({ user, isAuthenticated }) }));
 vi.mock('~/stores/settings/extension.store', () => ({ useExtensionSettingsStoreRefs: () => ({ isProgressEnabled }) }));
+vi.mock('~/stores/data/activity.store', () => ({ useActivityStore: () => ({ clearingCalendar: false }) }));
 vi.mock('~/stores/data/calendar.store', () => ({ fetchCalendarData: calendar }));
 vi.mock('~/stores/data/progress.store', () => ({ fetchProgressData: progress }));
 vi.mock('~/stores/composable/use-calendar', () => ({ spaceDate: (items: unknown[]) => items }));
@@ -55,6 +56,7 @@ describe('toolbar badge ownership', () => {
   let pinia: Pinia;
   beforeEach(() => {
     vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 30, 12));
     pinia = createPinia();
     setActivePinia(pinia);
     user.value = 'North';
@@ -81,8 +83,113 @@ describe('toolbar badge ownership', () => {
   afterEach(() => {
     disposePinia(pinia);
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     vi.resetAllMocks();
     vi.useRealTimers();
+  });
+
+  it.each([
+    { month: 2, date: 8, hours: 23, start_date: '2026-03-08' },
+    { month: 10, date: 1, hours: 25, start_date: '2026-11-01' },
+  ])('#503 schedules the next local midnight after a $hours hour day', async ({ month, date, hours, start_date }) => {
+    expect.assertions(4);
+    vi.stubEnv('TZ', 'America/Los_Angeles');
+    vi.setSystemTime(new Date(2026, month, date));
+    calendar.mockImplementation(async () => today('Current'));
+    await useBadgeStore().initBadgeStore();
+    await vi.advanceTimersByTimeAsync(hours * 3600000 - 1);
+    expect(calendar).toHaveBeenCalledTimes(1);
+    await tick();
+    expect(calendar).toHaveBeenCalledTimes(2);
+    expect(calendar).toHaveBeenLastCalledWith({ start_date, days: 8 }, expect.objectContaining({ force: false }));
+    expect(last()?.title).toContain('Today');
+  });
+
+  it.each(['focus', 'pageshow', 'visibilitychange'])('#503 catches up once on %s and drops the previous day’s pending result', async event => {
+    expect.assertions(5);
+    vi.setSystemTime(new Date(2026, 11, 30, 18));
+    const held = Promise.withResolvers<unknown>();
+    calendar.mockReturnValueOnce(held.promise);
+    await useBadgeStore().initBadgeStore();
+    await tick();
+    vi.setSystemTime(new Date(2026, 11, 31, 1));
+    calendar.mockResolvedValue([...today('Morning'), ...today('Evening')]);
+    const target = event === 'visibilitychange' ? document : window;
+    target.dispatchEvent(new Event(event));
+    await tick();
+    expect(last()?.text).toBe('2');
+    window.dispatchEvent(new Event('focus'));
+    document.dispatchEvent(new Event('visibilitychange'));
+    held.resolve(today('Yesterday'));
+    await tick();
+    expect(calendar).toHaveBeenCalledTimes(2);
+    expect(last()?.title).toContain('2026-12-31 - Today');
+    expect(last()?.title).not.toContain('Yesterday');
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('#503 regroups airings on a same-date time zone change', async () => {
+    expect.assertions(3);
+    vi.stubEnv('TZ', 'UTC');
+    vi.setSystemTime(new Date('2026-12-30T12:00:00Z'));
+    calendar.mockResolvedValue([{ type: 'movie', movie: { title: 'Overnight' }, date: new Date('2026-12-31T02:00:00Z') }]);
+    await useBadgeStore().initBadgeStore();
+    await tick();
+    expect(last()?.text).toBe('');
+    vi.stubEnv('TZ', 'America/Los_Angeles');
+    window.dispatchEvent(new Event('focus'));
+    await tick();
+    expect(calendar).toHaveBeenCalledTimes(2);
+    expect(last()?.text).toBe('1');
+  });
+
+  it('#503 clears a missed day offline and reads once on reconnect', async () => {
+    expect.assertions(5);
+    vi.setSystemTime(new Date(2026, 11, 30, 18));
+    calendar.mockImplementation(async () => today('Current'));
+    await useBadgeStore().initBadgeStore();
+    await tick();
+    window.dispatchEvent(new Event('offline'));
+    vi.setSystemTime(new Date(2026, 11, 31, 1));
+    window.dispatchEvent(new Event('focus'));
+    document.dispatchEvent(new Event('visibilitychange'));
+    await tick();
+    expect(calendar).toHaveBeenCalledTimes(1);
+    expect(last()).toMatchObject(clear);
+    window.dispatchEvent(new Event('online'));
+    window.dispatchEvent(new Event('focus'));
+    await tick();
+    expect(calendar).toHaveBeenCalledTimes(2);
+    expect(last()?.title).toContain('2026-12-31 - Today');
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it.each(['mode', 'disabled', 'logout', 'abort'] as const)('#503 stops the clock and wake listeners on %s', async reason => {
+    expect.assertions(3);
+    vi.setSystemTime(new Date(2026, 11, 30, 23, 59, 59));
+    const startup = new AbortController();
+    const badge = useBadgeStore();
+    await badge.initBadgeStore(startup.signal);
+    await tick();
+    const stop = {
+      mode: () => {
+        badge.badgeMode = 'progress';
+      },
+      disabled: () => {
+        badge.enableBadge = false;
+      },
+      logout: () => {
+        isAuthenticated.value = false;
+      },
+      abort: () => startup.abort(),
+    };
+    stop[reason]();
+    await vi.advanceTimersByTimeAsync(1000);
+    window.dispatchEvent(new Event('focus'));
+    await tick();
+    expect(calendar).toHaveBeenCalledTimes(1);
+    expect(progress).toHaveBeenCalledTimes(reason === 'mode' ? 1 : 0);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it.each(['resolve', 'reject'] as const)('#209 ignores a late calendar %s after disable', async settle => {

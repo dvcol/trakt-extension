@@ -10,6 +10,12 @@ function dayKey(date: Date) {
   return `${year}-${twoDigits(date.getMonth() + 1)}-${twoDigits(date.getDate())}`;
 }
 
+/** Use local midnight even on days shortened or extended by daylight saving time. */
+function untilMidnight(now: Date) {
+  const midnight = new Date(now);
+  return midnight.setHours(24, 0, 0, 0) - now.getTime();
+}
+
 /** Calendar dates have no UTC offset. Reject rollover and local dates skipped by a time-zone change. */
 function releaseDay(value: unknown) {
   const result = civilDay.safeParse(value);
@@ -43,4 +49,4 @@ function validCenter(center: Date, weeks: number) {
   return start.getFullYear() >= 0 && end.getFullYear() <= 9999;
 }
 
-export { airingWindow, dayKey, releaseDay, validCenter, validWeeks };
+export { airingWindow, dayKey, releaseDay, untilMidnight, validCenter, validWeeks };
