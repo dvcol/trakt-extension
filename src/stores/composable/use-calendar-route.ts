@@ -18,6 +18,7 @@ type Options = {
   edges: Record<CalendarEdge, () => Promise<void>>;
   filter?: Ref<string>;
   invalidation?: Ref<number>;
+  waitingForActivity?: Ref<boolean>;
   scrolledOut?: Ref<boolean>;
 };
 
@@ -32,6 +33,7 @@ export function useCalendarRoute(options: Options) {
   let demand: Demand | undefined;
   const onPendingScroll = (edge?: CalendarEdge) => {
     if (demand) demand.edge = edge;
+    else if (edge && options.waitingForActivity?.value && active && !document.hidden && !filter?.value) demand = { edge };
   };
   const cancel = () => {
     demand = undefined;
@@ -42,7 +44,7 @@ export function useCalendarRoute(options: Options) {
     if (!canLoad()) return;
     reconnected.value = false;
     connection.recheck();
-    const pending: Demand = {};
+    const pending: Demand = { edge: direction === 'reload' ? undefined : direction };
     demand = direction === 'reload' ? undefined : pending;
     try {
       await request();
@@ -50,7 +52,8 @@ export function useCalendarRoute(options: Options) {
       Logger.debug('Calendar route update failed');
     }
     // Wait for the prepend compensation before capturing the opposite edge’s anchor.
-    if (demand !== pending) return;
+    // During cache eviction the route still owns the interrupted scroll until invalidation arrives.
+    if (demand !== pending || loading.value) return;
     cancel();
     const next = pending.edge;
     if (next && next !== direction) await run(edges[next], next);
@@ -150,10 +153,13 @@ export function useCalendarRoute(options: Options) {
   if (invalidation)
     watch([invalidation, () => !!filter?.value, () => !!scrolledOut?.value], ([dirty, filtering, away], [previous]) => {
       if (!dirty) return;
+      const edge = demand?.edge;
       if (dirty !== previous) cancel();
       // The visible rows still belong to the previous day during a replacement.
       // An off-screen anchor for that window must not prevent the new day from loading.
-      if (!filtering && (replacing.value || !away)) return load();
+      if (filtering) return;
+      if (replacing.value || !away) return load();
+      if (edge && dirty !== previous) return run(edges[edge], edge);
     });
 
   return { run, onPendingScroll };

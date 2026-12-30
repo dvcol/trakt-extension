@@ -28,6 +28,7 @@ const {
   replacing,
   filteredCalendar,
   invalidation,
+  waitingForActivity,
 } = useCalendarStoreRefs();
 const { fetchCalendar, syncDay } = useCalendarStore();
 
@@ -61,6 +62,7 @@ const { run, onPendingScroll } = useCalendarRoute({
   reload,
   refresh,
   invalidation,
+  waitingForActivity,
   scrolledOut,
 });
 

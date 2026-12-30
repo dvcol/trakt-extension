@@ -187,16 +187,41 @@ describe('#261 activity snapshots across client versions', () => {
     expect(store.activity.first).toStrictEqual(updated);
   });
 
+  it('#488 detaches Calendar before cache cancellation and releases it on timeout', async () => {
+    expect.assertions(6);
+    const store = await restore();
+    const held = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<boolean>();
+    evict.calendar.mockImplementationOnce(() => {
+      started.resolve(store.clearingCalendar);
+      return held.promise;
+    });
+    activity.mockResolvedValueOnce(updated);
+    const pending = store.fetchActivity();
+    await expect(started.promise).resolves.toBeTruthy();
+    expect(store.evicted.calendar).toBeFalsy();
+    const expired = Promise.allSettled([pending]);
+    await vi.advanceTimersByTimeAsync(15000);
+    await expect(expired).resolves.toMatchObject([{ status: 'rejected', reason: { name: 'AbortError' } }]);
+    expect(store.clearingCalendar).toBeFalsy();
+    held.resolve();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(store.activity.first).toStrictEqual(previous);
+    expect(store.calendarRevision).toBe(0);
+  });
+
   it('retries a rejected eviction without accepting the new timestamp', async () => {
-    expect.assertions(5);
+    expect.assertions(7);
     const store = await restore();
     activity.mockResolvedValueOnce(updated);
     evict.calendar.mockRejectedValueOnce(new Error('busy'));
     await expect(store.fetchActivity()).rejects.toThrow('busy');
+    expect(store.clearingCalendar).toBeFalsy();
     expect(store.activity.first).toStrictEqual(previous);
     expect(write).not.toHaveBeenCalled();
     await refresh(updated);
     expect(evict.calendar).toHaveBeenCalledTimes(2);
+    expect(store.clearingCalendar).toBeFalsy();
     expect(store.activity.first).toStrictEqual(updated);
   });
 

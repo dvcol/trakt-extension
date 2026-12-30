@@ -25,7 +25,7 @@ const { calendar, releases, lookupMovie, onItemClick, regions, notify, save, res
 const user = ref('viewer');
 const isAuthenticated = ref(true);
 const evicted = reactive({ calendar: false });
-const activity = reactive({ evicted, calendarRevision: 0 });
+const activity = reactive({ evicted, calendarRevision: 0, clearingCalendar: false });
 vi.mock('~/services/trakt.service', () => ({ TraktService: { calendar, lookupMovie, releases: { movie: releases }, providers: { regions } } }));
 vi.mock('~/services/logger.service', () => ({ Logger: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('~/services/error.service', () => ({ ErrorService: { registerDictionary: vi.fn() } }));
@@ -95,6 +95,7 @@ describe('calendar windows', () => {
     isAuthenticated.value = true;
     evicted.calendar = false;
     activity.calendarRevision = 0;
+    activity.clearingCalendar = false;
     calendar.mockImplementation(async (_query, type) => (type === 'movies' ? [movie] : []));
     releases.mockResolvedValue(page());
     save.mockResolvedValue(undefined);
@@ -436,6 +437,204 @@ describe('calendar windows', () => {
       active.value = true;
       await vi.advanceTimersByTimeAsync(1);
       expect(offsets()).toStrictEqual([10.5 * 145]);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('#488 keeps the old rows without offering retry while activity replaces the midnight window', async () => {
+    expect.assertions(10);
+    vi.setSystemTime(new Date(2026, 11, 27, 23, 59, 59));
+    const store = useCalendarStore();
+    const wrapper = mount(CalendarComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      const before = store.calendar;
+      const previous = Promise.withResolvers<never[]>();
+      const replacement = Promise.withResolvers<never[]>();
+      calendar.mockReturnValueOnce(previous.promise).mockResolvedValueOnce([]).mockReturnValueOnce(replacement.promise);
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(store.loading).toBeTruthy();
+      activity.clearingCalendar = true;
+      previous.reject(new DOMException('Read cancelled', 'AbortError'));
+      await vi.advanceTimersByTimeAsync(400);
+      expect(store.failed).toBeUndefined();
+      expect(store.calendar).toBe(before);
+      expect(calendar).toHaveBeenCalledTimes(4);
+      expect(wrapper.get('[role="status"]').text()).toContain('Updating dates');
+      activity.calendarRevision += 1;
+      evicted.calendar = true;
+      activity.clearingCalendar = false;
+      await vi.advanceTimersByTimeAsync(400);
+      expect(wrapper.get('[role="status"]').text()).toContain('Updating dates');
+      expect(wrapper.find('[role="status"] button').exists()).toBeFalsy();
+      expect(calendar.mock.calls.slice(4).map(call => call[3])).toStrictEqual([{ force: false }, { force: false }]);
+      replacement.resolve([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(dates(store.calendar)).toStrictEqual(sequence('2026-12-21', 14));
+      expect([store.replacing, store.loading, evicted.calendar]).toStrictEqual([false, false, false]);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it.each([
+    ['onScrollTop', '2026-12-06'],
+    ['onScrollBottom', '2027-01-03'],
+  ] as const)('#488 resumes %s away from the center after a cache clear', async (event, day) => {
+    expect.assertions(6);
+    const store = useCalendarStore();
+    const wrapper = mount(CalendarComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      const surface = wrapper.getComponent({ name: 'ListSurface' });
+      surface.vm.$emit('onScrollOutOfView', { ref: document.createElement('div') });
+      const held = Promise.withResolvers<never[]>();
+      calendar.mockReturnValueOnce(held.promise);
+      surface.vm.$emit(event);
+      await vi.advanceTimersByTimeAsync(400);
+      activity.clearingCalendar = true;
+      held.reject(new DOMException('Read cancelled', 'AbortError'));
+      await vi.advanceTimersByTimeAsync(400);
+      expect(store.loading).toBeTruthy();
+      expect(store.failed).toBeUndefined();
+      activity.calendarRevision += 1;
+      activity.clearingCalendar = false;
+      await vi.advanceTimersByTimeAsync(400);
+      expect(calendar.mock.calls.slice(2).map(([interval]) => interval.start_date)).toStrictEqual([day, day, day, day]);
+      expect(store.calendar).toHaveLength(28);
+      expect(store.loading).toBeFalsy();
+      expect(evicted.calendar).toBeTruthy();
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('#488 accepts a new edge during a second eviction with the center offscreen', async () => {
+    expect.assertions(5);
+    const store = useCalendarStore();
+    const wrapper = mount(CalendarComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      const surface = wrapper.getComponent({ name: 'ListSurface' });
+      surface.vm.$emit('onScrollOutOfView', { ref: document.createElement('div') });
+      evicted.calendar = true;
+      activity.calendarRevision += 1;
+      await nextTick();
+      expect(calendar).toHaveBeenCalledTimes(2);
+      activity.clearingCalendar = true;
+      await nextTick();
+      expect(store.loading).toBeTruthy();
+      surface.vm.$emit('onPendingScroll', 'end');
+      activity.calendarRevision += 1;
+      activity.clearingCalendar = false;
+      await vi.advanceTimersByTimeAsync(400);
+      expect(calendar.mock.calls.slice(2).map(([interval]) => interval.start_date)).toStrictEqual(['2027-01-03', '2027-01-03']);
+      expect(store.calendar).toHaveLength(28);
+      expect(store.loading).toBeFalsy();
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('#488 drops an interrupted edge when the user scrolls away during eviction', async () => {
+    expect.assertions(3);
+    const store = useCalendarStore();
+    const wrapper = mount(CalendarComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      const surface = wrapper.getComponent({ name: 'ListSurface' });
+      surface.vm.$emit('onScrollOutOfView', { ref: document.createElement('div') });
+      activity.clearingCalendar = true;
+      surface.vm.$emit('onScrollBottom');
+      await vi.advanceTimersByTimeAsync(1);
+      surface.vm.$emit('onPendingScroll');
+      activity.calendarRevision += 1;
+      activity.clearingCalendar = false;
+      await vi.advanceTimersByTimeAsync(400);
+      expect(calendar).toHaveBeenCalledTimes(2);
+      expect(store.loading).toBeFalsy();
+      expect(store.calendar).toHaveLength(14);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('#488 discards the old edge and rows after a profile change during eviction', async () => {
+    expect.assertions(5);
+    const store = useCalendarStore();
+    const wrapper = mount(CalendarComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      const surface = wrapper.getComponent({ name: 'ListSurface' });
+      const held = Promise.withResolvers<(typeof movie)[]>();
+      calendar.mockReturnValueOnce(held.promise).mockResolvedValue([]);
+      surface.vm.$emit('onScrollTop');
+      await vi.advanceTimersByTimeAsync(1);
+      activity.clearingCalendar = true;
+      isAuthenticated.value = false;
+      user.value = 'second';
+      evicted.calendar = false;
+      activity.clearingCalendar = false;
+      await nextTick();
+      expect(store.calendar).toHaveLength(0);
+      isAuthenticated.value = true;
+      await vi.advanceTimersByTimeAsync(400);
+      held.resolve([movie]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(calendar.mock.calls.slice(4).map(([interval]) => interval.start_date)).toStrictEqual(['2026-12-20', '2026-12-20']);
+      expect(store.calendar).toHaveLength(14);
+      expect(store.calendar.some(row => row.id === 42)).toBeFalsy();
+      expect(store.loading).toBeFalsy();
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('#488 waits for eviction before reading a newly selected date', async () => {
+    expect.assertions(5);
+    const store = useCalendarStore();
+    const wrapper = mount(CalendarComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      const before = store.calendar;
+      activity.clearingCalendar = true;
+      store.clearState(new Date(2026, 11, 14), false);
+      await vi.advanceTimersByTimeAsync(400);
+      expect(calendar).toHaveBeenCalledTimes(2);
+      expect(store.calendar).toBe(before);
+      activity.clearingCalendar = false;
+      await vi.advanceTimersByTimeAsync(400);
+      expect(calendar).toHaveBeenCalledTimes(4);
+      expect(dates(store.calendar)).toStrictEqual(sequence('2026-12-07', 14));
+      expect([store.replacing, store.loading, evicted.calendar]).toStrictEqual([false, false, false]);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('#488 retries a real failure after an interrupted load even if the poll fails', async () => {
+    expect.assertions(6);
+    const store = useCalendarStore();
+    const previous = Promise.withResolvers<never[]>();
+    calendar.mockReturnValueOnce(previous.promise).mockResolvedValueOnce([]).mockRejectedValueOnce(new Error('offline'));
+    const wrapper = mount(CalendarComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      activity.clearingCalendar = true;
+      await vi.advanceTimersByTimeAsync(1);
+      activity.clearingCalendar = false;
+      await vi.advanceTimersByTimeAsync(400);
+      expect(store.failed).toBe('reload');
+      expect(wrapper.get('[role="alert"] button').text()).toBe('Try again');
+      await wrapper.get('button').trigger('click');
+      await vi.advanceTimersByTimeAsync(400);
+      previous.resolve([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(store.failed).toBeUndefined();
+      expect(evicted.calendar).toBeFalsy();
+      expect(calendar).toHaveBeenCalledTimes(6);
+      expect(store.calendar.some(row => row.id === 42)).toBeTruthy();
     } finally {
       wrapper.unmount();
     }
