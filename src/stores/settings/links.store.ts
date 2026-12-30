@@ -1,4 +1,3 @@
-import { type JsonWriterOptions, writeJson } from '@dvcol/common-utils/common/save';
 import { capitalizeEachWord } from '@dvcol/common-utils/common/string';
 import { defineStore, storeToRefs } from 'pinia';
 import { computed, reactive, ref, type Ref } from 'vue';
@@ -21,6 +20,7 @@ import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
 import { storage } from '~/utils/browser/browser-storage.utils';
 import { debounce } from '~/utils/debounce.utils';
+import { saveJson } from '~/utils/save-json.utils';
 import { clearProxy } from '~/utils/vue.utils';
 
 export const resolveLinkUrl = (url: string, substitutions: CustomLinkSubstitution) => {
@@ -126,26 +126,17 @@ export const useLinksStore = defineStore(LinksStoreConstants.Store, () => {
     if (restoredLinks) Object.values(restoredLinks).map(withLinkDefaults).forEach(addLink);
   };
 
-  const exportLinks = async (
-    options: JsonWriterOptions = {
-      picker: {
-        suggestedName: `${new Date().toISOString().replace('T', '_').replaceAll(':', '-').split('.').at(0)}_links.json`,
-      },
-    },
-  ) => {
+  const exportLinks = async () => {
     if (exporting.value) {
       Logger.warn('Export already in progress');
-      return false;
+      return;
     }
 
     exporting.value = true;
     try {
-      return await writeJson(Object.values(linkDictionary), options);
+      const timestamp = new Date().toISOString().replace('T', '_').replaceAll(':', '-').split('.')[0];
+      return await saveJson(`${timestamp}_links.json`, Object.values(linkDictionary));
     } catch (err) {
-      if (err instanceof Error && err?.name === 'AbortError') {
-        Logger.warn('Export cancelled', err);
-        return;
-      }
       Logger.error('Failed to export links', { err });
       NotificationService.error('Failed to export links', err);
     } finally {
