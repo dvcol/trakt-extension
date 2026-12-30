@@ -61,10 +61,16 @@ async function requestApi<Result>(
     return grant;
   }
 
+  /** A disconnect before expiry or a delayed 401 must not pause the entire session. */
+  function renew(grant: Grant) {
+    if (navigator.onLine === false) throw new DOMException('Cannot renew while offline', 'NetworkError');
+    return renewRead(auth, grant, signal, owner.signal);
+  }
+
   const initial = active();
   if (signal?.aborted) throw new DOMException('Read cancelled', 'AbortError');
   const { renewed } = context;
-  if (!renewed() && expired(initial)) await renewRead(auth, initial, signal, owner.signal);
+  if (!renewed() && expired(initial)) await renew(initial);
   const selected = active();
   if (expired(selected)) throw new Error(INVALID_ACCESS);
 
@@ -86,7 +92,7 @@ async function requestApi<Result>(
       },
       async refresh() {
         active();
-        if (!renewed() && rejected) await renewRead(auth, rejected, signal, owner.signal);
+        if (!renewed() && rejected) await renew(rejected);
       },
     },
     async fetch(input, init) {
@@ -107,7 +113,7 @@ async function requestApi<Result>(
         // The SDK compares against the original token and will skip its refresh hook for a replacement.
         if (rebound && current() && !signal?.aborted) {
           if (renewed()) throw new HttpError(response);
-          await renewRead(auth, grant, signal, owner.signal);
+          await renew(grant);
         }
       }
       return response;

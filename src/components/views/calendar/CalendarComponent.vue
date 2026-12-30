@@ -57,6 +57,7 @@ const { run, onPendingScroll } = useCalendarRoute({
   rows: filteredCalendar,
   filter,
   loading,
+  failed,
   reload,
   refresh,
   invalidation,

@@ -1,9 +1,10 @@
-import { onActivated, onBeforeMount, onDeactivated, onScopeDispose, watch, type Ref } from 'vue';
+import { onActivated, onBeforeMount, onDeactivated, onScopeDispose, ref, watch, type Ref } from 'vue';
 
 import type { CalendarDirection, CalendarEdge } from './use-calendar-window';
 
 import { Logger } from '~/services/logger.service';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
+import { createConnectionStatus } from '~/utils/browser/connection-status.utils';
 
 type Options = {
   center: Ref<Date>;
@@ -11,6 +12,7 @@ type Options = {
   replacing: Ref<boolean>;
   rows: Ref<readonly unknown[]>;
   loading: Ref<boolean>;
+  failed: Ref<CalendarDirection | undefined>;
   reload: () => Promise<void>;
   refresh: () => Promise<unknown>;
   edges: Record<CalendarEdge, () => Promise<void>>;
@@ -20,8 +22,11 @@ type Options = {
 };
 
 /** Keep a cached route detached while hidden, then load the current profile once it is ready. */
-export function useCalendarRoute({ center, syncDay, replacing, rows, loading, reload, refresh, edges, filter, invalidation, scrolledOut }: Options) {
+export function useCalendarRoute(options: Options) {
+  const { center, syncDay, replacing, rows, loading, failed, reload, refresh, edges, filter, invalidation, scrolledOut } = options;
   const { user, isAuthenticated } = useAuthSettingsStoreRefs();
+  const connection = createConnectionStatus();
+  const reconnected = ref(false);
   let active = false;
   type Demand = { edge?: CalendarEdge };
   let demand: Demand | undefined;
@@ -35,6 +40,8 @@ export function useCalendarRoute({ center, syncDay, replacing, rows, loading, re
   /** The store records and reports read failures. DOM and lifecycle callbacks have no consumer for a rejected read. */
   const run = async (request: () => Promise<unknown>, direction: CalendarDirection = 'reload'): Promise<void> => {
     if (!canLoad()) return;
+    reconnected.value = false;
+    connection.recheck();
     const pending: Demand = {};
     demand = direction === 'reload' ? undefined : pending;
     try {
@@ -49,6 +56,22 @@ export function useCalendarRoute({ center, syncDay, replacing, rows, loading, re
     if (next && next !== direction) await run(edges[next], next);
   };
   const load = () => run(reload);
+
+  /** A reconnect can arrive before an interrupted read settles. Only retry a failed full window. */
+  const reconnect = () => {
+    if (connection.online) return;
+    connection.update(true);
+    reconnected.value = true;
+  };
+  const disconnect = () => {
+    connection.update(false);
+    reconnected.value = false;
+  };
+  watch([reconnected, loading], ([ready, busy]) => {
+    if (!ready || busy) return;
+    reconnected.value = false;
+    if (failed.value === 'reload') return run(refresh);
+  });
 
   // Timers can be suspended indefinitely in an installed PWA. Recheck the civil day on wake.
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -71,12 +94,18 @@ export function useCalendarRoute({ center, syncDay, replacing, rows, loading, re
   };
   const attach = () => {
     active = true;
+    connection.update(navigator.onLine !== false);
+    window.addEventListener('offline', disconnect);
+    window.addEventListener('online', reconnect);
     document.addEventListener('visibilitychange', visible);
     window.addEventListener('pageshow', show);
     schedule();
   };
   const detach = () => {
     active = false;
+    reconnected.value = false;
+    window.removeEventListener('offline', disconnect);
+    window.removeEventListener('online', reconnect);
     cancel();
     clearTimeout(timer);
     document.removeEventListener('visibilitychange', visible);
