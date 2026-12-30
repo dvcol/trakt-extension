@@ -1,4 +1,4 @@
-import { announceHistoryEdit } from './history-edits';
+import { announceProfileEdit } from './profile-edits';
 import { ProfileSnapshots, type SnapshotSource } from './profile-snapshots';
 
 import type { ProfileClients } from './profile-clients';
@@ -18,7 +18,7 @@ export class HistoryCache {
     try {
       await this.pages.invalidateAfterEdit();
     } finally {
-      announceHistoryEdit(this.owner);
+      announceProfileEdit(this.owner, 'history');
     }
   }
 

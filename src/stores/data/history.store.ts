@@ -7,11 +7,10 @@ import type { HistoryDays, HistoryRange, HistoryTimes, SavedHistoryRange } from 
 import { dayRange, exactRange, restoreRange } from '~/models/history-range.model';
 import { PageSize } from '~/models/page-size.model';
 import { Logger } from '~/services/logger.service';
-import { observeHistoryEdits } from '~/services/trakt/history-edits';
-import { TraktService } from '~/services/trakt.service';
 import { libraryPreferences } from '~/stores/composable/library-preferences';
 import { useHistoryPages } from '~/stores/composable/use-history-pages';
 import { useHistoryRemoval } from '~/stores/composable/use-history-removal';
+import { useProfileEdits } from '~/stores/composable/use-profile-edits';
 import { useActivityStore } from '~/stores/data/activity.store';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
@@ -142,15 +141,9 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
 
   watch([user, isAuthenticated], clearState, { flush: 'sync' });
   const activity = useActivityStore();
-  watch(
-    [user, isAuthenticated, ready],
-    ([account, signedIn, initialized], _previous, onCleanup) => {
-      if (!initialized || !signedIn) return;
-      const stop = observeHistoryEdits({ account, isStaging: TraktService.isStaging }, activity.invalidateHistory);
-      if (stop) onCleanup(stop);
-    },
-    { flush: 'sync' },
-  );
+  useProfileEdits(ready, key => {
+    if (key === 'history') activity.invalidateHistory();
+  });
 
   function dispose() {
     disposed = true;

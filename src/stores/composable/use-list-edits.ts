@@ -21,7 +21,7 @@ type Source = {
   isAuthenticated: Ref<boolean>;
   isListUnavailable: (list: ListEntity) => boolean;
   apply: (edit: ListEdit, result: ListResult) => void;
-  reconcile: (list: ListEntity, required: boolean) => Promise<void>;
+  reconcile: (list: ListEntity, reason: 'confirmed' | 'unconfirmed' | 'stale') => Promise<void>;
 };
 
 function submit({ list, itemType, targets, remove, timestamp }: ListEdit, current: () => boolean) {
@@ -48,9 +48,11 @@ function submit({ list, itemType, targets, remove, timestamp }: ListEdit, curren
   }
 }
 
+type PendingEdit = ListEdit & { stale?: boolean };
+
 /** A reset detaches all in-flight results, even if the same account signs back in. */
 export function useListEdits({ isAuthenticated, isListUnavailable, apply, reconcile }: Source) {
-  const pending = shallowReactive(new Set<ListEdit>());
+  const pending = shallowReactive(new Set<PendingEdit>());
   const i18n = useI18n('common', 'notification');
   const pendingEdit = ({
     listType,
@@ -86,7 +88,7 @@ export function useListEdits({ isAuthenticated, isListUnavailable, apply, reconc
 
   async function addToOrRemoveFromList(query: AddOrRemoveListQuery) {
     if (disposed || !isAuthenticated.value || isListUnavailable(query.list)) return;
-    let edit: ListEdit;
+    let edit: PendingEdit;
     try {
       edit = prepareListEdit(query);
     } catch {
@@ -109,22 +111,33 @@ export function useListEdits({ isAuthenticated, isListUnavailable, apply, reconc
     try {
       let body: unknown;
       try {
-        body = await submit(edit, () => pending.has(edit));
+        body = await submit(edit, () => pending.has(edit) && !edit.stale);
       } catch (error) {
         if (error instanceof ProfileChanged) return;
         if (pending.has(edit)) Logger.warn('Trakt did not confirm the list change');
       }
       if (!pending.has(edit)) return;
+      // A receipt that crossed a peer edit cannot establish the latest membership.
+      if (edit.stale) {
+        await reconcile(list, 'stale');
+        return;
+      }
       const result = listResult(edit, body);
       apply(edit, result);
       const confirmed = result.status === 'confirmed' || result.status === 'present';
       if (skipped) NotificationService.message.warning(i18n('list_busy'));
       if (!skipped || !confirmed) announce(edit, result);
-      if (list.type !== ListType.History) await reconcile(list, !confirmed);
+      if (list.type !== ListType.History) await reconcile(list, confirmed ? 'confirmed' : 'unconfirmed');
       if (pending.has(edit)) return skipped && confirmed ? 'partial' : result.status;
     } finally {
       pending.delete(edit);
     }
+  }
+  /** Skip queued writes but keep waiting for a receipt if the request has already left the browser. */
+  function markStale(affected: (list: ListEntity) => boolean) {
+    pending.forEach(edit => {
+      if (affected(edit.list)) edit.stale = true;
+    });
   }
   function forget(list: ListEntity) {
     pending.forEach(edit => {
@@ -138,5 +151,5 @@ export function useListEdits({ isAuthenticated, isListUnavailable, apply, reconc
     disposed = true;
     reset();
   }
-  return { reset, dispose, forget, isItemListLoading, writingType, addToOrRemoveFromList };
+  return { reset, dispose, markStale, forget, isItemListLoading, writingType, addToOrRemoveFromList };
 }

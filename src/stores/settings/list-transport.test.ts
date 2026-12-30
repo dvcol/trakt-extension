@@ -8,6 +8,7 @@ import { useAuthSettingsStore } from './auth.store';
 import { DefaultLists, ListType } from '~/models/list.model';
 import { deferred } from '~/regression/fixtures';
 import { ErrorService } from '~/services/error.service';
+import { stubProfileEdits } from '~/services/trakt/profile-edits.mock';
 import { TraktService } from '~/services/trakt.service';
 import { traktClientSettings } from '~/settings/trakt.api';
 import { useListEdits } from '~/stores/composable/use-list-edits';
@@ -118,9 +119,12 @@ describe('list write receipts', () => {
   });
 
   it.each([401, 429, 503, 202])('never replays a write after HTTP %i', async status => {
-    expect.assertions(2);
+    expect.assertions(3);
+    const peer = stubProfileEdits();
     transport.mockResolvedValueOnce(Response.json(add, { status }));
+
     await expect(submit()).rejects.toBeInstanceOf(Error);
+    expect(peer.messages).toStrictEqual([{ name: 'trakt-extension.edits.production.first', data: { sender: expect.any(String), key: 'watchlist' } }]);
     expect(transport).toHaveBeenCalledTimes(1);
   });
 
