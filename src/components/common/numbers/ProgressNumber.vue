@@ -118,20 +118,10 @@ const color = computed(() => {
   return 'color-primary';
 });
 
-const isMouse = (event: MouseEvent | TouchEvent | PointerEvent): event is MouseEvent =>
-  event.type === 'mousemove' ||
-  event.type === 'mousedown' ||
-  event.type === 'mouseup' ||
-  event.type === 'click';
-
-const listener = (event: MouseEvent | TouchEvent) => {
-  if (!editing.value) return;
+const preview = ({ clientX, clientY }: MouseEvent | Touch) => {
   if (!progressRef.value?.$el) return;
   // Get the bounding rectangle of the tracking box
   const rect = progressRef.value?.$el.getBoundingClientRect();
-
-  const clientX = isMouse(event) ? event.clientX : event.touches[0].clientX;
-  const clientY = isMouse(event) ? event.clientY : event.touches[0].clientY;
 
   // Calculate the mouse position relative to the tracking box
   const mouseX = clientX - (rect.left + rect.width / 2);
@@ -145,51 +135,80 @@ const listener = (event: MouseEvent | TouchEvent) => {
   angleProgress.value = Math.round(degrees / 3.6);
 };
 
-const onProgress = (value: number) => {
-  if (!editable.value) return;
-  if (editing.value) return;
-  angleProgress.value = value < 0 ? 0 : value;
+let dragging = false;
+const resetPreview = () => {
+  dragging = false;
+  editing.value = false;
+  emit('onEditing', false);
+  angleProgress.value = _progress.value;
 };
 
-const onEdit = (value: number = emitProgress.value) => {
-  if (value === _progress.value) return;
-  emit('onEdit', value);
+const onProgress = (value: number) => {
+  if (!editable.value || props.loading) return;
+  if (editing.value) resetPreview();
+  angleProgress.value = Math.min(100, Math.max(0, value));
+};
+
+/** Drop the preview before submitting. A rejected score can leave both focus and the saved value unchanged. */
+const submit = () => {
+  const score = emitProgress.value;
+  resetPreview();
+  if (score !== _progress.value) emit('onEdit', score);
 };
 
 const onEnter = (event: KeyboardEvent) => {
-  if (!editable.value) return;
-  if (editing.value) {
-    editing.value = !editing.value;
-    return emit('onEditing', editing.value);
-  }
-  if (emitProgress.value === _progress.value) {
-    editing.value = !editing.value;
-    emit('onEditing', editing.value);
-    return progressRef.value?.$el?.focus();
-  }
-  return onEdit();
+  if (!editable.value || props.loading || event.repeat) return;
+  submit();
 };
 
-const onClick = async (event: MouseEvent | TouchEvent) => {
-  if (!editable.value) return;
-  editing.value = !editing.value;
-  emit('onEditing', editing.value);
-  if (!editing.value) return onEdit();
+const beginPreview = () => {
+  editing.value = true;
+  emit('onEditing', true);
   progressRef.value?.$el?.focus();
-  setTimeout(() => listener(event), 100);
 };
 
-const onBlur = () => {
-  editing.value = false;
-  emit('onEditing', editing.value);
-  angleProgress.value = _progress.value;
+const onMouseMove = (event: MouseEvent) => {
+  if (editing.value && !dragging) preview(event);
+};
+
+/** A tap already produces a click. Use its position before deciding which score to submit. */
+const onClick = (event: MouseEvent) => {
+  if (!editable.value || props.loading) return;
+  const confirming = editing.value;
+  if (!confirming) beginPreview();
+  preview(event);
+  if (confirming) submit();
+};
+
+/** Only a drag that began on this dial owns the touch release. */
+const onTouchMove = (event: TouchEvent) => {
+  if (!editable.value || props.loading || !event.cancelable) return;
+  if (event.touches.length !== 1) return resetPreview();
+  event.preventDefault();
+  if (!editing.value) beginPreview();
+  dragging = true;
+  preview(event.touches[0]);
+};
+
+const onTouchEnd = (event: TouchEvent) => {
+  if (!dragging) return;
+  event.preventDefault();
+  if (event.touches.length || event.changedTouches.length !== 1) return resetPreview();
+  preview(event.changedTouches[0]);
+  submit();
 };
 
 onMounted(async () => {
   watch(
+    () => props.loading,
+    loading => {
+      if (loading && editable.value) resetPreview();
+    },
+  );
+  watch(
     progress,
     async val => {
-      await wait(delay.value);
+      if (!editable.value) await wait(delay.value);
       _progress.value = val;
       if (!editing.value) angleProgress.value = val;
     },
@@ -198,12 +217,8 @@ onMounted(async () => {
   watch(
     containerRef,
     (_new, _old) => {
-      _old?.removeEventListener('mousemove', listener);
-      _old?.removeEventListener('touchmove', listener);
-      if (editable.value) {
-        _new?.addEventListener('mousemove', listener);
-        _new?.addEventListener('touchmove', listener);
-      }
+      _old?.removeEventListener('mousemove', onMouseMove);
+      if (editable.value) _new?.addEventListener('mousemove', onMouseMove);
     },
 
     { immediate: true },
@@ -212,8 +227,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   _progress.value = 0;
-  containerRef.value?.removeEventListener('mousemove', listener);
-  containerRef.value?.removeEventListener('touchmove', listener);
+  containerRef.value?.removeEventListener('mousemove', onMouseMove);
 });
 </script>
 
@@ -239,10 +253,11 @@ onBeforeUnmount(() => {
     @keydown.enter="onEnter"
     @keydown.up.prevent="onProgress(emitProgress + progressStep)"
     @keydown.down.prevent="onProgress(emitProgress - progressStep)"
-    @keydown.esc="onBlur"
-    @touchstart.passive="onClick"
-    @touchend.passive="onClick"
-    @blur="onBlur"
+    @keydown.esc="resetPreview"
+    @touchmove="onTouchMove"
+    @touchend="onTouchEnd"
+    @touchcancel.passive="resetPreview"
+    @blur="resetPreview"
   >
     <span v-if="editing">{{ emitProgress }}</span>
     <AnimatedNumber
