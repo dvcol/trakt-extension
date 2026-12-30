@@ -7,9 +7,12 @@ import type { HistoryDays, HistoryRange, HistoryTimes, SavedHistoryRange } from 
 import { dayRange, exactRange, restoreRange } from '~/models/history-range.model';
 import { PageSize } from '~/models/page-size.model';
 import { Logger } from '~/services/logger.service';
+import { observeHistoryEdits } from '~/services/trakt/history-edits';
+import { TraktService } from '~/services/trakt.service';
 import { libraryPreferences } from '~/stores/composable/library-preferences';
 import { useHistoryPages } from '~/stores/composable/use-history-pages';
 import { useHistoryRemoval } from '~/stores/composable/use-history-removal';
+import { useActivityStore } from '~/stores/data/activity.store';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
 import { compareInstants } from '~/utils/date.utils';
@@ -54,7 +57,7 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
     loadingPlaceholder,
   );
   const latest = computed(() => latestPlays(history.value));
-  let ready = false;
+  const ready = ref(false);
   let disposed = false;
   let lifetime: AbortSignal | undefined;
   let revision = 0;
@@ -138,9 +141,20 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
   };
 
   watch([user, isAuthenticated], clearState, { flush: 'sync' });
+  const activity = useActivityStore();
+  watch(
+    [user, isAuthenticated, ready],
+    ([account, signedIn, initialized], _previous, onCleanup) => {
+      if (!initialized || !signedIn) return;
+      const stop = observeHistoryEdits({ account, isStaging: TraktService.isStaging }, activity.invalidateHistory);
+      if (stop) onCleanup(stop);
+    },
+    { flush: 'sync' },
+  );
+
   function dispose() {
     disposed = true;
-    ready = false;
+    ready.value = false;
     lifetime?.removeEventListener('abort', dispose);
     if (typeof window !== 'undefined') window.removeEventListener('online', reconnect);
     clearState();
@@ -180,7 +194,7 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
   watch(
     [pageSize, extended],
     () => {
-      if (!ready) return;
+      if (!ready.value) return;
       searchHistory.value = '';
       refreshHistory();
       saveState().catch(e => Logger.error('Failed to save history preferences', e));
@@ -197,7 +211,7 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
     const restored = await libraryPreferences<HistoryState>(HistoryStoreConstants.Store, signal);
     if (disposed || signal?.aborted) return;
     if (owner === revision) restoreState(restored);
-    ready = true;
+    ready.value = true;
     if (typeof window !== 'undefined') window.addEventListener('online', reconnect);
     // Initial History is optional. The first route can join this read without holding up startup.
     if (owner === revision && init.value && isAuthenticated.value) refreshHistory();

@@ -41,11 +41,14 @@ export function useHistoryRemoval(view: HistoryView) {
     const request = { play };
     editing.value = request;
     const current = () => editing.value === request;
+    // A peer can replace the selected page while this removal waits for quota.
+    const revision = activity.historyRevision;
+    const canSubmit = () => current() && activity.historyRevision === revision;
     const i18n = useI18n('common', 'notification');
     try {
       let result: unknown;
       try {
-        result = await TraktService.remove.history({ ids: [play.id] }, current);
+        result = await TraktService.remove.history({ ids: [play.id] }, canSubmit);
       } catch (error) {
         if (error instanceof ProfileChanged) return;
         // A lost receipt leaves the result unconfirmed. Reconcile from the provider below.
