@@ -257,7 +257,6 @@ export default defineConfig(
     files: ['src/components/icons/IconDownload.vue'],
     rules: { 'vuejs-accessibility/mouse-events-have-key-events': 'warn', 'vuejs-accessibility/no-static-element-interactions': 'warn' },
   },
-  { files: ['src/components/views/settings/SettingsLinks.vue'], rules: { 'vuejs-accessibility/no-autofocus': 'warn' } },
   {
     // This consumer is copied out of the repo and imports the installed tarball.
     files: ['test/package/consumer.mts'],

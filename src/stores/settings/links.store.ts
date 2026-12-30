@@ -13,9 +13,9 @@ import {
   type CustomLinkSubstitution,
   CustomLinkView,
   type CustomLinkViews,
+  withLinkDefaults,
 } from '~/models/link.model';
 import { episodeIndex } from '~/models/media-summary.model';
-import { TagType } from '~/models/tag.model';
 
 import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
@@ -123,19 +123,7 @@ export const useLinksStore = defineStore(LinksStoreConstants.Store, () => {
     if (restoredState?.activeLink !== undefined) activeLink.value = restoredState.activeLink;
     if (restoredState?.backgroundLink !== undefined) backgroundLink.value = restoredState.backgroundLink;
     if (restoredAliases) Object.assign(aliasDictionary, restoredAliases);
-    if (restoredLinks) {
-      Object.values(restoredLinks)
-        .map(l => ({
-          view: CustomLinkView.Panel,
-          genreMode: CustomLinkGenreMode.Some,
-          type: TagType.Default,
-          bordered: true,
-          ...l,
-          scopes: l.scopes ? Object.values(l.scopes) : [],
-          genres: l.genres ? Object.values(l.genres) : [],
-        }))
-        .forEach(addLink);
-    }
+    if (restoredLinks) Object.values(restoredLinks).map(withLinkDefaults).forEach(addLink);
   };
 
   const exportLinks = async (
