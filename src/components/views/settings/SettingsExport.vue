@@ -32,7 +32,7 @@ const history: ListEntity = {
 type ExportScope = { key: string; list: ListEntity; name: string; label: string };
 type ExportJob = {
   controller: AbortController;
-  phase: 'reading' | 'cancelling' | 'saving';
+  phase: 'reading' | 'saving';
   progress?: { page: number; pageCount: number };
 };
 
@@ -89,14 +89,14 @@ function fileName({ list, name }: ExportScope) {
   return `${title}_${user.value}_${time}.json`.replace(invalidName, '_').toLowerCase();
 }
 
-/** One handler owns each completion. Cancelling never starts a second wait or a success notification. */
+/** Opening a file can outlive cancellation. Only the current job may update its row or announce completion. */
 async function toggle(scope: ExportScope) {
   const { key, list, name } = scope;
   const running = jobs.get(key);
   if (running) {
     if (running.phase !== 'reading') return;
-    running.phase = 'cancelling';
-    running.controller.abort();
+    detach(key);
+    NotificationService.message.warning(`${name} ${i18n('export_aborted')}`);
     return;
   }
   const job = reactive<ExportJob>({
@@ -124,11 +124,7 @@ async function toggle(scope: ExportScope) {
     }
   } catch (error) {
     if (jobs.get(key) !== job) return;
-    if (job.controller.signal.aborted) {
-      NotificationService.message.warning(`${name} ${i18n('export_aborted')}`);
-    } else {
-      NotificationService.error(`${name} ${i18n('export_failure')}`, error);
-    }
+    NotificationService.error(`${name} ${i18n('export_failure')}`, error);
   } finally {
     if (jobs.get(key) === job) jobs.delete(key);
   }
