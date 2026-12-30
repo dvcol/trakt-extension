@@ -3,6 +3,7 @@ import { HttpError, RateLimit } from '@dvcol/trakt-http-client';
 import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { CalendarRevision, CalendarRevisionChanged } from './calendar-cache';
 import { authKey, SignInRequired } from './grant-store';
 import { ProfileClients } from './profile-clients';
 
@@ -697,7 +698,7 @@ describe('trakt reads', () => {
         const refresh =
           view === 'same'
             ? TraktService.calendar(query, 'shows', undefined, { force: true })
-            : other.calendar.read('shows', query, undefined, async () => [show], true);
+            : other.calendar.read('shows', query, undefined, async () => [show], { force: true });
         await vi.advanceTimersByTimeAsync(10);
         held.resolve(Response.json([]));
         await expect(refresh).resolves.toStrictEqual([show]);
@@ -710,8 +711,26 @@ describe('trakt reads', () => {
       }
     });
 
+    it('#490 detects a shared clear between two individually successful intervals', async () => {
+      expect.assertions(4);
+      const other = new ProfileClients(account);
+      const revision = new CalendarRevision();
+      const later = { ...query, start_date: '2027-01-03' };
+      try {
+        other.setGrant(grant(account));
+        transport.mockResolvedValueOnce(Response.json([show])).mockResolvedValueOnce(Response.json([]));
+        await expect(TraktService.calendar(query, 'shows', undefined, { revision })).resolves.toStrictEqual([show]);
+        await other.calendar.clear();
+        await expect(TraktService.calendar(later, 'movies', undefined, { revision })).rejects.toBeInstanceOf(CalendarRevisionChanged);
+        await expect(TraktService.calendar(later, 'movies', undefined, { revision: new CalendarRevision() })).resolves.toStrictEqual([]);
+        expect(transport).toHaveBeenCalledTimes(2);
+      } finally {
+        other.close();
+      }
+    });
+
     it('discards a delayed response after eviction from another view', async () => {
-      expect.assertions(3);
+      expect.assertions(4);
       const other = new ProfileClients(account);
       const held = Promise.withResolvers<Response>();
       const started = Promise.withResolvers<void>();
@@ -730,6 +749,7 @@ describe('trakt reads', () => {
         await vi.advanceTimersByTimeAsync(1);
         held.resolve(Response.json([]));
         await expect(request).resolves.toMatchObject([{ status: 'rejected', reason: { name: 'AbortError' } }]);
+        await expect(request).resolves.toMatchObject([{ reason: expect.any(CalendarRevisionChanged) }]);
         await expect(following).resolves.toStrictEqual([show]);
         expect(transport).toHaveBeenCalledTimes(2);
       } finally {
@@ -831,7 +851,7 @@ describe('trakt reads', () => {
     });
 
     it.each(['local', 'other'] as const)('cancels cached pages on a clear in the %s view during the final profile check', async view => {
-      expect.assertions(1);
+      expect.assertions(2);
       transport.mockResolvedValueOnce(Response.json([show]));
       await TraktService.calendar(query);
       const started = Promise.withResolvers<void>();
@@ -863,6 +883,8 @@ describe('trakt reads', () => {
         held.resolve();
       }
       await expect(page).resolves.toMatchObject([{ status: 'rejected', reason: { name: 'AbortError' } }]);
+      const [result] = await page;
+      expect(result.status === 'rejected' && result.reason instanceof CalendarRevisionChanged).toBe(view === 'other');
     });
 
     it('discards a cache hit if the persisted account disappears during revision validation', async () => {

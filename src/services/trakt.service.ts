@@ -27,6 +27,7 @@ import type { ImagePayload } from '~/models/poster.model';
 import type { RatingEdit } from '~/models/rating-edit.model';
 import type { SettingsAuth, UserSetting } from '~/models/trakt-service.model';
 import type { Cancellation, CheckinPayload, PlaybackCommand } from '~/models/watching.model';
+import type { CalendarReadOptions } from '~/services/trakt/calendar-cache';
 import type { ProfileSnapshots, SnapshotSource } from '~/services/trakt/profile-snapshots';
 import type { Approval } from '~/services/trakt/redirect';
 import type { LibraryRead, ReadContext } from '~/services/trakt/v2-api';
@@ -476,13 +477,18 @@ export class TraktService {
     });
   }
 
-  static async calendar(query: CalendarQuery, type: CalendarFeed = 'shows', variant?: CalendarVariant, { force = false } = {}): Promise<unknown[]> {
+  static async calendar(
+    query: CalendarQuery,
+    type: CalendarFeed = 'shows',
+    variant?: CalendarVariant,
+    options: CalendarReadOptions = {},
+  ): Promise<unknown[]> {
     const input = type === 'shows' ? { ...query, ...airingWindow(query.start_date, query.days) } : { ...query };
     const owner = TraktService.profile;
     const lifetime = owner.calendar.signal;
     const context = readContext();
     const { readCalendar } = await import('./trakt/v2-api');
-    return readCalendar({ owner, lifetime, context, query: input, type, force, variant: type === 'shows' ? variant : undefined });
+    return readCalendar({ owner, lifetime, context, query: input, type, options, variant: type === 'shows' ? variant : undefined });
   }
 
   static async search(query: SearchQuery, signal: AbortSignal) {

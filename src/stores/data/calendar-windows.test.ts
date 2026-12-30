@@ -11,6 +11,7 @@ import ReleasesComponent from '~/components/views/releases/ReleasesComponent.vue
 
 import labels from '~/i18n/en/common/calendar.json';
 import { dayKey } from '~/models/calendar-day.model';
+import { CalendarRevision, CalendarRevisionChanged } from '~/services/trakt/calendar-cache';
 
 const { calendar, releases, lookupMovie, onItemClick, regions, notify, save, restore } = vi.hoisted(() => ({
   lookupMovie: vi.fn(),
@@ -141,7 +142,9 @@ describe('calendar windows', () => {
       await vi.advanceTimersByTimeAsync(400);
       expect(wrapper.get('[role="status"]').text()).toContain('Loading dates');
       expect(calendar.mock.calls.slice(2)).toStrictEqual(
-        calendar.mock.calls.slice(0, 2).map(([interval, kind]) => [interval, kind, undefined, { force: true }]),
+        calendar.mock.calls
+          .slice(0, 2)
+          .map(([interval, kind]) => [interval, kind, undefined, { force: true, revision: expect.any(CalendarRevision) }]),
       );
       retry.resolve(populated ? [movie] : []);
       await vi.advanceTimersByTimeAsync(1);
@@ -180,13 +183,17 @@ describe('calendar windows', () => {
       await wrapper.get('button').trigger('click');
       await vi.advanceTimersByTimeAsync(1);
       expect(calendar.mock.calls.slice(4)).toStrictEqual(
-        calendar.mock.calls.slice(2, 4).map(([interval, kind]) => [interval, kind, undefined, { force: true }]),
+        calendar.mock.calls
+          .slice(2, 4)
+          .map(([interval, kind]) => [interval, kind, undefined, { force: true, revision: expect.any(CalendarRevision) }]),
       );
       expect(store.failed).toBe(first);
       await wrapper.get('button').trigger('click');
       await vi.advanceTimersByTimeAsync(1);
       expect(calendar.mock.calls.slice(6)).toStrictEqual(
-        calendar.mock.calls.slice(0, 2).map(([interval, kind]) => [interval, kind, undefined, { force: true }]),
+        calendar.mock.calls
+          .slice(0, 2)
+          .map(([interval, kind]) => [interval, kind, undefined, { force: true, revision: expect.any(CalendarRevision) }]),
       );
       expect(wrapper.find('[role="alert"]').exists()).toBeFalsy();
       expect(dates(store.calendar)).toStrictEqual(sequence('2026-12-06', 42));
@@ -442,6 +449,85 @@ describe('calendar windows', () => {
     }
   });
 
+  it('#490 restarts every interval once when another view clears the shared revision', async () => {
+    expect.assertions(9);
+    const store = useCalendarStore();
+    await store.fetchCalendar();
+    await store.fetchCalendar('end');
+    const before = store.calendar;
+    const held = Promise.withResolvers<never[]>();
+    calendar.mockClear();
+    calendar
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([movie])
+      .mockRejectedValueOnce(new CalendarRevisionChanged())
+      .mockResolvedValueOnce([])
+      .mockReturnValueOnce(held.promise)
+      .mockResolvedValue([]);
+    const refresh = store.fetchCalendar();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(store.calendar).toBe(before);
+    expect(store.failed).toBeUndefined();
+    held.resolve([]);
+    await expect(refresh).resolves.toBeTruthy();
+    expect(calendar.mock.calls.map(([interval]) => interval.start_date)).toStrictEqual([
+      '2026-12-20',
+      '2026-12-20',
+      '2027-01-03',
+      '2027-01-03',
+      '2026-12-20',
+      '2026-12-20',
+      '2027-01-03',
+      '2027-01-03',
+    ]);
+    const revisions = calendar.mock.calls.map(([, , , options]) => options.revision);
+    expect(new Set(revisions.slice(0, 4)).size).toBe(1);
+    expect(new Set(revisions.slice(4)).size).toBe(1);
+    expect(revisions[0]).not.toBe(revisions[4]);
+    expect(dates(store.calendar)).toStrictEqual(sequence('2026-12-20', 28));
+    expect(store.calendar.some(row => row.id === 42)).toBeFalsy();
+  });
+
+  it('#490 leaves a second revision change to manual retry at the same edge', async () => {
+    expect.assertions(6);
+    const store = useCalendarStore();
+    await store.fetchCalendar();
+    const before = store.calendar;
+    calendar.mockClear();
+    calendar.mockRejectedValue(new CalendarRevisionChanged());
+    await expect(store.fetchCalendar('start')).rejects.toBeInstanceOf(CalendarRevisionChanged);
+    expect(calendar).toHaveBeenCalledTimes(4);
+    expect(store.calendar).toBe(before);
+    expect(store.failed).toBe('start');
+    calendar.mockResolvedValue([]);
+    await store.fetchCalendar('start');
+    expect(store.failed).toBeUndefined();
+    expect(dates(store.calendar)).toStrictEqual(sequence('2026-12-06', 28));
+  });
+
+  it('#490 never restarts an ordinary abort', async () => {
+    expect.assertions(3);
+    const store = useCalendarStore();
+    const aborted = new DOMException('Read cancelled', 'AbortError');
+    calendar.mockRejectedValue(aborted);
+    await expect(store.fetchCalendar()).rejects.toBe(aborted);
+    expect(calendar).toHaveBeenCalledTimes(2);
+    expect(store.failed).toBe('reload');
+  });
+
+  it('#490 ignores an old revision error after switching accounts', async () => {
+    expect.assertions(3);
+    const store = useCalendarStore();
+    const held = Promise.withResolvers<never[]>();
+    calendar.mockReturnValueOnce(held.promise);
+    const old = store.fetchCalendar();
+    user.value = 'next';
+    held.reject(new CalendarRevisionChanged());
+    await expect(old).resolves.toBeFalsy();
+    expect(calendar).toHaveBeenCalledTimes(2);
+    expect(store.failed).toBeUndefined();
+  });
+
   it('#488 keeps the old rows without offering retry while activity replaces the midnight window', async () => {
     expect.assertions(10);
     vi.setSystemTime(new Date(2026, 11, 27, 23, 59, 59));
@@ -468,7 +554,10 @@ describe('calendar windows', () => {
       await vi.advanceTimersByTimeAsync(400);
       expect(wrapper.get('[role="status"]').text()).toContain('Updating dates');
       expect(wrapper.find('[role="status"] button').exists()).toBeFalsy();
-      expect(calendar.mock.calls.slice(4).map(call => call[3])).toStrictEqual([{ force: false }, { force: false }]);
+      expect(calendar.mock.calls.slice(4).map(call => call[3])).toStrictEqual([
+        { force: false, revision: expect.any(CalendarRevision) },
+        { force: false, revision: expect.any(CalendarRevision) },
+      ]);
       replacement.resolve([]);
       await vi.advanceTimersByTimeAsync(1);
       expect(dates(store.calendar)).toStrictEqual(sequence('2026-12-21', 14));

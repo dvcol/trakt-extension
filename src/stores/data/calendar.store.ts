@@ -1,6 +1,8 @@
 import { defineStore, storeToRefs } from 'pinia';
 import { computed, ref, watch } from 'vue';
 
+import type { CalendarReadOptions } from '~/services/trakt/calendar-cache';
+
 import { dayKey, releaseDay, validCenter, validWeeks } from '~/models/calendar-day.model';
 import { parseCalendar, type CalendarQuery, type CalendarEvent } from '~/models/calendar.model';
 import { Logger } from '~/services/logger.service';
@@ -22,10 +24,10 @@ type CalendarState = {
   extended?: boolean;
 };
 
-export const fetchCalendarData = async (query: CalendarQuery, force = false): Promise<CalendarEvent[]> => {
+export const fetchCalendarData = async (query: CalendarQuery, options: CalendarReadOptions = {}): Promise<CalendarEvent[]> => {
   const [shows, movies] = await Promise.all([
-    TraktService.calendar(query, 'shows', undefined, { force }),
-    TraktService.calendar(query, 'movies', undefined, { force }),
+    TraktService.calendar(query, 'shows', undefined, options),
+    TraktService.calendar(query, 'movies', undefined, options),
   ]);
   const { items, skipped } = parseCalendar(shows, movies);
   if (skipped) Logger.warn('Skipped invalid calendar entries', { count: skipped });
@@ -48,10 +50,10 @@ export const useCalendarStore = defineStore(CalendarStoreConstants.Store, () => 
     source: 'calendar',
     canRead: () => !filter.value,
     weeks,
-    read: ({ startDate, days }, _signal, retry) => {
+    read: ({ startDate, days, revision }, _signal, retry) => {
       const query: CalendarQuery = { start_date: dayKey(startDate), days };
       if (extended.value) query.extended = 'full';
-      return fetchCalendarData(query, retry);
+      return fetchCalendarData(query, { force: retry, revision });
     },
   });
   const { center, savedCenter, today, syncDay, replacing } = coverage;
