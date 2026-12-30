@@ -30,7 +30,7 @@ vi.mock('~/utils/window.utils', () => ({ watchBreakpoint: () => ({ bottom: {}, m
 vi.mock('~/utils/browser/browser-message.utils', () => ({ sendMessage: vi.fn().mockResolvedValue(undefined) }));
 vi.mock('~/services/logger.service', () => ({ Logger: { colorize: () => [], debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('~/services/notification.service', () => ({ NotificationService: { error: vi.fn() } }));
-vi.mock('~/utils/i18n.utils', () => ({ initLocalI18n: () => ({ promise: Promise.resolve() }), useI18n: () => () => 'label' }));
+vi.mock('~/utils/i18n.utils', () => ({ initLocalI18n: () => Promise.resolve(), useI18n: () => () => 'label' }));
 
 /** Sample the two gates that the router awaits, even when startup rejects. */
 async function readiness() {

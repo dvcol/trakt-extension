@@ -4,6 +4,7 @@ import { styleText } from 'node:util';
 import { mergeJson } from '@dvcol/web-extension-utils/node/file';
 import fs from 'fs-extra';
 
+import { validateMessages } from './catalog';
 import { devOrigin, extensionIcon, manifest } from './manifest';
 import { base, isDev, resolveParent } from './utils';
 
@@ -17,17 +18,6 @@ async function prepareView(view: string, server: string): Promise<void> {
   const scripts = `<script type="module" src="${server}/@vite/client"></script>
     <script type="module" src="${server}/views/${view}/main.ts"></script>`;
   await fs.outputFile(resolveParent('dist', relativePath), html.replace(entry, scripts));
-}
-
-/** A successful JSON merge alone does not guarantee a usable Chrome locale. */
-function validateMessages(catalog: unknown): void {
-  if (catalog === null || typeof catalog !== 'object' || Array.isArray(catalog) || Object.keys(catalog).length === 0) {
-    throw new Error('Empty or invalid English locale');
-  }
-  const invalid = Object.entries(catalog).find(
-    ([, value]: [string, unknown]) => value === null || typeof value !== 'object' || !('message' in value) || typeof value.message !== 'string',
-  );
-  if (invalid) throw new Error(`Invalid English message for ${invalid[0]}`);
 }
 
 /** Publish only a complete catalog so failed watch runs leave the last valid translations available. */
