@@ -2,6 +2,7 @@ import { HttpError } from '@dvcol/trakt-http-client';
 import { createPinia, disposePinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { restoreAuth } from './grant-store';
 import { clearProfileCache, profileCache, removeLegacyCaches } from './profile-cache';
 
 import type { Pinia } from 'pinia';
@@ -90,6 +91,42 @@ describe('profile cache ownership', () => {
     await expect(restored).resolves.toStrictEqual(calendarPage('current'));
     await expect(TraktService.calendar(query)).resolves.toStrictEqual(calendarPage('current'));
     expect(transport).toHaveBeenCalledTimes(3);
+  });
+
+  it('#529 keeps the reclaimed space until the renewed session replaces the old cache owner', async () => {
+    expect.assertions(4);
+    const cache = openCache();
+    const page = 'trakt-profile:first:history';
+    await cache.set(key, value('[1]'));
+    const { removeAll } = storage.local;
+    let writing: Promise<unknown> | undefined;
+    vi.spyOn(storage.local, 'removeAll').mockImplementationOnce(async filter => {
+      await removeAll(filter);
+      writing = cache.set(key, value('[2]'));
+    });
+    const retry = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const { set } = storage.sync;
+    vi.spyOn(storage.sync, 'set')
+      .mockRejectedValueOnce(new DOMException('storage full', 'QuotaExceededError'))
+      .mockImplementationOnce(async (name, saved) => {
+        retry.resolve();
+        await release.promise;
+        await set(name, saved);
+      });
+    const next = grant('renewed');
+    const saving = restoreAuth(first, async () => next.trakt, { rejected: grant(first).trakt });
+    await retry.promise;
+    try {
+      expect(writing).toBeDefined();
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(storage.local.get(page)).resolves.toBeUndefined();
+    } finally {
+      release.resolve();
+      await Promise.all([saving, writing]);
+    }
+    await expect(storage.sync.get('settings.auth.first')).resolves.toStrictEqual(next);
+    await expect(storage.local.get(page)).resolves.toBeUndefined();
   });
 
   it('persists only the active profile and evicts the currently selected client after reopening', async () => {

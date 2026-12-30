@@ -1,3 +1,4 @@
+import { isQuotaExceededError, localStorage as extensionLocal, syncStorage } from '@dvcol/web-extension-utils/chrome/storage';
 import { z } from 'zod';
 
 import {
@@ -13,6 +14,7 @@ import {
   unsaved,
   rememberRejection,
 } from './pending-grant';
+import { cachedPages, cacheLock, cachePrefix } from './profile-cache-keys';
 
 import type { SavedTraktGrant, SettingsAuth } from '~/models/trakt-service.model';
 
@@ -29,8 +31,10 @@ type RestoreOptions = {
 };
 type SignIn = { current: () => boolean; select: () => Promise<void> };
 type Change = (auth: SettingsAuth | undefined) => SettingsAuth | undefined;
+type Renewal = { account: string; previous: Grant; next: Grant };
 
 const SESSION_TIMEOUT = 15000;
+const RECLAIM_TIMEOUT = 1500;
 
 const providerClock = z.object({
   created_at: z.number().int().positive(),
@@ -192,15 +196,41 @@ async function refresh(key: string, grant: Grant, renew: Renew) {
   return next;
 }
 
+/** Recheck ownership and merge the latest companion data on both attempts. */
+function commitRenewal({ account, previous, next }: Renewal, signal?: AbortSignal) {
+  return changeAuth(account, current => {
+    if (signal?.aborted) throw new DOMException('Session save expired', 'AbortError');
+    if (!current || !sameGrant(current.trakt, previous)) return current;
+    return { ...current, trakt: next };
+  });
+}
+
+/** Leave logout free while waiting for the cache. Keep queued writers out until the save finishes. */
+async function saveRenewal(renewal: Renewal) {
+  try {
+    return await commitRenewal(renewal);
+  } catch (error) {
+    if (syncStorage || extensionLocal || !isQuotaExceededError(error)) throw error;
+    const prefix = cachePrefix('trakt', renewal.account);
+    const retry = async (signal: AbortSignal) => {
+      const filter = cachedPages(prefix);
+      const pages = await storage.local.getAll<Record<string, unknown>>(filter);
+      if (signal.aborted || !Object.keys(pages).length) throw error;
+      const saved = await storage.sync.get<SettingsAuth>(authKey(renewal.account));
+      if (signal.aborted || !sameGrant(saved?.trakt, renewal.previous)) throw error;
+      await storage.local.removeAll(filter);
+      return commitRenewal(renewal, signal);
+    };
+    return readWithDeadline(signal => withStorageLock(cacheLock(prefix), () => retry(signal), signal), new AbortController().signal, RECLAIM_TIMEOUT);
+  }
+}
+
 /** Never install a response into a different session or replace an explicit logout. */
 async function rotate(account: string, grant: Grant, renew: Renew) {
   const key = authKey(account);
   try {
     const next = await refresh(key, grant, renew);
-    const result = await changeAuth(account, current => {
-      if (!current || !sameGrant(current.trakt, grant)) return current;
-      return { ...current, trakt: next };
-    });
+    const result = await saveRenewal({ account, previous: grant, next });
     forgetPending(key);
     return result;
   } catch (error) {
