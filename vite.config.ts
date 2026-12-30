@@ -1,4 +1,3 @@
-import { readdir, readFile } from 'fs/promises';
 import { dirname, join, relative } from 'path';
 import { fileURLToPath, URL } from 'url';
 
@@ -11,10 +10,11 @@ import dtsPlugin from 'vite-plugin-dts';
 import { VitePWA } from 'vite-plugin-pwa';
 
 import pkg from './package.json' with { type: 'json' };
+import { createCatalogPublisher } from './scripts/locale-hmr.ts';
 import { traktBrowser } from './scripts/trakt-browser.ts';
-import { base, isDev, port, resolveParent } from './scripts/utils.ts';
+import { base, catalogPath, isDev, port, resolveParent } from './scripts/utils.ts';
 
-import type { PluginOption } from 'vite';
+import type { NormalizedHotChannelClient, PluginOption } from 'vite';
 
 const isWeb = !!process.env.VITE_WEB;
 const sourcemap = !!process.env.VITE_SOURCEMAP;
@@ -37,8 +37,6 @@ const getInput = (hmr: boolean, _isWeb: boolean): Record<string, string> => {
   return inputs;
 };
 
-const i18nRegex = /.*src\/i18n\/([a-zA-Z]+)\/.*\.json/;
-
 const getPlugins = (_isDev: boolean, _isWeb: boolean): PluginOption[] => {
   const plugins: PluginOption[] = [
     traktBrowser(),
@@ -56,32 +54,19 @@ const getPlugins = (_isDev: boolean, _isWeb: boolean): PluginOption[] => {
     }),
     {
       name: 'i18n-hmr',
-      configureServer: server => {
-        console.info('server start');
-        server.ws.on('fetch:i18n', async () => {
-          const dir = await readdir('dist/_locales');
-          const locales = dir.map(_lang =>
-            readFile(`dist/_locales/${_lang}/messages.json`, { encoding: 'utf-8' }).then(locale => ({ lang: _lang, locale: JSON.parse(locale) })),
-          );
-          server.ws.send({
-            type: 'custom',
-            event: 'update:i18n',
-            data: await Promise.all(locales),
-          });
+      configureServer({ watcher, ws, config }) {
+        const catalog = createCatalogPublisher(catalogPath, ws);
+        const report = (error: unknown) => config.logger.error(`Unable to send the development catalog: ${String(error)}`);
+        const publish = (file: string) => {
+          catalog.publish(file).catch(report);
+        };
+        // Atomic replacement can appear as either a new file or a change.
+        watcher.add(catalogPath);
+        watcher.on('add', publish);
+        watcher.on('change', publish);
+        ws.on('fetch:i18n', (_data: unknown, client: NormalizedHotChannelClient) => {
+          catalog.send(client).catch(report);
         });
-      },
-      handleHotUpdate: async ({ server, file, read, modules }) => {
-        const lang = file.match(i18nRegex)?.[1];
-        if (lang) {
-          console.info('Emit new i18n', file);
-          const locale = JSON.parse(await read());
-          server.ws.send({
-            type: 'custom',
-            event: 'update:i18n',
-            data: [{ lang, locale }],
-          });
-        }
-        return modules;
       },
     },
 

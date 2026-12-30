@@ -16,4 +16,6 @@ function resolveParent(...segments: string[]): string {
   return path.resolve(root, ...segments);
 }
 
-export { base, isDev, port, resolveParent };
+const catalogPath = resolveParent('dist/_locales/en/messages.json');
+
+export { base, catalogPath, isDev, port, resolveParent };
