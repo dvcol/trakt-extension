@@ -1,4 +1,5 @@
 import { authKey, expired, sameGrant, validToken } from './grant-store';
+import { cachedPages, cacheLock, cachePrefix, type Provider } from './profile-cache-keys';
 
 import type { StorageAreaWrapper } from '@dvcol/web-extension-utils/chrome/storage';
 import type { SettingsAuth } from '~/models/trakt-service.model';
@@ -11,23 +12,11 @@ import { readWithDeadline } from '~/utils/read-deadline';
 
 const CACHE_TIMEOUT = 1500;
 
-type Provider = 'trakt' | 'simkl';
-
 type Owner = {
   account: string;
   signal: AbortSignal;
   readonly auth: SettingsAuth;
 };
-
-/** These prefixes are also used as regular expressions by the Chrome cache and its quota handler. */
-function cachePrefix(provider: Provider, account: string) {
-  const name = encodeURIComponent(account).replace(/[.*()]/gu, character => `%${character.charCodeAt(0).toString(16).toUpperCase()}`);
-  return `${provider}-profile:${name}`;
-}
-
-function cacheLock(prefix: string) {
-  return `trakt-extension.cache.${prefix}`;
-}
 
 const pendingCleanup = new Set<string>();
 const cleanupKey = (prefix: string) => `cache-cleanup:${prefix}`;
@@ -237,7 +226,7 @@ function profileCache<Value>(provider: Provider, owner: Owner, retention: number
     // Eviction after a failed request can finish after the caller has moved on.
     remove: key => removeIfActive(() => storage.local.remove(key)).catch(() => Logger.warn('Unable to evict a cached response')),
     // The SDK passes the bare prefix on quota pressure. Keep the revision metadata while reclaiming page data.
-    removeAll: filter => removeIfActive(() => storage.local.removeAll(filter === prefix ? `^${prefix}:(?!meta:)` : filter)),
+    removeAll: filter => removeIfActive(() => storage.local.removeAll(filter === prefix ? cachedPages(prefix) : filter)),
   };
   return new TraktChromeCacheStore<Value>({ store, prefix, retention });
 }
