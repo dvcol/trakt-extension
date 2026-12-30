@@ -60,7 +60,7 @@ type SnapshotRead<Value extends object> = SnapshotSource & {
 
 export class SnapshotInvalidated extends Error {}
 
-/** Validate the original body before publication. A v1 cached request can save its clone after cancellation. */
+/** Validate the original body before publishing a reusable snapshot. */
 export class ProfileSnapshots {
   private readonly owner: ProfileClients;
   private readonly requiresGrant: boolean;
@@ -76,7 +76,7 @@ export class ProfileSnapshots {
     this.owner = owner;
     this.requiresGrant = !publicSources.has(source);
     this.lock = `trakt-extension.${source}.${owner.account}`;
-    this.prefix = `${source}:${owner.trakt.isStaging ? 'staging' : 'production'}:`;
+    this.prefix = `${source}:${owner.isStaging ? 'staging' : 'production'}:`;
     this.revisionKey = `meta:${this.prefix}revision`;
     this.store = profileCache<unknown>('trakt', owner, CacheRetention.Week, { requireOwnership: true });
   }

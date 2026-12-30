@@ -1,9 +1,9 @@
 import type { BaseCacheOption } from '@dvcol/base-http-client';
-import type { TraktApiIds, TraktList, TraktPerson, TraktSeason } from '@dvcol/trakt-http-client/models';
 import type { NVirtualList, VirtualListInst } from 'naive-ui';
 import type { Ref } from 'vue';
 import type { CustomLink } from '~/models/link.model';
-import type { MovieSummary, ShowSummary, EpisodeSummary, SeasonSummary, PersonSummary } from '~/models/media-summary.model';
+import type { MediaIds, MovieSummary, ShowSummary, EpisodeSummary, SeasonSummary, PersonSummary } from '~/models/media-summary.model';
+import type { PersonalList } from '~/models/personal-page.model';
 import type { PosterItem } from '~/models/poster.model';
 import type { ProgressSeason, ProgressEpisode } from '~/models/progress-snapshot.model';
 import type { ProgressItem } from '~/models/progress.model';
@@ -32,7 +32,7 @@ export type ListScrollSourceItem = {
   season?: SeasonSummary;
   episode?: EpisodeSummary;
   person?: PersonSummary;
-  list?: TraktList<'short'>;
+  list?: PersonalList;
 };
 
 export type ListScrollItemTag = {
@@ -94,12 +94,7 @@ export type ListScrollItemMeta<T = { [key: string]: unknown }> = {
   source: ListScrollSourceItem | ProgressItem;
   historyRow?: boolean;
   ids: {
-    movie?: Partial<MovieSummary['ids']>;
-    show?: Partial<ShowSummary['ids']>;
-    season?: Partial<TraktSeason['ids']>;
-    episode?: Partial<EpisodeSummary['ids']>;
-    person?: Partial<TraktPerson['ids']>;
-    [key: string]: Partial<TraktApiIds> | undefined;
+    [key: string]: Partial<MediaIds> | undefined;
   };
   released?: {
     movie: MovieSummary['released'];

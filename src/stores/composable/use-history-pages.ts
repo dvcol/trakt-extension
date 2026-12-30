@@ -1,10 +1,8 @@
 import { computed, onScopeDispose, ref, watch, type Ref } from 'vue';
 
-import type { TraktHistoryGetQuery } from '@dvcol/trakt-http-client/models';
-
 import type { StorePagination } from '~/models/pagination.model';
 
-import { type HistoryPlay, validHistoryPage } from '~/models/history-page.model';
+import { type HistoryPlay, type HistoryQuery, validHistoryPage } from '~/models/history-page.model';
 import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
 import { SnapshotInvalidated } from '~/services/trakt/profile-snapshots';
@@ -61,7 +59,7 @@ export function useHistoryPages(user: Ref<string>, placeholders: Ref<HistoryPlay
   onScopeDispose(cancel);
   watch(() => activity.historyRevision, cancel, { flush: 'sync' });
 
-  const read = async (input: TraktHistoryGetQuery, reload: Reload, afterEdit = false): Promise<boolean | undefined> => {
+  const read = async (input: HistoryQuery, reload: Reload, afterEdit = false): Promise<boolean | undefined> => {
     const { start_at: start, end_at: end, extended } = input;
     const limit = input.pagination?.limit;
     const scope = JSON.stringify([user.value, start, end, limit, extended]);

@@ -1,11 +1,11 @@
-import { createTrakt } from '@dvcol/trakt-v2';
+import { createTrakt } from '@dvcol/trakt-http-client';
 import { chromeRuntimeId } from '@dvcol/web-extension-utils/chrome/runtime';
 
 import { reserveLogin, currentLogin } from './profile-store';
 import { loginOptions } from './token';
 import { attemptKey, authorization, createWebTrakt, discardWebAttempt } from './web-client';
 
-import type { OAuthAttempt, OAuthAttemptStore } from '@dvcol/trakt-v2';
+import type { OAuthAttempt, OAuthAttemptStore } from '@dvcol/trakt-http-client';
 import type { TraktCallback } from '~/models/login/login-auth-response';
 
 import { withStorageLock } from '~/utils/browser/storage-lock.utils';

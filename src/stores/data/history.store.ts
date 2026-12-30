@@ -1,11 +1,7 @@
-import { TraktApiExtended } from '@dvcol/trakt-http-client/models';
-
 import { defineStore, storeToRefs } from 'pinia';
 import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue';
 
-import type { TraktHistoryGetQuery } from '@dvcol/trakt-http-client/models';
-
-import type { HistoryPlay } from '~/models/history-page.model';
+import type { HistoryPlay, HistoryQuery } from '~/models/history-page.model';
 import type { HistoryDays, HistoryRange, HistoryTimes, SavedHistoryRange } from '~/models/history-range.model';
 
 import { dayRange, exactRange, restoreRange } from '~/models/history-range.model';
@@ -106,12 +102,12 @@ export const useHistoryStore = defineStore(HistoryStoreConstants.Store, () => {
     const times = exactRange({ start: options.start ?? historyStart.value, end: options.end ?? historyEnd.value });
     if (!times) return;
     const { start, end } = times;
-    const query: TraktHistoryGetQuery = {
+    const query: HistoryQuery = {
       pagination: { page, limit },
       start_at: start?.toISOString(),
       end_at: end?.toISOString(),
     };
-    if (extended.value) query.extended = TraktApiExtended.Full;
+    if (extended.value) query.extended = 'full';
     // Rebuild local day boundaries after travel, preserving explicit instants and the page that was actually fetched.
     const retry = {
       limit,

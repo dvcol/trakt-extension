@@ -1,7 +1,7 @@
-import { createTrakt, OAuthError } from '@dvcol/trakt-v2';
+import { createTrakt, OAuthError } from '@dvcol/trakt-http-client';
 import { z } from 'zod';
 
-import type { OAuthAttemptStore, Trakt, TraktOptions } from '@dvcol/trakt-v2';
+import type { OAuthAttemptStore, Trakt, TraktOptions } from '@dvcol/trakt-http-client';
 
 const exchanges = new Map<string, AbortController>();
 const invalidated = new Set<string>();

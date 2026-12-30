@@ -1,7 +1,7 @@
 import { expired, sameGrant, type Grant } from './grant-store';
 import { checkProfile, ProfileChanged } from './profile-cache';
-import { snapshotRequest } from './profile-trakt-client';
 import { renewRead } from './session-read';
+import { snapshotRequest } from './snapshot-request';
 
 import type { ProfileClients } from './profile-clients';
 import type { ListItemTypes } from '~/models/list.model';

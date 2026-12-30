@@ -198,7 +198,7 @@ function profileCache<Value>(provider: Provider, owner: Owner, retention: number
         },
         signal,
       ),
-    // The v1 SDK starts eviction without awaiting it when a request fails.
+    // Eviction after a failed request can finish after the caller has moved on.
     remove: key => removeIfActive(() => storage.local.remove(key)).catch(() => Logger.warn('Unable to evict a cached response')),
     // The SDK passes the bare prefix on quota pressure. Keep the revision metadata while reclaiming page data.
     removeAll: filter => removeIfActive(() => storage.local.removeAll(filter === prefix ? `^${prefix}:(?!meta:)` : filter)),

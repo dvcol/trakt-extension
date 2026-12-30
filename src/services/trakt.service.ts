@@ -18,11 +18,10 @@ import { createTab } from '@dvcol/web-extension-utils/chrome/tabs';
 
 import type { CancellablePromise } from '@dvcol/common-utils/http/fetch';
 import type { SimklUserSettings } from '@dvcol/simkl-http-client/models';
-import type { TraktHistoryGetQuery } from '@dvcol/trakt-http-client/models';
 
 import type { ZodType } from 'zod';
 import type { CalendarQuery, CalendarFeed, CalendarVariant } from '~/models/calendar.model';
-import type { HistoryId, LoadedHistory } from '~/models/history-page.model';
+import type { HistoryId, HistoryQuery, LoadedHistory } from '~/models/history-page.model';
 import type { TraktCallback } from '~/models/login/login-auth-response';
 import type { ImagePayload } from '~/models/poster.model';
 import type { RatingEdit } from '~/models/rating-edit.model';
@@ -64,9 +63,9 @@ import { clearProfileCache, ProfileChanged, removeLegacyCaches } from '~/service
 import { ProfileClients } from '~/services/trakt/profile-clients';
 import { SnapshotInvalidated } from '~/services/trakt/profile-snapshots';
 import { reserveLogin, currentLogin, cancelLogin } from '~/services/trakt/profile-store';
-import { snapshotRequest } from '~/services/trakt/profile-trakt-client';
 import { postList, editRating, ratingSnapshots, type ListPayload, type ListPost, type PersonalListPayload } from '~/services/trakt/profile-write';
 import { renewRead } from '~/services/trakt/session-read';
+import { snapshotRequest } from '~/services/trakt/snapshot-request';
 import { renewToken } from '~/services/trakt/token';
 import { tmdbClientSettings } from '~/settings/tmdb.api';
 import { tmdbUsedApi } from '~/settings/tmdb.used.api';
@@ -156,23 +155,19 @@ export class TraktService {
   private static tmdbClient = new TmdbClient({ ...tmdbClientSettings, cacheStore: this.tmdbCache }, {}, tmdbUsedApi);
   private static listeners?: { stop: () => void };
 
-  private static get traktClient() {
-    return this.profile.trakt;
-  }
   private static get simklClient() {
     return this.profile.simkl;
   }
 
   static get auth(): SettingsAuth {
     return {
-      trakt: this.traktClient.auth,
-      simkl: this.simklClient.auth,
+      ...this.profile.auth,
       tmdb: this.tmdbClient.auth,
     };
   }
 
   static get isStaging() {
-    return this.traktClient.isStaging;
+    return this.profile.isStaging;
   }
 
   static changeUser(account: string) {
@@ -244,7 +239,7 @@ export class TraktService {
     if (trakt && expired(trakt)) throw new Error('Expired Trakt grant');
     this.simklClient.importAuthentication(simkl ?? {});
     this.tmdbClient.importAuthentication(tmdb ?? {});
-    await this.traktClient.importAuthentication(trakt ?? {});
+    this.profile.setGrant(trakt);
   }
 
   static async approve(params: Approval = {}) {
@@ -347,15 +342,8 @@ export class TraktService {
   }
 
   private static subscribe() {
-    const { signal, companionSignal } = this.profile;
+    const { companionSignal } = this.profile;
     const subs = [
-      this.traktClient.onAuthChange(async () => {
-        Logger.debug('TraktClient.onAuthChange');
-      }),
-      this.traktClient.onCall(async call => {
-        Logger.debug('TraktClient.onCall');
-        await this.loadingBar(call.query, { signal });
-      }),
       this.simklClient.onAuthChange(async () => {
         Logger.debug('SimklClient.onAuthChange');
       }),
@@ -413,7 +401,7 @@ export class TraktService {
     },
   };
 
-  static async history(query: TraktHistoryGetQuery, force?: boolean, signal?: AbortSignal, loaded?: LoadedHistory) {
+  static async history(query: HistoryQuery, force?: boolean, signal?: AbortSignal, loaded?: LoadedHistory) {
     const owner = TraktService.profile;
     const input = snapshotRequest(query);
     const source = snapshotSource(owner, async (active, context) => {
@@ -822,7 +810,7 @@ export class TraktService {
       return Promise.all([
         TraktService.evict.settings(),
         owner.calendar.clear(),
-        owner.history.clear(async () => owner.trakt.clearCache()),
+        owner.history.clear(async () => owner.caches.trakt.clear()),
         ...Object.values(owner.snapshots).map(snapshot => snapshot.clear()),
         ...Object.values(owner.ratingPages).map(snapshot => snapshot.clear()),
       ]);

@@ -6,7 +6,7 @@ import { vi } from 'vitest';
 
 import { traktBrowser } from '../../scripts/trakt-browser';
 
-import type { createTrakt, refreshTraktGrant, Trakt, TraktGrant, TraktOptions } from '@dvcol/trakt-v2';
+import type { createTrakt, refreshTraktGrant, Trakt, TraktGrant, TraktOptions } from '@dvcol/trakt-http-client';
 
 const external = /['"]node:|__vite[_-]browser[_-]external|\bBuffer\./u;
 
@@ -29,7 +29,7 @@ function isClient(value: unknown): value is BrowserClient {
 
 // A direct import under Node would silently exercise the built-ins instead of the browser adapters.
 async function bundleClient(): Promise<string> {
-  const entry = fileURLToPath(import.meta.resolve('@dvcol/trakt-v2'));
+  const entry = fileURLToPath(import.meta.resolve('@dvcol/trakt-http-client'));
   const result = await build({
     configFile: false,
     plugins: [traktBrowser()],

@@ -1,13 +1,13 @@
 import { CacheRetention } from '@dvcol/common-utils/common/cache';
-import { HttpError, RateLimit } from '@dvcol/trakt-v2';
+import { HttpError, RateLimit } from '@dvcol/trakt-http-client';
 import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { authKey, SignInRequired } from './grant-store';
 import { ProfileClients } from './profile-clients';
-import { ProfileTraktClient } from './profile-trakt-client';
 
 import { TraktService } from '~/services/trakt.service';
+import { traktClientSettings } from '~/settings/trakt.api';
 import { useWatchingStore } from '~/stores/data/watching.store';
 import { useAuthSettingsStore } from '~/stores/settings/auth.store';
 import { storage } from '~/utils/browser/browser-storage.utils';
@@ -67,6 +67,19 @@ describe('trakt reads', () => {
     localStorage.clear();
   });
 
+  it('isolates installed grants from the caller and the exported snapshot', async () => {
+    expect.assertions(3);
+    const original = grant(account);
+    await TraktService.importAuthentication({ trakt: original });
+    original.access_token = 'changed-input';
+    const { trakt } = TraktService.auth;
+    expect(trakt?.access_token).toBe(account);
+    Object.assign(trakt ?? {}, { access_token: 'changed-copy' });
+    expect(TraktService.auth.trakt?.access_token).toBe(account);
+    await TraktService.importAuthentication();
+    expect(TraktService.auth.trakt?.access_token).toBeUndefined();
+  });
+
   it('uses one provider call per activity read', async () => {
     expect.assertions(5);
     transport.mockImplementation(async () => Response.json(activity));
@@ -82,13 +95,19 @@ describe('trakt reads', () => {
 
   it('does not send staging reads or writes to the production API', async () => {
     expect.assertions(3);
-    vi.spyOn(ProfileTraktClient.prototype, 'isStaging', 'get').mockReturnValue(true);
-    await expect(TraktService.activity()).rejects.toThrow('production API');
-    await expect(TraktService.remove.history({ ids: [45] })).rejects.toThrow('production API');
-    expect(transport).not.toHaveBeenCalled();
+    const { endpoint } = traktClientSettings;
+    try {
+      traktClientSettings.endpoint = 'https://api-staging.trakt.tv';
+      await useAuthSettingsStore().importAuth();
+      await expect(TraktService.activity()).rejects.toThrow('production API');
+      await expect(TraktService.remove.history({ ids: [45] })).rejects.toThrow('production API');
+      expect(transport).not.toHaveBeenCalled();
+    } finally {
+      traktClientSettings.endpoint = endpoint;
+    }
   });
 
-  it('reports a v2 HTTP failure without invoking the v1 adapter', async () => {
+  it('reports the HTTP failure without replaying the request', async () => {
     expect.assertions(3);
     transport.mockResolvedValueOnce(Response.json({}, { status: 503 }));
     await expect(TraktService.activity()).rejects.toBeInstanceOf(HttpError);
@@ -320,6 +339,44 @@ describe('trakt reads', () => {
     expect(refresh).toHaveBeenCalledTimes(1);
     expect(transport).toHaveBeenCalledTimes(1);
     expect(transport.mock.calls[0][1]?.redirect).toBe('error');
+  });
+
+  it('#438 keeps authenticated activity available during an anonymous search cooldown', async () => {
+    expect.assertions(2);
+    const started = Promise.withResolvers<void>();
+    transport
+      .mockImplementationOnce(async () => {
+        started.resolve();
+        return Response.json({}, { status: 429, headers: { 'Retry-After': '2' } });
+      })
+      .mockImplementation(async input => (String(input).includes('search') ? Response.json([]) : Response.json(activity)));
+    const search = TraktService.search({ type: [], escape: false, query: 'moon', pagination: { limit: 10 } }, new AbortController().signal);
+    await started.promise;
+    await vi.advanceTimersByTimeAsync(50);
+    const loaded = Promise.all([search, TraktService.activity()]);
+    await vi.advanceTimersByTimeAsync(100);
+    const sent = transport.mock.calls.map(([, options]) => new Headers(options?.headers).get('authorization'));
+    await vi.advanceTimersByTimeAsync(2000);
+    await expect(loaded).resolves.toMatchObject([{ data: [] }, activity]);
+    expect(sent).toStrictEqual([null, 'Bearer first']);
+  });
+
+  it('#438 keeps anonymous search cooldowns across account changes', async () => {
+    expect.assertions(3);
+    const auth = useAuthSettingsStore();
+    await auth.setAuth({ trakt: grant('other') }, 'other');
+    transport.mockResolvedValueOnce(Response.json([], { headers: { 'Retry-After': '2' } })).mockResolvedValueOnce(Response.json([]));
+    const input = { type: [], escape: false, query: 'moon', pagination: { limit: 10 } };
+    const { signal } = new AbortController();
+    await TraktService.search(input, signal);
+    await auth.setCurrentUser('other');
+    const next = TraktService.search({ ...input, query: 'sun' }, signal);
+    await vi.advanceTimersByTimeAsync(100);
+    const sent = transport.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(2000);
+    await expect(next).resolves.toMatchObject({ data: [] });
+    expect(sent).toBe(1);
+    expect(transport).toHaveBeenCalledTimes(2);
   });
 
   it('preserves rate limits across reselection while keeping other profiles independent', async () => {
@@ -583,7 +640,7 @@ describe('trakt reads', () => {
       const held = Promise.withResolvers<Response>();
       const started = Promise.withResolvers<void>();
       try {
-        await other.trakt.importAuthentication(grant(account));
+        other.setGrant(grant(account));
         transport
           .mockImplementationOnce(() => {
             started.resolve();
@@ -614,7 +671,7 @@ describe('trakt reads', () => {
       const held = Promise.withResolvers<Response>();
       const started = Promise.withResolvers<void>();
       try {
-        await other.trakt.importAuthentication(grant(account));
+        other.setGrant(grant(account));
         transport
           .mockImplementationOnce(() => {
             started.resolve();
@@ -676,7 +733,7 @@ describe('trakt reads', () => {
       const other = new ProfileClients(account);
       const held = Promise.withResolvers<never>();
       try {
-        await other.trakt.importAuthentication(grant(account));
+        other.setGrant(grant(account));
         transport
           .mockResolvedValueOnce(Response.json([show]))
           .mockResolvedValueOnce(Response.json([]))
@@ -750,7 +807,7 @@ describe('trakt reads', () => {
         return get(id);
       });
       const other = new ProfileClients(account);
-      await other.trakt.importAuthentication(grant(account));
+      other.setGrant(grant(account));
       const page = Promise.allSettled([TraktService.calendar(query)]);
       await started.promise;
       try {
@@ -797,7 +854,7 @@ describe('trakt reads', () => {
         return [show];
       });
       try {
-        await other.trakt.importAuthentication(grant(account));
+        other.setGrant(grant(account));
         await expect(other.calendar.read('shows', query, undefined, load)).resolves.toStrictEqual([show]);
         await expect(other.calendar.read('shows', query, undefined, load)).resolves.toStrictEqual([show]);
         expect(load).toHaveBeenCalledTimes(1);
@@ -844,7 +901,7 @@ describe('trakt reads', () => {
       expect(transport).toHaveBeenCalledTimes(2);
     });
 
-    it('delegates exactly one retry to v2 and avoids a second v1 request on failure', async () => {
+    it('delegates exactly one retry to the SDK', async () => {
       expect.assertions(5);
       const renew = vi.spyOn(TraktService, 'renewGrant').mockResolvedValueOnce(grant('renewed'));
       transport

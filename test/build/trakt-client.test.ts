@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { browser, createSession, grant, LegacyController, limitedSession, redirectUri, stalledRequest } from './trakt-bundle';
 
-import type { Trakt } from '@dvcol/trakt-v2';
+import type { Trakt } from '@dvcol/trakt-http-client';
 
 const deviceGrant = {
   device_code: 'test',
@@ -29,10 +29,10 @@ async function verifyExchange(request: Request, url: URL): Promise<void> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body.code_verifier));
   expect(url.searchParams.get('code_challenge')).toBe(Buffer.from(digest).toString('base64url'));
   expect(request.url).toBe('https://auth.trakt.tv/oauth/token');
-  expect(request.headers.has('authorization')).toBeFalsy();
-  expect(request.headers.has('trakt-api-key')).toBeFalsy();
+  expect([request.headers.has('authorization'), request.headers.has('trakt-api-key')]).toStrictEqual([false, false]);
   expect(body).toMatchObject({ redirect_uri: redirectUri });
   expect(body.code_verifier).toMatch(opaqueValue);
+  expect(body).not.toHaveProperty('client_secret');
 }
 
 describe('browser sign-in', () => {
