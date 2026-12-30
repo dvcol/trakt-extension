@@ -8,6 +8,7 @@ import { parseLibraryBody, readLibraryBody, readViewingBody } from './viewing-bo
 
 import { readWriteReceipt } from './write-receipt';
 
+import type { CalendarReadOptions } from './calendar-cache';
 import type { ProfileClients } from './profile-clients';
 import type { ListPayload, ListPost, WriteContext } from './profile-write';
 import type { HistoryTitles, Trakt } from '@dvcol/trakt-http-client';
@@ -215,10 +216,10 @@ type CalendarRead = {
   query: CalendarQuery;
   type: CalendarFeed;
   variant?: CalendarVariant;
-  force: boolean;
+  options: CalendarReadOptions;
 };
 
-function readCalendar({ owner, lifetime, context, query, type, variant, force }: CalendarRead) {
+function readCalendar({ owner, lifetime, context, query, type, variant, options }: CalendarRead) {
   return requestApi(
     owner,
     lifetime,
@@ -242,7 +243,7 @@ function readCalendar({ owner, lifetime, context, query, type, variant, force }:
           if (response.status !== 200 || !Array.isArray(response.data)) throw new Error('Invalid Trakt calendar response');
           return response.data;
         },
-        force,
+        options,
       );
     },
     context,
