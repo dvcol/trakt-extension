@@ -54,10 +54,14 @@ export const createRouter = ({ baseName = '', baseUrl = import.meta.env.BASE_URL
     { name: 'root-eager', path: `${baseName}/:pathMatch(.*)`, component: entry },
   ];
 
-  // Each manifest entry has its own HTML file. Let hash history read the current document after callback cleanup.
+  /**
+   * With a <base> tag, Vue Router rewrites the document URL on every navigation.
+   * Use the cleaned URL for standalone pages and the configured base for embeds.
+   */
+  const pwaPage = view?.web && view.option;
   const extensionPage = view?.web === false && /^\/views\/(?:options|popup|panel)\/index\.html$/u.test(window.location.pathname);
   const router = createVueRouter({
-    history: createWebHashHistory(extensionPage ? undefined : baseUrl),
+    history: createWebHashHistory(pwaPage || extensionPage ? undefined : baseUrl),
     routes: [...entryRoutes, ..._routes],
   });
   signal?.addEventListener('abort', () => router.options.history.destroy(), { once: true });

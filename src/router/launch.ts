@@ -39,9 +39,15 @@ export function loginDestination(router: Router, path: unknown) {
   }
 }
 
+const DOCUMENT_QUERY = /\?[^#]*/u;
 const redirectLifetime = 15 * 60 * 1000;
 const intent = z.object({ destination: z.string(), created: z.number().int() });
-const redirectKey = (router: Router) => `trakt.login.destination.${router.options.history.base}`;
+
+/** A provider round trip may add or remove a document query without changing the app's route base. */
+function redirectKey(router: Router) {
+  const base = router.options.history.base.replace(DOCUMENT_QUERY, '');
+  return `trakt.login.destination.${base}`;
+}
 
 /** Keep the destination across a same-tab provider round trip, separate from ordinary route restoration. */
 export function rememberLogin(router: Router, path?: unknown) {

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp, effectScope, h, KeepAlive, ref } from 'vue';
 
 import { createRouter, type RouterOptions } from './create-router';
-import { loginDestination, rememberLogin, routeKey } from './launch';
+import { loginDestination, rememberLogin, resumeLogin, routeKey } from './launch';
 
 import RouteRecovery from '~/components/container/RouteRecovery.vue';
 import LoginComponent from '~/components/views/login/LoginComponent.vue';
@@ -536,6 +536,49 @@ describe('launch destinations', () => {
     await expect(settle(callback)).resolves.toBe('/search?search=Other');
     callback.stop();
     await expect(settle(launch('/?code=another#/'))).resolves.toBe('/search?search=Other');
+  });
+
+  it.each([
+    { path: '/trakt-extension/', response: 'error=access_denied&error_description=cancelled' },
+    { path: '/trakt-extension/index.html', response: 'code=fixture' },
+  ])('#429 preserves unrelated parameters on $path through startup, navigation and reload', async ({ path, response }) => {
+    expect.assertions(7);
+    const base = document.createElement('base');
+    base.target = '_blank';
+    document.head.append(base);
+    const options = { view: { web: true, option: true }, baseUrl: '/trakt-extension/' };
+    const query = '?source=test&tag=one&tag=two';
+    try {
+      const app = launch(`${path}${query}&${response}&state=fixture#/search?search=Example`, options);
+      await expect(settle(app)).resolves.toBe('/search?search=Example');
+      expect(window.location.search).toBe(query);
+      expect(window.location.pathname).toBe(path);
+      await app.router.push('/history');
+      expect(window.location.search).toBe(query);
+      const next = window.location.href;
+      app.stop();
+      const reopened = launch(next, options);
+      await expect(settle(reopened)).resolves.toBe('/history');
+      expect(window.location.search).toBe(query);
+      expect(reopened.store.routeParam).toStrictEqual({ source: 'test', tag: 'two' });
+    } finally {
+      base.remove();
+    }
+  });
+
+  it.each([
+    { before: '?source=test', after: '' },
+    { before: '', after: '&source=test' },
+  ])('#429 remembers the PWA destination when the document query changes from "$before" to "$after"', async ({ before, after }) => {
+    expect.assertions(2);
+    const options = { view: { web: true, option: true }, baseUrl: '/trakt-extension/' };
+    const app = launch(`/trakt-extension/${before}#/calendar`, options);
+    await settle(app);
+    rememberLogin(app.router, '/history/movie/99');
+    app.stop();
+    const callback = launch(`/trakt-extension/?code=fixture&state=state${after}#/`, options);
+    await expect(settle(callback)).resolves.toBe('/history/movie/99');
+    expect(resumeLogin(callback.router, true)).toBeUndefined();
   });
 
   it('does not process a query inside the hash as a provider response', async () => {
