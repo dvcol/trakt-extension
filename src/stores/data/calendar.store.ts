@@ -55,7 +55,7 @@ export const useCalendarStore = defineStore(CalendarStoreConstants.Store, () => 
     },
   });
   const { center, savedCenter, today, syncDay, replacing } = coverage;
-  const { items: calendar, startCalendar, endCalendar, loading, progress, failed } = coverage;
+  const { items: calendar, startCalendar, endCalendar, failed } = coverage;
 
   const saveState = async () => {
     return storage.local.set<CalendarState>(CalendarStoreConstants.Store, {
@@ -94,7 +94,20 @@ export const useCalendarStore = defineStore(CalendarStoreConstants.Store, () => 
   const { isAuthenticated, user } = useAuthSettingsStoreRefs();
   const activity = useActivityStore();
   const { evicted } = activity;
-  const invalidation = computed(() => (evicted.calendar ? activity.calendarRevision + 1 : 0));
+  const waitingForActivity = computed(() => activity.clearingCalendar && evicted.calendar);
+  const loading = computed(() => waitingForActivity.value || coverage.loading.value);
+  const progress = computed(() => (evicted.calendar && loading.value ? 'reload' : coverage.progress.value));
+  const invalidation = computed(() => (evicted.calendar && !activity.clearingCalendar ? activity.calendarRevision + 1 : 0));
+  watch(
+    () => activity.clearingCalendar,
+    clearing => {
+      if (!clearing || !coverage.loading.value) return;
+      coverage.cancel();
+      // Even if the poll fails, a cancelled read still needs a replacement.
+      evicted.calendar = true;
+    },
+    { flush: 'sync' },
+  );
   // Detach private data even while the route is inactive or its view is unmounted.
   watch(user, () => clearState(), { flush: 'sync' });
   watch(
@@ -119,6 +132,10 @@ export const useCalendarStore = defineStore(CalendarStoreConstants.Store, () => 
   const fetchCalendar = async (mode: CalendarDirection = 'reload') => {
     syncDay();
     if (!isAuthenticated.value || filter.value) return false;
+    if (activity.clearingCalendar) {
+      evicted.calendar = true;
+      return false;
+    }
     const { signal } = coverage;
     if (!(await coverage.fetchWindow(mode)) || signal.aborted) return false;
     if (mode === 'reload') evicted.calendar = false;
@@ -139,6 +156,7 @@ export const useCalendarStore = defineStore(CalendarStoreConstants.Store, () => 
     progress,
     failed,
     invalidation,
+    waitingForActivity,
     calendar,
     center,
     savedCenter,

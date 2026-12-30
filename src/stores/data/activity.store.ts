@@ -1,6 +1,6 @@
 import { defineStore, storeToRefs } from 'pinia';
 
-import { computed, reactive, ref, shallowRef } from 'vue';
+import { computed, reactive, ref, shallowRef, watch } from 'vue';
 
 import { ACTIVITY_KEY, activityStorage, readActivity } from './activity-storage';
 
@@ -39,6 +39,7 @@ export const useActivityStore = defineStore(ACTIVITY_KEY, () => {
   const evicted = reactive<Evicted>({ ...defaultEvicted });
   /** A slow Calendar reload can span more than one poll while its pending flag remains true. */
   const calendarRevision = ref(0);
+  const clearingCalendar = ref(false);
   const historyRevision = ref(0);
 
   /** Keep concurrent edits distinct even while the previous refresh is pending. */
@@ -66,7 +67,11 @@ export const useActivityStore = defineStore(ACTIVITY_KEY, () => {
     else if (changed.movieCollection) pending.push(evict.collection.movie());
     if (changed.favorites) pending.push(evict.favorites());
     if (changed.ratings) pending.push(evict.ratings());
-    if (changed.calendar) pending.push(evict.calendar());
+    if (changed.calendar) {
+      // Detach the window before clearing the cache aborts its pending reads.
+      clearingCalendar.value = true;
+      pending.push(evict.calendar());
+    }
     if (changed.stats) pending.push(evict.stats());
     if (changed.account) pending.push(evict.settings());
     // Snapshot eviction aborts transports immediately. Notify readers before their pending entries disappear.
@@ -120,8 +125,18 @@ export const useActivityStore = defineStore(ACTIVITY_KEY, () => {
     cleanup: saved.cancel,
   });
 
+  // A rejected or timed out poll must also release any interrupted window.
+  watch(
+    loading,
+    busy => {
+      if (!busy) clearingCalendar.value = false;
+    },
+    { flush: 'sync' },
+  );
+
   return {
     activity,
+    clearingCalendar,
     evicted,
     calendarRevision,
     historyRevision,
