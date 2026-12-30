@@ -71,7 +71,10 @@ const airing = { show: { title: 'North', ids: { trakt: 7 } }, episode: { title: 
 const film = { title: 'Classic', id: 42, release_date: '2026-12-27' };
 const france = { iso_3166_1: 'FR' };
 const japan = { iso_3166_1: 'JP' };
-const page = (number = 1, total = 1, data = [film]) => ({ data, pagination: { page: number, total_pages: total } });
+const page = (number = 1, total = 1, data = [film], results = data.length) => ({
+  data,
+  pagination: { page: number, total_pages: total, total_results: results },
+});
 const dates = (rows: { date: Date }[]) => rows.map(row => dayKey(row.date));
 const sequence = (start: string, days: number) =>
   Array.from({ length: days }, (_, index) => new Date(Date.parse(start) + index * 86400000).toISOString().slice(0, 10));
@@ -2211,26 +2214,62 @@ describe('calendar windows', () => {
     expect(store.failed).toBeUndefined();
   });
 
-  it.each([page(1, 2), page(3, 3), page(2, 4), page(2, 0), page(2, 1.5), { data: [], pagination: {} }])(
-    'rejects repeated or inconsistent release pagination %#',
-    async broken => {
-      expect.assertions(6);
-      const store = useReleasesStore();
-      await store.restoreState();
-      await store.fetchReleases();
-      const before = store.releases;
-      releases.mockClear();
-      releases.mockResolvedValueOnce(page(1, 2)).mockResolvedValueOnce(broken);
-      await expect(store.fetchReleases()).rejects.toThrow(/pagination|nonempty/u);
-      expect(releases.mock.calls.map(([, q]) => q.page)).toStrictEqual([1, 2]);
-      expect(store.loading).toBeFalsy();
-      expect(store.releases).toBe(before);
-      releases.mockResolvedValueOnce(page(1, 2, [])).mockResolvedValueOnce(page(2, 2, [film]));
-      await store.fetchReleases();
-      expect(releases.mock.calls.map(([, q]) => q.page)).toStrictEqual([1, 2, 1, 2]);
-      expect(store.releases.some(row => row.id === 42)).toBeTruthy();
-    },
-  );
+  it.each([
+    page(1, 2, [film], 2),
+    page(3, 2, [film], 2),
+    page(2, 4, [film], 2),
+    page(2, 0, [film], 2),
+    page(2, 1.5, [film], 2),
+    { data: [], pagination: {} },
+  ])('rejects repeated or inconsistent release pagination %#', async broken => {
+    expect.assertions(6);
+    const store = useReleasesStore();
+    await store.restoreState();
+    await store.fetchReleases();
+    const before = store.releases;
+    releases.mockClear();
+    releases.mockResolvedValueOnce(page(1, 2, [film], 2)).mockResolvedValueOnce(broken);
+    await expect(store.fetchReleases()).rejects.toThrow(/pagination/u);
+    expect(releases.mock.calls.map(([, q]) => q.page)).toStrictEqual([1, 2]);
+    expect(store.loading).toBeFalsy();
+    expect(store.releases).toBe(before);
+    releases.mockResolvedValueOnce(page(1, 2, [], 1)).mockResolvedValueOnce(page(2, 2, [film]));
+    await store.fetchReleases();
+    expect(releases.mock.calls.map(([, q]) => q.page)).toStrictEqual([1, 2, 1, 2]);
+    expect(store.releases.some(row => row.id === 42)).toBeTruthy();
+  });
+
+  it.each([
+    { reason: 'missing total', pages: [{ data: [], pagination: { page: 1, total_pages: 1 } }] },
+    { reason: 'rows without pages', pages: [page(1, 0)] },
+    { reason: 'multiple pages for zero results', pages: [page(1, 500, [])] },
+    { reason: 'negative total', pages: [page(1, 2, [], -1)] },
+    { reason: 'fractional total', pages: [page(1, 2, [], 1.5)] },
+    { reason: 'extra rows', pages: [page(1, 2, [film], 0)] },
+    { reason: 'changed total', pages: [page(1, 2, [film], 3), page(2, 2, [film], 2)] },
+    { reason: 'missing last row', pages: [page(1, 2, [film], 2), page(2, 2, [], 2)] },
+    { reason: 'only empty pages', pages: [page(1, 2, [], 2), page(2, 2, [], 2)] },
+  ])('#265 preserves the last release window on $reason and retries from page one', async ({ pages }) => {
+    expect.assertions(7);
+    const store = useReleasesStore();
+    await store.restoreState();
+    await store.fetchReleases();
+    const before = store.releases;
+    releases.mockClear();
+    pages.forEach(response => releases.mockResolvedValueOnce(response));
+    await expect(store.fetchReleases('start')).rejects.toThrow(/pagination/u);
+    expect(store.releases).toBe(before);
+    expect(store.loading).toBeFalsy();
+    expect(store.failed).toBe('start');
+    expect(releases).toHaveBeenCalledTimes(pages.length);
+    releases.mockResolvedValueOnce(page(1, 2, [film], 2)).mockResolvedValueOnce(page(2, 2, [film], 2));
+    await store.fetchReleases('start');
+    expect(releases.mock.calls.slice(pages.length).map(([, query, options]) => [query.page, options.force])).toStrictEqual([
+      [1, true],
+      [2, true],
+    ]);
+    expect(dates(store.releases)).toStrictEqual(sequence('2026-12-06', 28));
+  });
 
   it('#512 keeps the last calendar window on an unusable refresh until a confirmed empty retry', async () => {
     expect.assertions(7);
@@ -2303,12 +2342,12 @@ describe('calendar windows', () => {
     await store.fetchReleases();
     const before = store.releases;
     const invalid = page(1, 2, [{ ...film, release_date: '2026-02-31' }]);
-    releases.mockResolvedValueOnce(invalid).mockResolvedValueOnce(page(2, 2, []));
+    releases.mockResolvedValueOnce(invalid).mockResolvedValueOnce(page(2, 2, [], 1));
     await expect(store.fetchReleases(edge)).rejects.toThrow('No valid movie releases');
     expect(store.failed).toBe(edge);
     expect(store.releases).toBe(before);
     const released = edge === 'start' ? '2026-12-08' : '2027-01-04';
-    releases.mockResolvedValueOnce(invalid).mockResolvedValueOnce(page(2, 2, [{ ...film, id: 43, release_date: released }]));
+    releases.mockResolvedValueOnce(page(1, 2, invalid.data, 2)).mockResolvedValueOnce(page(2, 2, [{ ...film, id: 43, release_date: released }], 2));
     await store.fetchReleases(edge);
     expect(releases.mock.calls.slice(3)).toStrictEqual(
       releases.mock.calls.slice(1, 3).map(([query, pagination]) => [query, pagination, { force: true }]),
@@ -2324,7 +2363,7 @@ describe('calendar windows', () => {
     await store.restoreState();
     await store.fetchReleases();
     releases.mockClear();
-    releases.mockImplementation(async (_range, _page, options) => (options.force ? page(1, 1, []) : page(1, 2, [])));
+    releases.mockImplementation(async (_range, _page, options) => (options.force ? page(1, 1, []) : page(1, 2, [], 2)));
     await expect(store.fetchReleases('end')).rejects.toThrow('Invalid release pagination');
     await expect(store.fetchReleases('start')).rejects.toThrow('Invalid release pagination');
     await store.fetchReleases('end');
@@ -2435,7 +2474,7 @@ describe('calendar windows', () => {
     await store.fetchRegions();
     const held = Promise.withResolvers<ReturnType<typeof page>>();
     releases
-      .mockResolvedValueOnce(page(1, 3))
+      .mockResolvedValueOnce(page(1, 3, [film], 3))
       .mockReturnValueOnce(held.promise)
       .mockResolvedValueOnce(page(1, 0, []));
     const wrapper = mount(ReleasesComponent);
@@ -2443,7 +2482,7 @@ describe('calendar windows', () => {
       await vi.advanceTimersByTimeAsync(1);
       store.region = 'JP';
       await vi.advanceTimersByTimeAsync(1);
-      held.resolve(page(2, 3));
+      held.resolve(page(2, 3, [film], 3));
       await vi.advanceTimersByTimeAsync(1);
       expect(releases.mock.calls.map(([q, p]) => [q.region, p.page])).toStrictEqual([
         ['FR', 1],
@@ -2455,7 +2494,7 @@ describe('calendar windows', () => {
       expect(store.loading).toBeFalsy();
       expect(offsets()).toStrictEqual([1015]);
     } finally {
-      held.resolve(page(2, 3));
+      held.resolve(page(2, 3, [film], 3));
       wrapper.unmount();
     }
   });

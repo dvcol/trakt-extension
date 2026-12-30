@@ -101,20 +101,26 @@ export const useReleasesStore = defineStore(ReleasesStoreConstants.Store, () => 
       const query = { from: startDate, to: endDate, region: region.value?.iso_3166_1, release: [releaseType.value] };
       const entries: CalendarItem[] = [];
       let receivedRows = 0;
-      let total = 1;
-      for (let page = 1; page <= total; page += 1) {
+      let totalPages = 1;
+      let totalResults = 0;
+      for (let page = 1; page <= totalPages; page += 1) {
         // eslint-disable-next-line no-await-in-loop -- validate each page before requesting its successor
         const payload = await TraktService.releases.movie(query, { page }, { force: retry });
         if (signal.aborted) throw new DOMException('Releases cancelled', 'AbortError');
-        const { page: received, total_pages: count } = payload.pagination ?? {};
-        if (received !== page || count === undefined || !Number.isSafeInteger(count) || count < 0 || count > 500)
+        const { page: received, total_pages: pages, total_results: results } = payload.pagination ?? {};
+        if (received !== page || pages === undefined || !Number.isSafeInteger(pages) || pages < 0 || pages > 500) {
           throw new Error('Invalid release pagination');
-        if (!count && (page !== 1 || payload.data.length)) throw new Error('Unexpected nonempty releases');
-        if (page > 1 && total !== count) throw new Error('Release pagination changed');
-        total = count;
+        }
+        // TMDB counts raw rows, including duplicates and movies with unusable dates.
         receivedRows += payload.data.length;
+        if (results === undefined || !Number.isSafeInteger(results) || results < receivedRows) throw new Error('Invalid release pagination');
+        if ((pages === 0 && results !== 0) || (pages > 1 && results === 0)) throw new Error('Invalid release pagination');
+        if (page > 1 && (totalPages !== pages || totalResults !== results)) throw new Error('Release pagination changed');
+        totalPages = pages;
+        totalResults = results;
         entries.push(...parseData({ payload, startDate, endDate }));
       }
+      if (receivedRows !== totalResults) throw new Error('Incomplete release pagination');
       // A later page may still contain valid releases for this interval.
       if (receivedRows && !entries.length) throw new TypeError('No valid movie releases');
       return entries;
