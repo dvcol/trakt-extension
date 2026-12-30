@@ -1,10 +1,10 @@
-import { computed, reactive, ref, shallowReactive, shallowRef, type Ref } from 'vue';
+import { computed, reactive, ref, shallowReactive, shallowRef, watch, type Ref } from 'vue';
 
 import type { AnyList, ListEntity, ListTypes } from '~/models/list.model';
 import type { StorePagination } from '~/models/pagination.model';
 import type { PersonalListItem } from '~/models/personal-page.model';
 
-import { ListType, listKey, listAddress } from '~/models/list.model';
+import { ListType, isNamedList, listKey, listAddress } from '~/models/list.model';
 import { matchesListPage } from '~/models/personal-page.model';
 import { ErrorService } from '~/services/error.service';
 import { Logger } from '~/services/logger.service';
@@ -20,18 +20,24 @@ import { useLoadingPlaceholder } from '~/utils/store.utils';
 import { clearProxy } from '~/utils/vue.utils';
 
 type ListQuery = { page?: number; limit?: number; list?: ListEntity };
-type ReadOptions = { force?: boolean } & ({ updateState?: true; signal?: never } | { updateState: false; signal?: AbortSignal });
+type ReadOptions = { force?: boolean; cleared?: Promise<unknown> } & (
+  | { updateState?: true; signal?: never }
+  | { updateState: false; signal?: AbortSignal }
+);
+type MembershipQuery = { list: ListEntity; limit?: number };
 type ListSource = {
   activeList: Ref<ListEntity>;
   pageSize: Ref<number>;
   denied: (list: ListEntity) => void;
-  record: (snapshot: { list: ListEntity; rows: PersonalListItem[]; complete: boolean; merge: boolean }) => void;
+  memberships: ReadonlyMap<string, MembershipQuery>;
+  record: (snapshot: { list: ListEntity; limit: number; rows: PersonalListItem[]; complete: boolean; merge: boolean }) => void;
 };
 type PageQuery = {
   list: ListEntity;
   page: number;
   limit: number;
   force: boolean;
+  cleared?: Promise<unknown>;
   key: string;
   identity: string;
 };
@@ -57,9 +63,10 @@ function fetchPage({ list, page, limit, force }: PageRequest, signal: AbortSigna
 }
 
 /** Keep the visible page independent from membership lookups in details panels. */
-export function useListPages({ activeList, pageSize, record, denied }: ListSource) {
+export function useListPages({ activeList, pageSize, record, denied, memberships }: ListSource) {
   const { user, isAuthenticated } = useAuthSettingsStoreRefs();
-  const { evicted } = useActivityStore();
+  const activity = useActivityStore();
+  const { evicted } = activity;
   const rows = ref<PersonalListItem[]>([]);
   let sequence = 0;
   const pagination = ref<StorePagination>({});
@@ -71,7 +78,7 @@ export function useListPages({ activeList, pageSize, record, denied }: ListSourc
   ErrorService.registerDictionary('list', errors);
   const pending = shallowReactive(new Map<string, Pending>());
   const foreground = shallowRef<Pending>();
-  let selection: { identity: string; limit: number } | undefined;
+  let selection: { identity: string; limit: number; stale?: boolean } | undefined;
   const refreshes = new Map<string, { order: number; limit?: number }>();
   let disposed = false;
 
@@ -134,6 +141,11 @@ export function useListPages({ activeList, pageSize, record, denied }: ListSourc
     const { list, key, page, limit, controller } = request;
     const current = () => foreground.value?.request === request;
     try {
+      // Reserve the shared read immediately, but wait for the new cache revision before dispatch.
+      if (request.cleared) {
+        await request.cleared;
+        if (controller.signal.aborted) return request.replacement ?? false;
+      }
       const response = await readWithDeadline(signal => fetchPage(request, signal), controller.signal, READ_TIMEOUT);
       if (controller.signal.aborted) return request.replacement ?? false;
       if (!matchesListPage({ page, limit })(response)) throw new SnapshotValidationError('Unexpected list page');
@@ -158,9 +170,11 @@ export function useListPages({ activeList, pageSize, record, denied }: ListSourc
       const refresh = refreshes.get(request.identity);
       if (page === 1 && refresh?.order === request.order) refresh.limit = limit;
       reconcile(request, authoritative);
-      const merge = !authoritative && (request.partial !== undefined || (selected && !current()));
-      record({ list, rows: confirmedRows, complete: authoritative, merge });
+      // A partial membership check alone cannot disprove a previously observed entry.
+      const merge = !authoritative && (request.partial !== undefined || !current() || !!selection?.stale);
+      record({ list, limit, rows: confirmedRows, complete: authoritative, merge });
       if (current() || (selected && authoritative)) {
+        if (selection) selection.stale = false;
         rows.value = confirmedRows;
         pagination.value = response.pagination ?? {};
         failure.value = undefined;
@@ -246,19 +260,21 @@ export function useListPages({ activeList, pageSize, record, denied }: ListSourc
 
   async function fetchListItems(
     { page = 1, limit = pageSize.value, list = activeList.value }: ListQuery = {},
-    { updateState = true, force = false, signal }: ReadOptions = {},
+    { updateState = true, force = false, signal, cleared }: ReadOptions = {},
   ): Promise<boolean> {
     if (disposed || !isAuthenticated.value || signal?.aborted) return false;
     const identity = listIdentity(list);
     const replacing = updateState && (selection?.identity !== identity || selection.limit !== limit);
-    const requested = replacing ? 1 : page || 1;
+    // A wider membership page can confirm entries but cannot advance the selected page size.
+    const restart = updateState && selection?.identity === identity && selection.stale;
+    const requested = replacing || restart ? 1 : page || 1;
     const key = JSON.stringify([identity, limit, requested]);
     /** A refresh can leave stale cache entries for other page sizes and later pages. */
     const refresh = refreshes.get(identity);
     const fresh = refresh !== undefined && (requested > 1 || refresh.limit !== limit);
     const recovering = selection?.identity === identity && !!failure.value;
-    const reload = list.type === ListType.Collaboration || force || fresh || recovering;
-    const query = { key, identity, list, page: requested, limit, force: reload };
+    const reload = list.type === ListType.Collaboration || force || fresh || recovering || !!restart;
+    const query = { key, identity, list, page: requested, limit, force: reload, cleared };
     if (!updateState) return subscribe(requestPage(query), signal);
     const current = foreground.value;
     if (current?.request.key === key && !current.request.controller.signal.aborted) return requestPage(query).task;
@@ -296,6 +312,34 @@ export function useListPages({ activeList, pageSize, record, denied }: ListSourc
       return false;
     }
   }
+
+  // Panel reads and visible rows share the same membership. Recheck each affected owner once, including a pending first read.
+  watch(
+    () => activity.listChanges,
+    changes => {
+      if (!changes || disposed || !isAuthenticated.value) return;
+      const loaded = new Map<string, MembershipQuery>();
+      memberships.forEach(known => loaded.set(listIdentity(known.list), known));
+      pending.forEach(({ request }) => {
+        if (request.controller.signal.aborted) return;
+        const previous = loaded.get(request.identity);
+        if (!previous?.limit || request.limit > previous.limit) loaded.set(request.identity, request);
+      });
+      loaded.forEach(({ list, limit }, identity) => {
+        if (list.type === ListType.Watchlist || list.type === ListType.Favorites) {
+          if (!changes[list.type]) return;
+        } else if (!changes.lists || !isNamedList(list)) return;
+        cancelReads(identity);
+        const options = { force: true, cleared: changes.cleared };
+        if (selection?.identity === identity) {
+          selection.stale = true;
+          if (!limit || limit <= selection.limit) return refreshList({ list, limit: selection.limit }, options);
+        }
+        return refreshList({ list, limit }, { ...options, updateState: false });
+      });
+    },
+    { flush: 'sync' },
+  );
 
   /** A retry belongs to the current selection and must bypass the page that failed validation. */
   async function retryList() {

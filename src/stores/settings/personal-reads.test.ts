@@ -20,6 +20,7 @@ import { NotificationService } from '~/services/notification.service';
 import { ProfileClients } from '~/services/trakt/profile-clients';
 import { TraktService } from '~/services/trakt.service';
 import { traktClientSettings } from '~/settings/trakt.api';
+import { useActivityStore } from '~/stores/data/activity.store';
 import { useListStore } from '~/stores/data/list.store';
 import { useProgressStore } from '~/stores/data/progress.store';
 import { useRatingsStore } from '~/stores/data/ratings.store';
@@ -717,6 +718,40 @@ describe('personal page recovery', () => {
     await expect(TraktService.watchlist({ pagination: { page: 1, limit: 500 } }, true)).rejects.toThrow('Invalid watchlist response');
     await expect(route()).resolves.toMatchObject({ data: [{ id: 17 }] });
     expect(transport).toHaveBeenCalledTimes(2);
+  });
+
+  it('#459 replaces a first read interrupted by activity eviction before the disk cache clears', async () => {
+    expect.assertions(8);
+    const held = Promise.withResolvers<Response>();
+    const activity = useActivityStore();
+    const store = useListStore();
+    const before = '2026-03-01T04:05:06Z';
+    const after = '2026-03-02T04:05:06Z';
+    activity.activity[account] = { all: before, movies: { watchlisted_at: before } };
+    const dispatched = Promise.withResolvers<void>();
+    transport
+      .mockImplementationOnce(() => {
+        dispatched.resolve();
+        return held.promise;
+      })
+      .mockResolvedValueOnce(Response.json({ all: after, movies: { watchlisted_at: after } }))
+      .mockResolvedValueOnce(version('watchlist', 18));
+    const first = store.refreshList({ limit: 10 }, { updateState: false });
+    await dispatched.promise;
+    expect(transport).toHaveBeenCalledTimes(1);
+    const poll = activity.fetchActivity();
+    await vi.advanceTimersByTimeAsync(300);
+    await poll;
+    held.resolve(version('watchlist', 17));
+    await first;
+    await vi.advanceTimersByTimeAsync(10);
+    expect(transport).toHaveBeenCalledTimes(3);
+    expect(store.isItemInList('watchlist', 'movie', 17)).toBeFalsy();
+    expect(store.isItemInList('watchlist', 'movie', 18)).toBeTruthy();
+    expect(store.listItems).toStrictEqual([]);
+    expect(NotificationService.error).not.toHaveBeenCalled();
+    await expect(store.refreshList({ limit: 10 })).resolves.toBeTruthy();
+    expect(transport).toHaveBeenCalledTimes(3);
   });
 
   it('#455 reloads the first page when a remote removal eliminates the second page', async () => {

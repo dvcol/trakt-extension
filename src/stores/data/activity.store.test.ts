@@ -191,6 +191,24 @@ describe('#261 activity snapshots across client versions', () => {
     expect(store.evicted.watchlist).toBeTruthy();
   });
 
+  it('#459 signals each changed membership as eviction starts, even if the route is already dirty', async () => {
+    expect.assertions(6);
+    const store = await restore({ all: before });
+    const first = { all: after, movies: { watchlisted_at: after } };
+    await refresh(first);
+    const removal = store.listChanges;
+    expect(removal).toMatchObject({ watchlist: true, lists: false, favorites: false });
+    await refresh({ ...first, movies: { watchlisted_at: after, collected_at: after } });
+    expect(store.listChanges).toBe(removal);
+    await refresh({ all: after, movies: { watchlisted_at: before }, favorites: { updated_at: after }, collaborations: { updated_at: after } });
+    expect(store.listChanges).toMatchObject({ watchlist: true, lists: true, favorites: true });
+    const second = store.listChanges;
+    await refresh({ all: after, movies: { watchlisted_at: after }, favorites: { updated_at: after }, collaborations: { updated_at: after } });
+    expect(store.listChanges).not.toBe(second);
+    expect(store.listChanges).toMatchObject({ watchlist: true, lists: false, favorites: false });
+    expect(evict.watchlist).toHaveBeenCalledTimes(3);
+  });
+
   it('preserves pending route refreshes across an unchanged poll until acknowledged', async () => {
     expect.assertions(2);
     const store = await restore();

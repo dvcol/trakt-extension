@@ -24,13 +24,21 @@ const { lists, list, add, remove, success, error, get, set } = vi.hoisted(() => 
 const user = ref('viewer');
 const isAuthenticated = ref(true);
 const loadLists = ref<ListEntity[]>([]);
+const listChanges = ref<{ lists: boolean }>();
 vi.mock('~/stores/settings/extension.store', () => ({ useExtensionSettingsStoreRefs: () => ({ loadLists, loadListsPageSize: ref(50) }) }));
 vi.mock('~/services/trakt.service', () => ({ TraktService: { lists, list, add: { list: add }, remove: { list: remove } } }));
 vi.mock('~/services/logger.service', () => ({ Logger: { warn: vi.fn(), error: vi.fn() } }));
 vi.mock('~/services/error.service', () => ({ ErrorService: { registerDictionary: vi.fn() } }));
 vi.mock('~/services/notification.service', () => ({ NotificationService: { message: { success, warning: vi.fn() }, error } }));
 vi.mock('~/stores/settings/auth.store', () => ({ useAuthSettingsStoreRefs: () => ({ user, isAuthenticated }) }));
-vi.mock('~/stores/data/activity.store', () => ({ useActivityStore: () => ({ evicted: {} }) }));
+vi.mock('~/stores/data/activity.store', () => ({
+  useActivityStore: () => ({
+    evicted: {},
+    get listChanges() {
+      return listChanges.value;
+    },
+  }),
+}));
 vi.mock('~/utils/i18n.utils', () => ({ useI18n: () => (key: string) => key }));
 vi.mock('~/utils/browser/browser-storage.utils', () => ({ storage: { local: { get, set } } }));
 
@@ -52,6 +60,7 @@ describe('#201 shared list ownership', () => {
     user.value = 'viewer';
     isAuthenticated.value = true;
     loadLists.value = [];
+    listChanges.value = undefined;
     lists.mockImplementation((_viewer: string, collaboration?: boolean) =>
       Promise.resolve(collaboration ? [entry('north'), entry('south')] : [entry(user.value)]),
     );
@@ -160,6 +169,22 @@ describe('#201 shared list ownership', () => {
     expect(add).not.toHaveBeenCalled();
     await store.refreshList({ list: north });
     expect(store.isListUnavailable(north)).toBeFalsy();
+  });
+
+  it('#459 refreshes only known owners and forgets access denied on a remote change', async () => {
+    expect.assertions(5);
+    const catalog = useListsStore();
+    await catalog.fetchLists();
+    const store = useListStore();
+    await store.fetchAll([north, south]);
+    list.mockRejectedValueOnce(new HttpError(new Response(null, { status: 403 })));
+    listChanges.value = { lists: true };
+    await vi.waitUntil(() => store.isListUnavailable(north));
+    expect(store.isListUnavailable(north)).toBeTruthy();
+    expect(list.mock.calls.map(([input]) => input.id)).toStrictEqual(['north', 'south', 'north', 'south']);
+    expect([member(north), member(south)]).toStrictEqual([undefined, true]);
+    expect(store.isListUnavailable(south)).toBeFalsy();
+    expect(store.listFailure).toBeUndefined();
   });
 
   it('keeps the same list on a transient failure and never substitutes another owner', async () => {
