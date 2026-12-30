@@ -35,7 +35,7 @@ async function loadLocale(store: ReturnType<typeof useI18nStore>, signal: AbortS
   try {
     const locale = await readWithDeadline(request => fetchLocale(lang, request), signal, 5000);
     /** A late action would reactivate the previous element's Pinia. */
-    if (!signal.aborted) store.addLocale(locale, lang);
+    if (!signal.aborted) store.setLocale(locale, lang);
   } catch (error) {
     if (!signal.aborted) console.error(`Failed to fetch locale '${lang}'`, error);
   } finally {
@@ -48,10 +48,7 @@ export const initLocalI18n = () => {
   if (chromeI18n || stopHotReload || pending) return pending?.promise;
   const store = useI18nStore();
   if (import.meta.env.DEV && import.meta.hot) {
-    console.debug('Listening to i18n HMR changes');
-    const update = (data: { lang: string; locale: Locale }[]) => {
-      data?.forEach(({ lang, locale }) => store.addLocale(locale, lang, true));
-    };
+    const update = (locale: Locale) => store.setLocale(locale, 'en');
     import.meta.hot.on('update:i18n', update);
     stopHotReload = () => import.meta.hot?.off('update:i18n', update);
     import.meta.hot.send('fetch:i18n');
