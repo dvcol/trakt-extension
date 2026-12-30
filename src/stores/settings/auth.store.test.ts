@@ -1,4 +1,3 @@
-import { TraktPollingCancelledError } from '@dvcol/trakt-http-client/models';
 import { HttpError } from '@dvcol/trakt-v2';
 import { createPinia, disposePinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -329,13 +328,28 @@ describe('recovering the selected session', () => {
     await storage.sync.set(key, original);
     const auth = useAuthSettingsStore();
     await auth.initAuthStore();
-    const code = { device_code: 'device', user_code: 'user', verification_url: 'https://example.invalid/', expires_in: 300, interval: 2 };
-    transport.mockResolvedValueOnce(Response.json(code)).mockResolvedValueOnce(rotate()).mockResolvedValueOnce(profile());
+    const code = { device_code: 'device', user_code: 'user', verification_url: 'https://auth.trakt.tv/activate/', expires_in: 300, interval: 2 };
+    const approved = {
+      access_token: 'fresh',
+      refresh_token: 'fresh',
+      created_at: Math.floor(Date.now() / 1000),
+      expires_in: 3600,
+      token_type: 'bearer',
+      scope: 'public',
+    };
+    transport.mockResolvedValueOnce(Response.json(code)).mockResolvedValueOnce(Response.json(approved)).mockResolvedValueOnce(profile());
     const controller = new AbortController();
-    const show = vi.fn();
+    const shown = Promise.withResolvers<void>();
+    const show = vi.fn(() => shown.resolve());
     const login = TraktService.loginDevice(controller.signal, show);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(show).toHaveBeenCalledExactlyOnceWith(code);
+    await shown.promise;
+    expect(show).toHaveBeenCalledExactlyOnceWith({
+      userCode: 'user',
+      verificationUrl: 'https://auth.trakt.tv/activate',
+      interval: 2000,
+      expiresAt: Date.now() + 300000,
+      lifetime: 300000,
+    });
     expect(TraktService.auth.trakt?.access_token).toBe('first');
     return { controller, login };
   }
@@ -344,7 +358,7 @@ describe('recovering the selected session', () => {
     expect.assertions(5);
     const { controller, login } = await startDeviceLogin();
     controller.abort();
-    await expect(login).rejects.toThrow(TraktPollingCancelledError);
+    await expect(login).rejects.toMatchObject({ name: 'AbortError' });
     await vi.advanceTimersByTimeAsync(4000);
     expect(transport).toHaveBeenCalledTimes(1);
     expect(TraktService.auth.trakt?.access_token).toBe('first');
@@ -421,19 +435,26 @@ describe('recovering the selected session', () => {
     await expect(storage.sync.get(key)).resolves.toStrictEqual(replace ? latest : original);
   });
 
-  it('#211 rejects a string lifetime from the device before v1 calculates an expiry', async () => {
+  it('#211 rejects a string lifetime in a device approval', async () => {
     expect.assertions(3);
     const original = { trakt: grant('first') };
     await storage.sync.set(key, original);
     const auth = useAuthSettingsStore();
     await auth.initAuthStore();
-    const code = { device_code: 'device', user_code: 'user', verification_url: 'https://example.invalid/', expires_in: 300, interval: 2 };
-    const malformed = { access_token: 'fresh', refresh_token: 'fresh', created_at: Date.now() / 1000, expires_in: '1' };
+    const code = { device_code: 'device', user_code: 'user', verification_url: 'https://auth.trakt.tv/activate/', expires_in: 300, interval: 2 };
+    const malformed = {
+      access_token: 'fresh',
+      refresh_token: 'fresh',
+      created_at: Math.floor(Date.now() / 1000),
+      expires_in: '1',
+      token_type: 'bearer',
+      scope: 'public',
+    };
     transport.mockResolvedValueOnce(Response.json(code)).mockResolvedValueOnce(Response.json(malformed));
     const started = Promise.withResolvers<void>();
     const login = TraktService.loginDevice(new AbortController().signal, () => started.resolve());
     await started.promise;
-    await Promise.all([expect(login).rejects.toThrow('Invalid Trakt token response'), vi.advanceTimersByTimeAsync(2100)]);
+    await Promise.all([expect(login).rejects.toThrow('invalid_token_response'), vi.advanceTimersByTimeAsync(2100)]);
     expect(transport).toHaveBeenCalledTimes(2);
     await expect(storage.sync.get(key)).resolves.toStrictEqual(original);
   });
