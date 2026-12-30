@@ -128,6 +128,55 @@ describe('settings exports', () => {
     expect(failure).not.toHaveBeenCalled();
   });
 
+  it('releases the row while a cancelled picker is still open', async () => {
+    expect.assertions(5);
+    const held = deferred<void>();
+    const createWritable = vi.fn();
+    picker.mockImplementationOnce(async () => {
+      await held.promise;
+      return { createWritable };
+    });
+    await click();
+    await click();
+    expect(wrapper.find('button').text()).toBe('export_my_data');
+    held.resolve();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(createWritable).not.toHaveBeenCalled();
+    expect(transport).not.toHaveBeenCalled();
+    expect(warning).toHaveBeenCalledTimes(1);
+    expect(failure).not.toHaveBeenCalled();
+  });
+
+  it('discards a late stream without displacing a retry on the same row', async () => {
+    expect.assertions(9);
+    const opening = deferred<void>();
+    const reading = deferred<Response>();
+    const discard = vi.fn().mockResolvedValue(undefined);
+    picker.mockResolvedValueOnce({
+      async createWritable() {
+        await opening.promise;
+        return { write, close, abort: discard };
+      },
+    });
+    transport.mockReturnValueOnce(reading.promise).mockResolvedValueOnce(page(2, '2'));
+    await click();
+    await click();
+    expect(wrapper.find('button').text()).toBe('export_my_data');
+    await click();
+    opening.resolve();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(discard).toHaveBeenCalledTimes(1);
+    expect(wrapper.find('button').text()).toBe('export_cancel');
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(write).not.toHaveBeenCalled();
+    reading.resolve(page(1, '1'));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(success).toHaveBeenCalledTimes(1);
+    expect(warning).toHaveBeenCalledTimes(1);
+    expect(failure).not.toHaveBeenCalled();
+  });
+
   it('keeps an existing file intact after a later page fails', async () => {
     expect.assertions(5);
     abort.mockRejectedValueOnce(new Error('Already closed'));
