@@ -17,10 +17,17 @@ type Version = { revision: string; refresh?: string };
 type Page = { data: unknown[]; version?: Version };
 type Load = (signal: AbortSignal) => Promise<unknown[]>;
 
+/** A newer refresh superseded this page. Cancellation and account changes must never be retried as cache conflicts. */
+export class CalendarInvalidated extends DOMException {
+  constructor(message = 'Calendar invalidated') {
+    super(message, 'AbortError');
+  }
+}
+
 /** The shared cache was cleared while this view still had an active request. */
-export class CalendarRevisionChanged extends DOMException {
+export class CalendarRevisionChanged extends CalendarInvalidated {
   constructor() {
-    super('Calendar revision changed', 'AbortError');
+    super('Calendar revision changed');
   }
 }
 
@@ -98,7 +105,7 @@ export class CalendarCache {
           revision?.accept(version.revision);
           // Another view can evict during the final ownership check, even on a cache hit.
           const current = await this.storage(signal, () => this.current(key, version));
-          if (current === false) throw new DOMException('Calendar invalidated', 'AbortError');
+          if (current === false) throw new CalendarInvalidated();
         }
         return page.data;
       },
@@ -185,7 +192,7 @@ export class CalendarCache {
       }
       return true;
     });
-    if (current === false) throw new DOMException('Calendar invalidated', 'AbortError');
+    if (current === false) throw new CalendarInvalidated();
     return data;
   }
 }

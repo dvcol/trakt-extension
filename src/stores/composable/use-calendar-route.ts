@@ -2,6 +2,7 @@ import { onActivated, onBeforeMount, onDeactivated, onScopeDispose, ref, watch, 
 
 import type { CalendarDirection, CalendarEdge } from './use-calendar-window';
 
+import { untilMidnight } from '~/models/calendar-day.model';
 import { Logger } from '~/services/logger.service';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
 import { createConnectionStatus } from '~/utils/browser/connection-status.utils';
@@ -86,10 +87,7 @@ export function useCalendarRoute(options: Options) {
     suspended = document.hidden;
     if (!active || suspended) return;
     syncDay();
-    const now = new Date();
-    const midnight = new Date(now);
-    midnight.setHours(24, 0, 0, 0);
-    timer = setTimeout(schedule, midnight.getTime() - now.getTime());
+    timer = setTimeout(schedule, untilMidnight(new Date()));
   };
   const visible = () => {
     schedule();
