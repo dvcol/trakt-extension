@@ -67,6 +67,7 @@ vi.mock('~/utils/i18n.utils', () => ({
 }));
 
 const movie = { movie: { title: 'Moonrise', ids: { trakt: 42 } }, released: '2026-12-27' };
+const airing = { show: { title: 'North', ids: { trakt: 7 } }, episode: { title: 'Pilot', season: 1, number: 1, ids: { trakt: 8 } } };
 const film = { title: 'Classic', id: 42, release_date: '2026-12-27' };
 const france = { iso_3166_1: 'FR' };
 const japan = { iso_3166_1: 'JP' };
@@ -2067,6 +2068,92 @@ describe('calendar windows', () => {
       expect(store.releases.some(row => row.id === 42)).toBeTruthy();
     },
   );
+
+  it('#512 keeps the last calendar window on an unusable refresh until a confirmed empty retry', async () => {
+    expect.assertions(7);
+    const store = useCalendarStore();
+    await store.fetchCalendar();
+    const before = store.calendar;
+    calendar.mockImplementation(async (_query, type) => (type === 'movies' ? [{ ...movie, released: '2026-02-31' }] : []));
+    await expect(store.fetchCalendar()).rejects.toThrow('No valid calendar entries');
+    expect(store.failed).toBe('reload');
+    expect(store.calendar).toBe(before);
+    calendar.mockResolvedValue([]);
+    await store.fetchCalendar();
+    expect(calendar.mock.calls.slice(-2).map(([query, type, , options]) => [query.start_date, type, options.force])).toStrictEqual([
+      ['2026-12-20', 'shows', true],
+      ['2026-12-20', 'movies', true],
+    ]);
+    expect(store.failed).toBeUndefined();
+    expect(store.calendar.some(row => row.id === 42)).toBeFalsy();
+    expect(dates(store.calendar)).toStrictEqual(sequence('2026-12-20', 14));
+  });
+
+  it.each([
+    { zone: 'Europe/Paris', outside: '2026-12-19T22:59:59Z', inside: '2026-12-19T23:00:00Z' },
+    { zone: 'America/Los_Angeles', outside: '2027-01-03T08:00:00Z', inside: '2027-01-03T07:59:59Z' },
+  ])('#512 excludes extra UTC hours when checking a damaged response in $zone', async ({ zone, outside, inside }) => {
+    expect.assertions(5);
+    vi.stubEnv('TZ', zone);
+    const store = useCalendarStore();
+    await store.fetchCalendar();
+    const before = store.calendar;
+    const extra = { ...airing, first_aired: outside };
+    const broken = { ...airing, first_aired: 'invalid' };
+    calendar.mockImplementation(async (_query, type) => (type === 'shows' ? [extra, broken] : []));
+    await expect(store.fetchCalendar()).rejects.toThrow('No valid calendar entries');
+    expect(store.calendar).toBe(before);
+    calendar.mockImplementation(async (_query, type) => (type === 'shows' ? [{ ...airing, first_aired: inside }, broken] : []));
+    await store.fetchCalendar();
+    expect(store.calendar.some(row => row.id === 8)).toBeTruthy();
+    calendar.mockImplementation(async (_query, type) => (type === 'shows' ? [extra] : []));
+    await store.fetchCalendar();
+    expect(store.failed).toBeUndefined();
+    expect(store.calendar.some(row => row.id === 8)).toBeFalsy();
+  });
+
+  it('#512 offers retry on first load and keeps a valid movie alongside a broken shows feed', async () => {
+    expect.assertions(5);
+    const store = useCalendarStore();
+    const invalid = { ...airing, first_aired: 'invalid' };
+    calendar.mockImplementation(async (_query, type) => (type === 'shows' ? [invalid] : []));
+    const wrapper = mount(CalendarComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      expect(store.calendar).toHaveLength(0);
+      expect(store.failed).toBe('reload');
+      calendar.mockImplementation(async (_query, type) => (type === 'shows' ? [invalid] : [movie]));
+      await wrapper.get('[role=alert] button').trigger('click');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(store.failed).toBeUndefined();
+      expect(store.calendar.some(row => row.id === 42)).toBeTruthy();
+      expect(offsets()).toStrictEqual([1015]);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it.each(['start', 'end'] as const)('#512 retries the unchanged %s interval if every release is unusable', async edge => {
+    expect.assertions(7);
+    const store = useReleasesStore();
+    await store.restoreState();
+    await store.fetchReleases();
+    const before = store.releases;
+    const invalid = page(1, 2, [{ ...film, release_date: '2026-02-31' }]);
+    releases.mockResolvedValueOnce(invalid).mockResolvedValueOnce(page(2, 2, []));
+    await expect(store.fetchReleases(edge)).rejects.toThrow('No valid movie releases');
+    expect(store.failed).toBe(edge);
+    expect(store.releases).toBe(before);
+    const released = edge === 'start' ? '2026-12-08' : '2027-01-04';
+    releases.mockResolvedValueOnce(invalid).mockResolvedValueOnce(page(2, 2, [{ ...film, id: 43, release_date: released }]));
+    await store.fetchReleases(edge);
+    expect(releases.mock.calls.slice(3)).toStrictEqual(
+      releases.mock.calls.slice(1, 3).map(([query, pagination]) => [query, pagination, { force: true }]),
+    );
+    expect(store.failed).toBeUndefined();
+    expect(store.releases.find(row => row.id === 43)?.date).toStrictEqual(new Date(released));
+    expect(dates(store.releases)).toStrictEqual(sequence(edge === 'start' ? '2026-12-06' : '2026-12-20', 28));
+  });
 
   it('retries malformed pages at each end independently', async () => {
     expect.assertions(5);

@@ -29,13 +29,19 @@ function validWeeks(value: number) {
   return Number.isInteger(value) && value > 0 && value * 14 <= 33;
 }
 
-/** The service accepts UTC day windows for airings. Include the UTC days touching [start, end). */
-function airingWindow(start: string, days: number) {
+/** Resolve the local half-open interval before widening an airing query to UTC days. */
+function localCalendarWindow(start: string, days: number) {
   const first = releaseDay(start);
   if (!first || !Number.isSafeInteger(days) || days < 1) throw new RangeError('Invalid airing range');
   const end = new Date(first);
   end.setDate(end.getDate() + days);
   end.setHours(0, 0, 0, 0);
+  return { first, end };
+}
+
+/** The service accepts UTC day windows for airings. Include the UTC days touching [start, end). */
+function airingWindow(start: string, days: number) {
+  const { first, end } = localCalendarWindow(start, days);
   const utcDay = 86400000;
   return { start_date: first.toISOString().slice(0, 10), days: Math.ceil(end.getTime() / utcDay) - Math.floor(first.getTime() / utcDay) };
 }
@@ -49,4 +55,4 @@ function validCenter(center: Date, weeks: number) {
   return start.getFullYear() >= 0 && end.getFullYear() <= 9999;
 }
 
-export { airingWindow, dayKey, releaseDay, untilMidnight, validCenter, validWeeks };
+export { airingWindow, dayKey, localCalendarWindow, releaseDay, untilMidnight, validCenter, validWeeks };
