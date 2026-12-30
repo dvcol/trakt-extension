@@ -38,6 +38,7 @@ import { useUserSettingsStore } from '~/stores/settings/user.store';
 import { keepActiveView } from '~/utils/active-view';
 import { checkWebStorage, storage } from '~/utils/browser/browser-storage.utils';
 import { i18nTearDown, initLocalI18n } from '~/utils/i18n.utils';
+import { scheduleDeadline } from '~/utils/read-deadline';
 
 const onVersionUpdate = async (signal?: AbortSignal) => {
   const versionUpdate = await storage.local.get<MessagePayload<typeof MessageType.VersionUpdate>>(MessageType.VersionUpdate);
@@ -121,7 +122,7 @@ export const initServices = async (options: DefineOption['view'] = {}, lifetime?
     startup.signal.addEventListener('abort', () => resolve(), { once: true });
   });
   // A full sign-in can require separate 15 second token and profile requests.
-  const timer = setTimeout(cancel, STARTUP_TIMEOUT);
+  const stopDeadline = scheduleDeadline({ expiresAt: Date.now() + STARTUP_TIMEOUT }, cancel);
   let readingSettings = true;
   let failure: StartupFailure;
   try {
@@ -139,7 +140,7 @@ export const initServices = async (options: DefineOption['view'] = {}, lifetime?
     failure = 'failed';
     if (readingSettings || blocked) failure = error instanceof SyntaxError ? 'invalid' : 'unavailable';
   } finally {
-    clearTimeout(timer);
+    stopDeadline();
   }
   cancel();
   lifetime?.removeEventListener('abort', cancel);
