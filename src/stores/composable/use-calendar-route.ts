@@ -75,9 +75,11 @@ export function useCalendarRoute(options: Options) {
 
   // Timers can be suspended indefinitely in an installed PWA. Recheck the civil day on wake.
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let suspended = false;
   const schedule = () => {
     clearTimeout(timer);
-    if (!active || document.hidden) return;
+    suspended = document.hidden;
+    if (!active || suspended) return;
     syncDay();
     const now = new Date();
     const midnight = new Date(now);
@@ -89,6 +91,14 @@ export function useCalendarRoute(options: Options) {
     if (document.hidden) return cancel();
     return run(refresh);
   };
+  /** A clock or network change during suspension may only be observable on focus. */
+  const focus = () => {
+    if (document.hidden) return;
+    if (suspended) return visible();
+    const wasOnline = connection.online;
+    if (connection.recheck() && !wasOnline) reconnected.value = true;
+    schedule();
+  };
   const show = (event: PageTransitionEvent) => {
     if (event.persisted) visible();
   };
@@ -99,6 +109,7 @@ export function useCalendarRoute(options: Options) {
     window.addEventListener('online', reconnect);
     document.addEventListener('visibilitychange', visible);
     window.addEventListener('pageshow', show);
+    window.addEventListener('focus', focus);
     schedule();
   };
   const detach = () => {
@@ -110,6 +121,7 @@ export function useCalendarRoute(options: Options) {
     clearTimeout(timer);
     document.removeEventListener('visibilitychange', visible);
     window.removeEventListener('pageshow', show);
+    window.removeEventListener('focus', focus);
   };
   onBeforeMount(() => {
     attach();

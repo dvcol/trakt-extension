@@ -44,7 +44,8 @@ export const useActivityStore = defineStore(ACTIVITY_KEY, () => {
   const listChanges = shallowRef<ListChanges>();
   const getEvicted = (route: Route) => computed(() => evicted[route]);
   /** Invalidate shared resources once, before a route can reload from them. */
-  async function evictChanges(previous: Activity, next: Activity, signal: AbortSignal) {
+  async function evictChanges(previous: Activity, next: Activity, assertCurrent: () => void) {
+    assertCurrent();
     const changed = activityChanges(previous, next);
     const { evict } = TraktService;
     const pending: Promise<unknown>[] = [];
@@ -67,7 +68,8 @@ export const useActivityStore = defineStore(ACTIVITY_KEY, () => {
     const cleared = Promise.all(pending);
     if (watchlist || lists || favorites) listChanges.value = { watchlist, lists, favorites, cleared };
     await cleared;
-    if (changed.account && !signal.aborted) fetchUserSettings().catch(() => Logger.warn('Unable to refresh the profile'));
+    assertCurrent();
+    if (changed.account) fetchUserSettings().catch(() => Logger.warn('Unable to refresh the profile'));
     return {
       progress: changed.showProgress || changed.movieProgress,
       history: changed.history,
@@ -87,11 +89,11 @@ export const useActivityStore = defineStore(ACTIVITY_KEY, () => {
     interval: polling,
     initialWhenDisabled: true,
     restore: restoreState,
-    read: async (account, signal) => {
+    read: async ({ account, signal, assertCurrent }) => {
       const data = activitySnapshot.parse(await TraktService.activity(signal));
       const previous = activity.value[account];
-      if (!previous || signal.aborted) return { data };
-      const routes = await evictChanges(previous, data, signal);
+      if (!previous) return { data };
+      const routes = await evictChanges(previous, data, assertCurrent);
       return { data, routes };
     },
     apply: ({ data, routes }, account) => {
