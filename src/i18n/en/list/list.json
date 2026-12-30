@@ -1,4 +1,24 @@
 {
+  "list__load": {
+    "message": "Couldn’t load the list.",
+    "description": "A list read failed with no entries visible"
+  },
+  "list__changed": {
+    "message": "The list changed. Retry to reload it from the first page.",
+    "description": "The next page no longer matches the entries already displayed"
+  },
+  "list__incomplete": {
+    "message": "This list may be incomplete.",
+    "description": "A list refresh or a later page failed"
+  },
+  "list__retry": {
+    "message": "Try again",
+    "description": "Retry a list read or reload changed pages"
+  },
+  "list__retrying": {
+    "message": "Retrying list…",
+    "description": "A list retry is in progress"
+  },
   "list__empty__no_data": {
     "message": "No data found",
     "description": "Empty message when there is no data to display in the list."

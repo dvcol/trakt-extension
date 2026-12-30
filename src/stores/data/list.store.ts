@@ -123,7 +123,7 @@ export const useListStore = defineStore(ListStoreConstants.Store, () => {
   );
 
   const canLoad = useBelowThreshold(threshold, pages.pagination);
-  const belowThreshold = computed(() => !pages.failed.value && canLoad.value);
+  const belowThreshold = computed(() => !pages.failure.value && canLoad.value);
   const filteredListItems = useSearchFilter<AnyListDateTypes, AnyList>(pages.visible, searchList, anyListDateGetter);
 
   const clearState = () => {
@@ -181,6 +181,8 @@ export const useListStore = defineStore(ListStoreConstants.Store, () => {
 
   return {
     listLoading: pages.loading,
+    listFailure: pages.failure,
+    retryList: pages.retryList,
     listItems: pages.rows,
     pagination: pages.pagination,
     pageSize,

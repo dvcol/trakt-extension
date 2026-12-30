@@ -7,6 +7,7 @@ import { useListStore } from './list.store';
 
 import ListButtonList from '~/components/common/list/ListButtonList.vue';
 import WatchlistComponent from '~/components/views/watchlist/WatchlistComponent.vue';
+import listLabels from '~/i18n/en/list/list.json';
 import { DefaultLists, listKey, ListType, type ListEntity } from '~/models/list.model';
 
 const { watchlist, favorites, list, notify, register } = vi.hoisted(() => ({
@@ -28,7 +29,9 @@ vi.mock('~/services/notification.service', () => ({ NotificationService: { error
 vi.mock('~/stores/settings/auth.store', () => ({ useAuthSettingsStoreRefs: () => ({ user, isAuthenticated }) }));
 vi.mock('~/stores/data/lists.store', () => ({ useListsStoreRefs: () => ({ activeList }) }));
 vi.mock('~/stores/data/activity.store', () => ({ useActivityStore: () => ({ evicted, getEvicted: () => ref(false) }) }));
-vi.mock('~/utils/i18n.utils', () => ({ useI18n: () => (label: string) => label }));
+vi.mock('~/utils/i18n.utils', () => ({
+  useI18n: (scope: string) => (key: string) => Object.entries(listLabels).find(([name]) => name === `${scope}__${key}`)?.[1].message ?? key,
+}));
 vi.mock('~/utils/browser/browser-storage.utils', () => ({ storage: { local: { get: vi.fn(), set: vi.fn() } } }));
 
 vi.mock('~/components/common/list/ListScroll.vue', () => ({
@@ -201,7 +204,7 @@ describe('list reads', () => {
       watchlist.mockResolvedValueOnce({ data: [], pagination: { page: 1, pageCount: 0 } });
       await store.fetchAll([Watchlist], { limit: 500 }, true);
       expect(visible()).toStrictEqual([]);
-      expect(wrapper.text()).toBe(Watchlist.name);
+      expect(wrapper.text()).toBe('Watchlist');
       expect({ member: store.isItemInList(Watchlist.id, 'movie', 17) }).toStrictEqual({ member: false });
       await expect(store.fetchListItems({ page: 2 })).resolves.toBeFalsy();
       expect(watchlist).toHaveBeenCalledTimes(2);
@@ -408,6 +411,130 @@ describe('list reads', () => {
     expect(notify).not.toHaveBeenCalled();
   });
 
+  it('#455 keeps the first failure visible until a retry confirms an empty list', async () => {
+    expect.assertions(7);
+    watchlist.mockRejectedValueOnce(new Error('503'));
+    const wrapper = mount(WatchlistComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(wrapper.get('[role="alert"]').text()).toContain('Couldn’t load the list.');
+      expect(wrapper.findComponent({ name: 'ListRows' }).exists()).toBeFalsy();
+      const retry = wrapper.get('button');
+      expect(retry.text()).toBe('Try again');
+      const held = Promise.withResolvers<unknown>();
+      watchlist.mockReturnValueOnce(held.promise);
+      await retry.trigger('click');
+      await retry.trigger('click');
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(wrapper.get('[role="status"]').text()).toContain('Retrying list…');
+      expect(watchlist).toHaveBeenCalledTimes(2);
+      held.resolve({ data: [], pagination: { page: 1, pageCount: 0 } });
+      await tick();
+      expect(wrapper.find('button').exists()).toBeFalsy();
+      expect(wrapper.getComponent({ name: 'ListRows' }).props('items')).toStrictEqual([]);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('#455 ignores a forced panel read that began before the list changed', async () => {
+    expect.assertions(6);
+    const store = useListStore();
+    await store.fetchListItems();
+    const held = Promise.withResolvers<unknown>();
+    watchlist
+      .mockReturnValueOnce(held.promise)
+      .mockResolvedValueOnce(page(17, 2))
+      .mockResolvedValueOnce({ data: page(33).data });
+    const panel = store.fetchAll([Watchlist], {}, true);
+    await expect(store.refreshList({ page: 2 })).resolves.toBeFalsy();
+    const retry = store.retryList();
+    await tick();
+    held.resolve(page(17));
+    await panel;
+    await expect(retry).resolves.toBeTruthy();
+    expect(watchlist).toHaveBeenCalledTimes(4);
+    expect(watchlist).toHaveBeenLastCalledWith({ pagination: { page: 1, limit: 100 } }, true, expect.any(AbortSignal));
+    expect(visible()).toStrictEqual([33]);
+    expect(store.isItemInList(Watchlist.id, 'movie', 17)).toBeFalsy();
+  });
+
+  it('#455 explains an incomplete list even when the filter hides all confirmed entries', async () => {
+    expect.assertions(3);
+    const wrapper = mount(WatchlistComponent);
+    try {
+      await tick();
+      const store = useListStore();
+      watchlist.mockRejectedValueOnce(new Error('offline'));
+      await store.refreshList({ page: 2 });
+      store.searchList = 'Unrelated';
+      await tick();
+      expect(visible()).toStrictEqual([]);
+      expect(wrapper.get('[role="alert"]').text()).toContain('This list may be incomplete.');
+      expect(wrapper.get('button').text()).toBe('Try again');
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('#455 keeps confirmed rows and retries a failed continuation without reading on scroll', async () => {
+    expect.assertions(8);
+    const wrapper = mount(WatchlistComponent);
+    try {
+      await tick();
+      const rows = wrapper.getComponent({ name: 'ListRows' });
+      watchlist.mockRejectedValueOnce(new Error('offline'));
+      rows.vm.$emit('onloadMore');
+      await tick();
+      expect(wrapper.get('[role="alert"]').text()).toContain('This list may be incomplete.');
+      rows.vm.$emit('onScrollBottom', { scrollTo: vi.fn() });
+      rows.vm.$emit('onloadMore');
+      await tick();
+      expect(watchlist).toHaveBeenCalledTimes(2);
+      const held = Promise.withResolvers<unknown>();
+      watchlist.mockReturnValueOnce(held.promise);
+      await wrapper.get('button').trigger('click');
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(visible()).toStrictEqual([17]);
+      expect(watchlist).toHaveBeenCalledTimes(3);
+      expect(watchlist).toHaveBeenLastCalledWith({ pagination: { page: 2, limit: 100 } }, true, expect.any(AbortSignal));
+      held.resolve(page(18, 2));
+      await tick();
+      expect(visible()).toStrictEqual([17, 18]);
+      expect(useListStore().pagination.page).toBe(2);
+      expect(wrapper.find('button').exists()).toBeFalsy();
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it.each([
+    {
+      change: 'list',
+      select: () => {
+        activeList.value = Favorites;
+      },
+    },
+    {
+      change: 'account',
+      select: () => {
+        user.value = 'second';
+      },
+    },
+  ])('#455 retires the retry after switching $change', async ({ select }) => {
+    expect.assertions(4);
+    const store = useListStore();
+    await store.initListStore();
+    watchlist.mockRejectedValueOnce(new Error('offline'));
+    await store.refreshList();
+    expect(store.listFailure).toBeTruthy();
+    select();
+    await tick();
+    expect(store.listFailure).toBeFalsy();
+    await expect(store.retryList()).resolves.toBeFalsy();
+    expect(watchlist).toHaveBeenCalledTimes(1);
+  });
+
   it.each([50, 1500])('#280 retains rows and pagination through a %i ms refresh failure and accepts an empty retry', async delay => {
     expect.assertions(9);
     const store = useListStore();
@@ -540,23 +667,32 @@ describe('list reads', () => {
     expect(store.isItemInList(Watchlist.id, 'movie', 18)).toBeTruthy();
   });
 
-  it.each(['overlap', 'limit'])('#280 rejects %s on a subsequent page without advancing the cursor', async fault => {
-    expect.assertions(3);
+  it.each([
+    { fault: 'overlap', next: page(17, 2) },
+    { fault: 'limit', next: { ...page(18, 2), pagination: { page: 2, pageCount: 2, limit: 50 } } },
+    { fault: 'changed count', next: { ...page(18, 2), pagination: { page: 2, pageCount: 3 } } },
+  ])('#280 rejects $fault on a subsequent page and #455 retries from page one', async ({ next }) => {
+    expect.assertions(8);
     const store = useListStore();
     await store.fetchListItems();
-    const next = page(fault === 'overlap' ? 17 : 18, 2);
-    watchlist.mockResolvedValueOnce({ ...next, pagination: { ...next.pagination, limit: fault === 'limit' ? 50 : 100 } });
+    watchlist.mockResolvedValueOnce(next).mockResolvedValueOnce({ data: page(99).data });
     await expect(store.refreshList({ page: 2 })).resolves.toBeFalsy();
     expect(visible()).toStrictEqual([17]);
     expect(store.pagination.page).toBe(1);
+    expect(store.listFailure?.changed).toBeTruthy();
+    await expect(store.retryList()).resolves.toBeTruthy();
+    expect(watchlist).toHaveBeenLastCalledWith({ pagination: { page: 1, limit: 100 } }, true, expect.any(AbortSignal));
+    expect(visible()).toStrictEqual([99]);
+    expect(store.isItemInList(Watchlist.id, 'movie', 17)).toBeFalsy();
   });
 
   it('#198 rejects a failed batch without keeping a busy flag or blocking the next mount', async () => {
-    expect.assertions(6);
+    expect.assertions(7);
     const store = useListStore();
     watchlist.mockRejectedValueOnce(new Error('offline'));
     favorites.mockRejectedValueOnce(new Error('offline'));
     await expect(store.fetchAll([Watchlist, Favorites])).rejects.toThrow('offline');
+    expect(store.listFailure).toBeFalsy();
     expect(store.listLoading).toBeFalsy();
     expect(store.isListTypeLoading(ListType.Favorites).value).toBeFalsy();
     expect(evicted.watchlist).toBeTruthy();

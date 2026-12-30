@@ -20,6 +20,7 @@ import { NotificationService } from '~/services/notification.service';
 import { ProfileClients } from '~/services/trakt/profile-clients';
 import { TraktService } from '~/services/trakt.service';
 import { traktClientSettings } from '~/settings/trakt.api';
+import { useListStore } from '~/stores/data/list.store';
 import { useProgressStore } from '~/stores/data/progress.store';
 import { useRatingsStore } from '~/stores/data/ratings.store';
 import { useSearchStore } from '~/stores/data/search.store';
@@ -716,6 +717,24 @@ describe('personal page recovery', () => {
     await expect(TraktService.watchlist({ pagination: { page: 1, limit: 500 } }, true)).rejects.toThrow('Invalid watchlist response');
     await expect(route()).resolves.toMatchObject({ data: [{ id: 17 }] });
     expect(transport).toHaveBeenCalledTimes(2);
+  });
+
+  it('#455 reloads the first page when a remote removal eliminates the second page', async () => {
+    expect.assertions(6);
+    const row = { id: 17, type: 'movie', movie: { title: 'Moon', ids: { trakt: 42 } } };
+    const cursor = { ...headers, 'X-Pagination-Limit': '1', 'X-Pagination-Page-Count': '2', 'X-Pagination-Item-Count': '2' };
+    transport
+      .mockResolvedValueOnce(Response.json([row], { headers: cursor }))
+      .mockResolvedValueOnce(Response.json([], { headers: { ...headers, 'X-Pagination-Page': '2', 'X-Pagination-Limit': '1' } }))
+      .mockResolvedValueOnce(Response.json([], { headers: { ...headers, 'X-Pagination-Limit': '1' } }));
+    const store = useListStore();
+    await store.fetchListItems({ limit: 1 });
+    await expect(store.refreshList({ page: 2, limit: 1 })).resolves.toBeFalsy();
+    expect(store.listItems).toMatchObject([{ id: 17 }]);
+    await expect(store.retryList()).resolves.toBeTruthy();
+    expect(store.listItems).toStrictEqual([]);
+    expect(store.listFailure).toBeFalsy();
+    expect(transport).toHaveBeenCalledTimes(3);
   });
 
   it('#199 keeps an omitted item count distinct from a confirmed zero', async () => {
