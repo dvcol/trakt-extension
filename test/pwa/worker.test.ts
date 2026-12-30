@@ -74,14 +74,22 @@ async function registerWorker(): Promise<Mock> {
 
 describe('built PWA', () => {
   it('registers the web manifest and service worker under the deployed base path', async () => {
-    expect.assertions(4);
+    expect.assertions(3);
     const html = JSDOM.fragment(await readFile('dist/index.html', 'utf8'));
     expect(html.querySelector('link[rel="manifest"]')?.getAttribute('href')).toBe(`${scope}manifest.webmanifest`);
-    expect(html.querySelector('script[src$="registerSW.js"]')?.getAttribute('src')).toBe(`${scope}registerSW.js`);
     const manifest: unknown = JSON.parse(await readFile('dist/manifest.webmanifest', 'utf8'));
     expect(manifest).toMatchObject({ scope, start_url: scope, display: 'standalone' });
     const register = await registerWorker();
     expect(register).toHaveBeenCalledWith(`${scope}sw.js`, { scope });
+  });
+
+  it('#501 defers service worker registration until after the app modules', async () => {
+    expect.assertions(3);
+    const html = JSDOM.fragment(await readFile('dist/index.html', 'utf8'));
+    const scripts = [...html.querySelectorAll<HTMLScriptElement>('script[type="module"], script[src$="registerSW.js"]')];
+    expect(scripts.length).toBeGreaterThan(1);
+    expect(scripts.at(-1)?.getAttribute('src')).toBe(`${scope}registerSW.js`);
+    expect(scripts.at(-1)?.defer).toBeTruthy();
   });
 
   it('#252 waits for existing clients to close before activating and claiming the cached shell', async () => {
