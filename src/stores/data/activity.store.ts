@@ -2,10 +2,10 @@ import { defineStore, storeToRefs } from 'pinia';
 
 import { computed, reactive, ref, shallowRef } from 'vue';
 
-import { ACTIVITY_KEY, activityStorage, pollingInterval, readActivity } from './activity-storage';
+import { ACTIVITY_KEY, activityStorage, readActivity } from './activity-storage';
 
 import { type Activity, activityChanges, activitySnapshot } from '~/models/activity.model';
-import { PollingIntervals } from '~/models/polling.model';
+import { pollingInterval, PollingIntervals } from '~/models/polling.model';
 import { Route } from '~/models/router.model';
 
 import { Logger } from '~/services/logger.service';
@@ -127,7 +127,7 @@ export const useActivityStore = defineStore(ACTIVITY_KEY, () => {
     polling: computed({
       get: () => polling.value,
       set: (value: number) => {
-        polling.value = pollingInterval(value);
+        polling.value = pollingInterval(value, PollingIntervals.OneMinute);
         saved.setPolling(polling.value).catch(e => Logger.error('Failed to save activity state', e));
       },
     }),
