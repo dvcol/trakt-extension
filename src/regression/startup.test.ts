@@ -473,19 +473,36 @@ describe('web startup', () => {
     expect(localStorage.getItem('trakt-sync-storage')).toBe(before);
   });
 
-  it('#216 bounds a stalled storage read and ignores its late completion', async () => {
-    expect.assertions(5);
+  it.each([
+    { event: 'timer', target: undefined, sleep: 0, remaining: 45_000 },
+    { event: 'visibilitychange', target: document, sleep: 36_000_000, remaining: 0 },
+    { event: 'pageshow', target: window, sleep: 45_000, remaining: 0 },
+    { event: 'focus', target: window, sleep: 30_000, remaining: 15_000 },
+    { event: 'focus', target: window, sleep: -3_600_000, remaining: 45_000 },
+  ])('#216 #533 bounds a stalled startup on $event after a $sleep ms clock change', async ({ event, target, sleep, remaining }) => {
+    expect.assertions(8);
     await saveSession();
-    const held = deferred<Record<string, never>>();
-    vi.spyOn(storage.sync, 'getAll').mockReturnValueOnce(held.promise);
-    const startup = boot();
-    await vi.advanceTimersByTimeAsync(45001);
-    await expect(startup).resolves.toBe('ready');
     const app = useAppStateStore();
-    expect(app.startupFailure).toBe('timeout');
-    await expect(readiness()).resolves.toStrictEqual({ authReady: true, appReady: true, authenticated: false });
-    held.resolve({});
-    await vi.advanceTimersByTimeAsync(500);
+    const saved = localStorage.getItem('trakt-sync-storage');
+    const held = deferred<Record<string, never>>();
+    const read = vi.spyOn(storage.sync, 'getAll').mockReturnValueOnce(held.promise);
+    const startup = boot();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledExactlyOnceWith('settings.auth.');
+      vi.setSystemTime(Date.now() + sleep);
+      target?.dispatchEvent(new Event(event));
+      await vi.advanceTimersByTimeAsync(Math.max(0, remaining - 1));
+      expect(app.startupFailure).toBe(remaining ? undefined : 'timeout');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(app.startupFailure).toBe('timeout');
+      await expect(startup).resolves.toBe('ready');
+      await expect(readiness()).resolves.toStrictEqual({ authReady: true, appReady: true, authenticated: false });
+    } finally {
+      held.resolve({});
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    expect(localStorage.getItem('trakt-sync-storage')).toBe(saved);
     expect(useAuthSettingsStore().isAuthenticated).toBeFalsy();
     expect(app.isAppReady).toBeFalsy();
   });
