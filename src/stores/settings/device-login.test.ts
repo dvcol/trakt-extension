@@ -63,6 +63,21 @@ describe('device sign-in', () => {
   it.each([
     { reason: 'cancel', stop: (controller: AbortController) => controller.abort() },
     { reason: 'timeout', stop: () => vi.advanceTimersByTimeAsync(15001) },
+    {
+      reason: 'the original deadline after a short sleep',
+      stop: async () => {
+        vi.setSystemTime(Date.now() + 13000);
+        window.dispatchEvent(new Event('focus'));
+        await vi.advanceTimersByTimeAsync(2000);
+      },
+    },
+    {
+      reason: 'wake after the deadline',
+      stop: () => {
+        vi.setSystemTime(Date.now() + 15001);
+        document.dispatchEvent(new Event('visibilitychange'));
+      },
+    },
   ])('releases the first device request on $reason', async ({ stop }) => {
     expect.assertions(4);
     const started = deferred<void>();
@@ -138,6 +153,47 @@ describe('device sign-in', () => {
     }
     expect(useAuthSettingsStore().user).toBe('second');
     expect(transport).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    {
+      event: 'pageshow',
+      expire: () => {
+        vi.setSystemTime(Date.now() + 1);
+        window.dispatchEvent(new Event('pageshow'));
+      },
+    },
+    { event: 'focus', expire: () => vi.advanceTimersByTimeAsync(1) },
+  ])('#507 stops polling at the original deadline after $event', async ({ event, expire }) => {
+    expect.assertions(5);
+    const started = deferred<void>();
+    const gate = deferred<Response>();
+    const shown = deferred<void>();
+    const controller = new AbortController();
+    transport.mockResolvedValueOnce(Response.json(device)).mockImplementationOnce(() => {
+      started.resolve();
+      return gate.promise;
+    });
+    const waiting = Promise.allSettled([TraktService.loginDevice(controller.signal, () => shown.resolve())]);
+    try {
+      await shown.promise;
+      await vi.advanceTimersByTimeAsync(2000);
+      await started.promise;
+      const signal = transport.mock.calls[1][1]?.signal;
+      vi.setSystemTime(Date.now() + 26000);
+      window.dispatchEvent(new Event(event));
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(signal?.aborted).toBeFalsy();
+      await expire();
+      expect(signal?.aborted).toBeTruthy();
+      await expect(waiting).resolves.toMatchObject([{ status: 'rejected' }]);
+    } finally {
+      controller.abort();
+      gate.resolve(approval());
+      await waiting;
+    }
+    expect(transport).toHaveBeenCalledTimes(2);
+    expect(useAuthSettingsStore().user).toBe(account);
   });
 
   it('never sends a second poll while the previous reply is pending', async () => {
