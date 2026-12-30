@@ -19,6 +19,10 @@
     "message": "The app couldn’t finish loading. Try again to reopen this page.",
     "description": "Shown for other startup errors"
   },
+  "common__startup__route": {
+    "message": "This view couldn’t load. Check your connection and try again. If it still fails, finish any edits, then close all Side Trakt tabs and reopen the app.",
+    "description": "Recovery when the browser cannot load a route or panel"
+  },
   "common__startup__retry": {
     "message": "Try again",
     "description": "Reload the current page and retry initialization"

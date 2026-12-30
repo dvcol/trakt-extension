@@ -111,6 +111,7 @@
         <footer id="app-skeleton-footer"></footer>
       </div>
     </wc-trakt-extension>
+    <button id="retry-shell" type="button" hidden>Side Trakt couldn’t load. Check your connection and try again.</button>
     <script type="module" src="./views/options/main.ts"></script>
   </body>
 </html>
@@ -133,6 +134,18 @@
     display: flex;
     flex: 1 1 auto;
     flex-direction: column;
+  }
+
+  #retry-shell {
+    position: fixed;
+    right: 1rem;
+    bottom: calc(1rem + env(safe-area-inset-bottom));
+    left: 1rem;
+    z-index: 3000;
+    max-width: 32rem;
+    margin: auto;
+    padding: 1rem;
+    cursor: pointer;
   }
 
   #app-skeleton-container {

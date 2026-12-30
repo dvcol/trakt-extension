@@ -5,6 +5,7 @@ import { createApp, effectScope, h, KeepAlive, ref } from 'vue';
 import { createRouter, type RouterOptions } from './create-router';
 import { loginDestination, rememberLogin, routeKey } from './launch';
 
+import RouteRecovery from '~/components/container/RouteRecovery.vue';
 import LoginComponent from '~/components/views/login/LoginComponent.vue';
 import { RouterStorageKey } from '~/models/router.model';
 import { useRouterStore } from '~/stores/router.store';
@@ -71,11 +72,12 @@ function launch(url = '/#/', options: RouterOptions = {}) {
   setActivePinia(pinia);
   const router = scope.run(() => createRouter({ baseUrl: '/', ...options, signal: startup.signal }))!;
   const root = document.createElement('div');
-  const app = createApp(() =>
+  const app = createApp(() => [
     h(KeepAlive, null, {
       default: () => (router.currentRoute.value.name === 'login' ? h(LoginComponent) : null),
     }),
-  );
+    h(RouteRecovery),
+  ]);
   function stop() {
     if (!stops.delete(stop)) return;
     startup.abort();
@@ -115,6 +117,116 @@ describe('launch destinations', () => {
     vi.useRealTimers();
     localStorage.clear();
     sessionStorage.clear();
+  });
+
+  it.each([
+    {
+      target: '/search?search=North&refresh=true&code=unused',
+      safe: '/search?search=North',
+      error: new TypeError('Failed to fetch dynamically imported module: /old.js'),
+    },
+    { target: '/history/movie/42', safe: '/history/movie/42', error: new TypeError('Importing a module script failed.') },
+    { target: '/calendar?day=1&state=unused', safe: '/calendar?day=1', error: new TypeError('error loading dynamically imported module: /old.js') },
+    { target: '/search', safe: '/search', error: new Error('Unable to preload CSS for /old.css') },
+  ])('#252 offers only the safe destination after repeated import failures on $target', async ({ target, safe, error }) => {
+    expect.assertions(7);
+    const app = launch('/#/history', { view: { web: true } });
+    await settle(app);
+    const fail = app.router.beforeResolve(() => {
+      throw error;
+    });
+    await expect(app.router.push(target)).rejects.toBe(error);
+    expect(app.store.retryRoute).toBe(safe);
+    expect(app.router.currentRoute.value.fullPath).toBe('/history');
+    await expect(app.router.push(safe)).rejects.toBe(error);
+    expect(app.store.retryRoute).toBe(safe);
+    fail();
+    await app.router.push(safe);
+    expect(app.router.currentRoute.value.fullPath).toBe(safe);
+    expect(app.store.retryRoute).toBeUndefined();
+  });
+
+  it('#252 retries an initial lazy route without another session or callback', async () => {
+    expect.assertions(7);
+    const error = new TypeError('Failed to fetch dynamically imported module: /search.js');
+    const app = launch('/#/search?search=North&state=discard', { view: { web: true } });
+    const pass = app.router.beforeResolve(() => {
+      throw error;
+    });
+    await expect(app.router.isReady()).rejects.toBe(error);
+    expect(app.store.retryRoute).toBe('/search?search=North');
+    const retry = app.root.querySelector<HTMLAnchorElement>('[role="alert"] a');
+    expect(retry?.textContent).toContain('Try again');
+    pass();
+    retry?.click();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(app.root.querySelector('[role="alert"]')).toBeNull();
+    expect(app.router.currentRoute.value.name).toBe('search');
+    expect(app.store.retryRoute).toBeUndefined();
+    expect(approve).not.toHaveBeenCalled();
+  });
+
+  it('#252 falls back to the default tab when a missing panel has invalid parameters', async () => {
+    expect.assertions(2);
+    const error = new TypeError('Importing a module script failed.');
+    const app = launch('/#/history/movie/0', { view: { web: true } });
+    app.router.beforeResolve(() => {
+      throw error;
+    });
+    await expect(app.router.isReady()).rejects.toBe(error);
+    expect(app.store.retryRoute).toBe('/calendar');
+  });
+
+  it('#252 keeps a safe panel redirect through a failed login import and retry', async () => {
+    expect.assertions(5);
+    isAuthenticated.value = false;
+    const error = new TypeError('Importing a module script failed.');
+    const app = launch('/#/history/movie/42?refresh=true&state=unused', { view: { web: true } });
+    const pass = app.router.beforeResolve(() => {
+      throw error;
+    });
+    await expect(app.router.isReady()).rejects.toBe(error);
+    expect(app.store.retryRoute).toBe('/login?redirect=/history/movie/42');
+    pass();
+    app.root.querySelector<HTMLAnchorElement>('[role="alert"] a')?.click();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(app.router.currentRoute.value.name).toBe('login');
+    isAuthenticated.value = true;
+    await vi.advanceTimersByTimeAsync(10);
+    expect(app.router.currentRoute.value.fullPath).toBe('/history/movie/42');
+    expect(approve).not.toHaveBeenCalled();
+  });
+
+  it('#252 forgets a failed import when the account changes', async () => {
+    expect.assertions(3);
+    const app = launch('/#/calendar', { view: { web: true } });
+    await settle(app);
+    const error = new TypeError('Importing a module script failed.');
+    app.router.addRoute({
+      name: 'search',
+      path: '/search',
+      component: async () => {
+        throw error;
+      },
+    });
+    await expect(app.router.push('/search?search=North')).rejects.toBe(error);
+    expect(app.store.retryRoute).toBe('/search?search=North');
+    user.value = 'second';
+    expect(app.store.retryRoute).toBeUndefined();
+  });
+
+  it('#252 keeps unrelated errors visible without suggesting a route retry', async () => {
+    expect.assertions(3);
+    const report = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const error = new TypeError('Invalid component state');
+    const app = launch('/#/history', { view: { web: true } });
+    await settle(app);
+    app.router.beforeResolve(() => {
+      throw error;
+    });
+    await expect(app.router.push('/search')).rejects.toBe(error);
+    expect(report).toHaveBeenCalledExactlyOnceWith(error);
+    expect(app.store.retryRoute).toBeUndefined();
   });
 
   it.each([

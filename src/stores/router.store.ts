@@ -36,6 +36,7 @@ export const useRouterStore = defineStore('router', () => {
   const routeParam = ref<Record<string, string> | undefined>(parseQuery(window.location));
   const initialLocation = ref({ ...window.location });
   const lastRoute = ref<SavedRoute>();
+  const retryRoute = ref<string>();
 
   const setRouteParam = (params?: Record<string, string>) => {
     routeParam.value = params;
@@ -88,7 +89,19 @@ export const useRouterStore = defineStore('router', () => {
     baseUrl.value = url;
   };
 
-  return { baseName, setBaseName, baseUrl, setBaseUrl, initialLocation, routeParam, setRouteParam, lastRoute, setLastRoute, restoreLastRoute };
+  return {
+    baseName,
+    setBaseName,
+    baseUrl,
+    setBaseUrl,
+    initialLocation,
+    retryRoute,
+    routeParam,
+    setRouteParam,
+    lastRoute,
+    setLastRoute,
+    restoreLastRoute,
+  };
 });
 
 export const useRouterStoreRefs: () => ReturnType<typeof storeToRefs<ReturnType<typeof useRouterStore>>> = () => storeToRefs(useRouterStore());

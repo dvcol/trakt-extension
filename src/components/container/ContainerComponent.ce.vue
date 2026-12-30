@@ -17,6 +17,7 @@ import { computed, ref } from 'vue';
 import LoadingBarProvider from '~/components/container/LoadingBarProvider.vue';
 import MessageProvider from '~/components/container/MessageProvider.vue';
 import NotificationProvider from '~/components/container/NotificationProvider.vue';
+import RouteRecovery from '~/components/container/RouteRecovery.vue';
 // The recovery screen must work before the locale bundle loads.
 import startupText from '~/i18n/en/common/startup.json';
 import { NavbarService } from '~/services/navbar.service';
@@ -24,10 +25,13 @@ import { useAppStateStoreRefs } from '~/stores/app-state.store';
 import { useWatchingStoreRefs } from '~/stores/data/watching.store';
 import { useExtensionSettingsStoreRefs } from '~/stores/settings/extension.store';
 import { lazyComponent } from '~/utils/lazy.utils';
+import { loadShell } from '~/web/load-shell';
 
 import '~/styles/properties.css';
 
-const AppComponent = lazyComponent(() => import('~/components/AppComponent.vue'));
+const AppComponent = lazyComponent(() =>
+  loadShell(() => import('~/components/AppComponent.vue')),
+);
 
 const isLight = ref(false); // watchPreferLight(); TODO implement light theme
 const theme = computed(() => (isLight.value ? lightTheme : darkTheme));
@@ -82,6 +86,7 @@ const toRgb = (color?: string, alpha?: string) => {
         </NResult>
       </main>
       <AppComponent v-else />
+      <RouteRecovery v-if="!startupFailure" />
 
       <NLoadingBarProvider
         :to="root"
