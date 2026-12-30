@@ -70,6 +70,23 @@ describe('#261 activity snapshots across client versions', () => {
     vi.resetAllMocks();
   });
 
+  it('#471 discards an expired reply before notifying list readers or invalidating caches', async () => {
+    expect.assertions(7);
+    const store = await restore();
+    const held = Promise.withResolvers<unknown>();
+    activity.mockReturnValueOnce(held.promise);
+    const expired = store.fetchActivity();
+    vi.setSystemTime(Date.now() + 20000);
+    held.resolve({ ...previous, movies: { watchlisted_at: after }, account: { settings_at: after } });
+    await expect(expired).rejects.toMatchObject({ name: 'TimeoutError' });
+    expect(store.activity.first).toStrictEqual(previous);
+    expect(store.listChanges).toBeUndefined();
+    expect(evict.watchlist).not.toHaveBeenCalled();
+    expect(evict.calendar).not.toHaveBeenCalled();
+    expect(fetchSettings).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+  });
+
   it('updates and saves one profile when a legacy group disappears and a watch appears', async () => {
     expect.assertions(7);
     const store = await restore();

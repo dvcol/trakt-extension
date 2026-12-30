@@ -13,7 +13,7 @@ type PollOptions<T> = {
   interval: Ref<number>;
   restore: (signal: AbortSignal) => Promise<void>;
   profile?: (account: string) => AbortSignal | undefined;
-  read: (account: string, signal: AbortSignal) => Promise<T>;
+  read: (request: { account: string; signal: AbortSignal; assertCurrent: () => void }) => Promise<T>;
   apply: (data: T, account: string) => void | Promise<void>;
   reset?: () => void;
   cleanup?: () => void;
@@ -30,6 +30,8 @@ export function useSessionPoll<T>(options: PollOptions<T>) {
   let lifetime = new AbortController();
   let active: { task: Promise<void>; controller: AbortController; retryOnFailure?: boolean } | undefined;
   let failed = false;
+  let lastReadAt: number | undefined;
+  const pastDeadline = () => lastReadAt !== undefined && Date.now() - lastReadAt >= pollTimeout;
   const connection = createConnectionStatus();
 
   function cancelRead() {
@@ -50,10 +52,26 @@ export function useSessionPoll<T>(options: PollOptions<T>) {
     profile?.addEventListener('abort', retire, { once: true });
     const { signal } = controller;
     const release = watch([user, isAuthenticated], cancelRead, { flush: 'sync' });
+    /** Refuse late responses even if the browser delivers them before its suspended timer. */
+    const read = () => {
+      lastReadAt = Date.now();
+      return readWithDeadline(
+        async request => {
+          const assertCurrent = () => {
+            request.throwIfAborted();
+            if (pastDeadline()) throw new DOMException('Poll expired', 'TimeoutError');
+          };
+          const result = await options.read({ account: owner, signal: request, assertCurrent });
+          assertCurrent();
+          return result;
+        },
+        signal,
+        pollTimeout,
+      );
+    };
     const task = async () => {
       loading.value = true;
       try {
-        const read = () => readWithDeadline(request => options.read(owner, request), signal, pollTimeout);
         let data: T;
         try {
           data = await read();
@@ -66,6 +84,7 @@ export function useSessionPoll<T>(options: PollOptions<T>) {
         return options.apply(data, owner);
       } catch (error) {
         if (signal.aborted) return;
+        if (pastDeadline()) lastReadAt = undefined;
         failed = true;
         throw error;
       } finally {
@@ -89,6 +108,8 @@ export function useSessionPoll<T>(options: PollOptions<T>) {
 
   function update() {
     if (!connection.online || document.hidden || lifetime.signal.aborted || !isAuthenticated.value) return;
+    // The browser may resume a scheduled tick before delivering the old timeout.
+    if (active && pastDeadline()) cancelRead();
     refresh().catch(() => Logger.warn(`Unable to update ${options.label}`));
   }
 
@@ -105,11 +126,13 @@ export function useSessionPoll<T>(options: PollOptions<T>) {
       if (options.interval.value > 0) interval = setInterval(update, options.interval.value);
       if (reason === 'resume' || options.interval.value > 0 || (reason === 'start' && options.initialWhenDisabled)) update();
     }
-    // Focus and page restoration can follow visibility and connectivity in either order.
+    /** Timers can freeze without a visibility or network transition. Catch up only when due. */
     function resume() {
       if (document.hidden) return;
       const previous = connection.online;
-      if (suspended || connection.recheck() !== previous) reconcile();
+      const delay = options.interval.value;
+      const overdue = delay > 0 && (lastReadAt === undefined || Date.now() - lastReadAt >= delay || (active && pastDeadline()));
+      if (suspended || connection.recheck() !== previous || overdue) reconcile();
     }
     function disconnect() {
       connection.update(false);
