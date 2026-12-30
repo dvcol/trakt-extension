@@ -98,6 +98,7 @@ export const useReleasesStore = defineStore(ReleasesStoreConstants.Store, () => 
     read: async ({ startDate, endDate }, signal, retry) => {
       const query = { from: startDate, to: endDate, region: region.value?.iso_3166_1, release: [releaseType.value] };
       const entries: CalendarItem[] = [];
+      let receivedRows = 0;
       let total = 1;
       for (let page = 1; page <= total; page += 1) {
         // eslint-disable-next-line no-await-in-loop -- validate each page before requesting its successor
@@ -109,8 +110,11 @@ export const useReleasesStore = defineStore(ReleasesStoreConstants.Store, () => 
         if (!count && (page !== 1 || payload.data.length)) throw new Error('Unexpected nonempty releases');
         if (page > 1 && total !== count) throw new Error('Release pagination changed');
         total = count;
+        receivedRows += payload.data.length;
         entries.push(...parseData({ payload, startDate, endDate }));
       }
+      // A later page may still contain valid releases for this interval.
+      if (receivedRows && !entries.length) throw new TypeError('No valid movie releases');
       return entries;
     },
   });
