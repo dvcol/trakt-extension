@@ -7,7 +7,9 @@ import { useHistoryStore } from './history.store';
 import { useWatchingStore } from './watching.store';
 
 import HistoryComponent from '~/components/views/history/HistoryComponent.vue';
+import labels from '~/i18n/en/history/history.json';
 import { deferred, MOVIE } from '~/regression/fixtures';
+import { SnapshotInvalidated } from '~/services/trakt/profile-snapshots';
 import { storage } from '~/utils/browser/browser-storage.utils';
 
 const { history, notify } = vi.hoisted(() => ({ history: vi.fn(), notify: vi.fn() }));
@@ -30,7 +32,9 @@ vi.mock('~/stores/app-state.store', () => ({
 vi.mock('~/stores/settings/extension.store', () => ({ useExtensionSettingsStore: () => ({ getImageSettings: () => ({}) }) }));
 vi.mock('~/settings/external.links', () => ({ ResolveExternalLinks: { search: () => '' } }));
 vi.mock('~/stores/settings/links.store', () => ({ useLinksStore: () => ({ getLinks: () => [], getAlias: () => '' }) }));
-vi.mock('~/utils/i18n.utils', () => ({ useI18n: () => () => 'label' }));
+vi.mock('~/utils/i18n.utils', () => ({
+  useI18n: () => (key: string) => Object.entries(labels).find(([name]) => name === `history__${key}`)?.[1].message ?? 'label',
+}));
 vi.mock('~/services/router.service', () => ({}));
 
 function result(id: number, page = 1) {
@@ -62,6 +66,129 @@ describe('#230 History read ownership', () => {
     localStorage.clear();
     vi.useRealTimers();
     vi.resetAllMocks();
+  });
+
+  it.each([
+    { reason: 'service outage', fail: () => history.mockRejectedValueOnce(new Error('503')) },
+    { reason: 'duplicate play', fail: () => history.mockResolvedValueOnce({ ...result(2), data: [...result(2).data, ...result(2).data] }) },
+  ])('keeps a retry after a $reason until a confirmed empty page arrives', async ({ fail }) => {
+    expect.assertions(7);
+    fail();
+    const wrapper = mount(HistoryComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(wrapper.get('[role=alert]').text()).toContain('Couldn’t load History.');
+      expect(wrapper.findComponent({ name: 'HistoryList' }).exists()).toBeFalsy();
+      const retry = wrapper.get('button');
+      expect(retry.text()).toBe('Try again');
+      const pending = deferred<{ data: never[] }>();
+      history.mockReturnValueOnce(pending.promise);
+      await retry.trigger('click');
+      await retry.trigger('click');
+      await vi.advanceTimersByTimeAsync(400);
+      expect(history).toHaveBeenCalledTimes(2);
+      expect(wrapper.get('[role=status]').text()).toContain('Retrying History');
+      pending.resolve({ data: [] });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(wrapper.find('[role=alert], [role=status]').exists()).toBeFalsy();
+      expect(wrapper.findComponent({ name: 'HistoryList' }).exists()).toBeTruthy();
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('retries the failed page from History without losing the previous plays or enabling removal early', async () => {
+    expect.assertions(9);
+    const store = useHistoryStore();
+    const wrapper = mount(HistoryComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      history.mockRejectedValueOnce(new Error('offline'));
+      await store.refreshHistory({ page: 2 });
+      expect(wrapper.get('[role=alert]').text()).toContain('History may be incomplete.');
+      expect(ids()).toStrictEqual([2]);
+      expect(store.canRemoveViewing).toBeFalsy();
+      const list = wrapper.getComponent({ name: 'HistoryList' });
+      list.vm.$emit('onScrollBottom', { scrollTo: vi.fn() });
+      list.vm.$emit('onloadMore');
+      await nextTick();
+      expect(history).toHaveBeenCalledTimes(2);
+      const pending = hold();
+      await wrapper.get('button').trigger('click');
+      await vi.advanceTimersByTimeAsync(400);
+      expect(history.mock.calls[2][0]).toStrictEqual(history.mock.calls[1][0]);
+      expect(history.mock.calls[2][1]).toBeTruthy();
+      expect(store.filteredHistory.map(row => row.id)).toStrictEqual([2]);
+      pending.resolve(result(3, 2));
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ids()).toStrictEqual([2, 3]);
+      expect(store.canRemoveViewing).toBeTruthy();
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('lets the viewer retry an invalidated first page without publishing the obsolete result', async () => {
+    expect.assertions(5);
+    const pending = hold();
+    const wrapper = mount(HistoryComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      pending.reject(new SnapshotInvalidated());
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ids()).toStrictEqual([]);
+      expect(wrapper.get('[role=alert]').text()).toContain('Couldn’t load History.');
+      expect(notify).not.toHaveBeenCalled();
+      await wrapper.get('button').trigger('click');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(history.mock.calls[1][1]).toBeTruthy();
+      expect(ids()).toStrictEqual([2]);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('retries the incomplete page on reactivation even if the filter hides every confirmed row', async () => {
+    expect.assertions(5);
+    const shown = ref(true);
+    const store = useHistoryStore();
+    const wrapper = mount({ setup: () => () => h(KeepAlive, null, { default: () => (shown.value ? h(HistoryComponent) : h('div')) }) });
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      history.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(result(3, 2));
+      await store.refreshHistory({ page: 2 });
+      store.searchHistory = 'not in the results';
+      await nextTick();
+      expect(wrapper.get('[role=alert]').text()).toContain('History may be incomplete.');
+      shown.value = false;
+      await nextTick();
+      shown.value = true;
+      await vi.advanceTimersByTimeAsync(1);
+      expect(history.mock.calls[2][0]).toStrictEqual(history.mock.calls[1][0]);
+      expect(ids()).toStrictEqual([2, 3]);
+      expect(wrapper.find('[role=alert]').exists()).toBeFalsy();
+      expect(store.canRemoveViewing).toBeTruthy();
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('drops the failed page when the viewer picks another range', async () => {
+    expect.assertions(4);
+    history.mockRejectedValueOnce(new Error('offline'));
+    const wrapper = mount(HistoryComponent);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      expect(wrapper.find('[role=alert]').exists()).toBeTruthy();
+      await useHistoryStore().setHistoryRange(dates);
+      await nextTick();
+      window.dispatchEvent(new Event('online'));
+      expect(wrapper.find('[role=alert]').exists()).toBeFalsy();
+      expect(history).toHaveBeenCalledTimes(2);
+      expect(ids()).toStrictEqual([2]);
+    } finally {
+      wrapper.unmount();
+    }
   });
 
   it('retries the failed append only, keeping earlier rows and the selected dates', async () => {
