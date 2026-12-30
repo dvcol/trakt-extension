@@ -1,13 +1,5 @@
 <script lang="ts" setup>
-import {
-  computed,
-  onActivated,
-  onBeforeMount,
-  onDeactivated,
-  onMounted,
-  ref,
-  watch,
-} from 'vue';
+import { computed, onMounted, watch } from 'vue';
 
 import FloatingButton from '~/components/common/buttons/FloatingButton.vue';
 import { useBackToTop } from '~/components/common/buttons/use-back-to-top';
@@ -25,6 +17,7 @@ import { type AnyList, type AnyListDateTypes, isListItemType } from '~/models/li
 
 import { Route } from '~/models/router.model';
 import { useAppStateStoreRefs } from '~/stores/app-state.store';
+import { usePageActivation } from '~/stores/composable/use-page-notice';
 import { useActivityStore } from '~/stores/data/activity.store';
 import {
   anyListDateGetter,
@@ -53,6 +46,7 @@ const {
   listLoading,
   listFailure,
   pageSize,
+  viewActive: active,
   belowThreshold,
   searchList,
 } = useListStoreRefs();
@@ -63,21 +57,11 @@ const { scrolled, listRef, onClick } = useBackToTop();
 const { onItemClick } = usePanelItem();
 
 const { user, isAuthenticated } = useAuthSettingsStoreRefs();
-const active = ref(false);
 const reload = () => {
   if (!active.value || !isAuthenticated.value) return;
   return listFailure.value ? retryList() : refreshList();
 };
-const activate = () => {
-  if (active.value) return;
-  active.value = true;
-  return reload();
-};
-onBeforeMount(activate);
-onActivated(activate);
-onDeactivated(() => {
-  active.value = false;
-});
+usePageActivation(active, reload);
 // The store resets synchronously, including when a user signs out and back in during one tick.
 watch(() => [user.value, isAuthenticated.value], reload);
 

@@ -252,7 +252,7 @@ describe('calendar windows', () => {
   });
 
   it.each(['regions', 'page'])('offers a Releases retry after an unavailable %s response', async failure => {
-    expect.assertions(6);
+    expect.assertions(7);
     const store = useReleasesStore();
     const request = failure === 'regions' ? regions : releases;
     request.mockRejectedValueOnce(new Error('offline'));
@@ -260,6 +260,7 @@ describe('calendar windows', () => {
     try {
       await vi.advanceTimersByTimeAsync(4000);
       expect(wrapper.get('[role="alert"]').text()).toContain('Couldn’t load these dates.');
+      expect(notify).not.toHaveBeenCalled();
       expect(wrapper.findComponent({ name: 'ListSurface' }).exists()).toBeFalsy();
       await wrapper.get('button').trigger('click');
       await vi.advanceTimersByTimeAsync(1);
@@ -1117,7 +1118,7 @@ describe('calendar windows', () => {
   });
 
   it.each(['onScrollTop', 'onScrollBottom'])('reports a slow failed %s once and never moves until a successful retry', async event => {
-    expect.assertions(5);
+    expect.assertions(6);
     const store = useCalendarStore();
     const wrapper = mount(CalendarComponent);
     try {
@@ -1132,7 +1133,8 @@ describe('calendar windows', () => {
       await vi.advanceTimersByTimeAsync(400);
       held.reject(new Error('offline'));
       await vi.advanceTimersByTimeAsync(2000);
-      expect(notify).toHaveBeenCalledTimes(1);
+      expect(wrapper.findAll('[role=alert]')).toHaveLength(1);
+      expect(notify).not.toHaveBeenCalled();
       expect(store.calendar).toBe(before);
       expect(scrollTo).not.toHaveBeenCalled();
       surface.vm.$emit(event);
@@ -1290,6 +1292,19 @@ describe('calendar windows', () => {
     expect(store.releases).toBe(before);
     expect(store.releases).toHaveLength(28);
     expect(releases).toHaveBeenCalledTimes(2);
+  });
+
+  it('#461 reports a failed region picker refresh when the saved region still works', async () => {
+    expect.assertions(4);
+    const store = useReleasesStore();
+    await store.restoreState();
+    const error = new Error('offline');
+    regions.mockRejectedValueOnce(error);
+    await Promise.all([store.fetchRegions(), store.fetchReleases()]);
+    expect(notify).toHaveBeenCalledExactlyOnceWith('Failed to fetch regions', error);
+    expect(store.failed).toBeUndefined();
+    expect(store.region).toBe('FR');
+    expect(store.releases).toHaveLength(14);
   });
 
   it('bounds region discovery and recovers without a saved selection', async () => {

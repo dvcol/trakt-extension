@@ -3,6 +3,10 @@
     "message": "Couldn’t load the list.",
     "description": "A list read failed with no entries visible"
   },
+  "list__membership_failed": {
+    "message": "Couldn’t check list membership.",
+    "description": "A background lookup failed while checking which lists contain an item"
+  },
   "list__changed": {
     "message": "The list changed. Retry to reload it from the first page.",
     "description": "The next page no longer matches the entries already displayed"

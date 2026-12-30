@@ -35,7 +35,7 @@ vi.mock('~/services/trakt.service', () => ({
 }));
 vi.mock('~/services/logger.service', () => ({ Logger: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('~/services/error.service', () => ({ ErrorService: { registerDictionary: vi.fn() } }));
-vi.mock('~/services/notification.service', () => ({ NotificationService: { error: failure, message: { success, warning } } }));
+vi.mock('~/services/notification.service', () => ({ NotificationService: { error: failure, message: { success, warning, error: failure } } }));
 vi.mock('~/stores/settings/auth.store', () => ({ useAuthSettingsStoreRefs: () => ({ isAuthenticated: signedIn, user }) }));
 vi.mock('~/stores/data/activity.store', () => ({ useActivityStore: () => ({ evicted: {} }) }));
 vi.mock('~/stores/data/lists.store', () => ({ useListsStoreRefs: () => ({ activeList: ref(DefaultLists.Watchlist) }) }));

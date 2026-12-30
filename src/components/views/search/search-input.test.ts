@@ -116,13 +116,14 @@ describe('search toolbar', () => {
   });
 
   it('#270 permits a deliberate retry for the same title after a failure', async () => {
-    expect.assertions(5);
+    expect.assertions(6);
     search.mockRejectedValueOnce(new Error('offline'));
     await view.input().setValue('Moonrise');
     await view.enter();
     await vi.advanceTimersByTimeAsync(1200);
     expect(search).toHaveBeenCalledTimes(1);
-    expect(notify).toHaveBeenCalledTimes(1);
+    expect(store.failed).toBeTruthy();
+    expect(notify).not.toHaveBeenCalled();
     await view.enter();
     await vi.advanceTimersByTimeAsync(1200);
     expect(search).toHaveBeenCalledTimes(2);
@@ -299,7 +300,7 @@ describe('search toolbar', () => {
     expect(store.history.size).toBe(0);
   });
   it('#270 treats automatic key repeats as part of the original Enter press', async () => {
-    expect.assertions(3);
+    expect.assertions(4);
     search.mockRejectedValue(new Error('offline'));
     await view.input().setValue('Moonrise');
     await view.enter();
@@ -309,7 +310,8 @@ describe('search toolbar', () => {
     await view.input().trigger('keydown', { key: 'Enter', repeat: true, cancelable: true });
     await vi.advanceTimersByTimeAsync(1200);
     expect(search).toHaveBeenCalledTimes(1);
-    expect(notify).toHaveBeenCalledTimes(1);
+    expect(store.failed).toBeTruthy();
+    expect(notify).not.toHaveBeenCalled();
     await view.enter();
     expect(search).toHaveBeenCalledTimes(2);
   });

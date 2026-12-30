@@ -190,7 +190,8 @@ export const useReleasesStore = defineStore(ReleasesStoreConstants.Store, () => 
         if (lifetime.signal.aborted) return;
         retryRegions = true;
         Logger.error('Failed to fetch regions');
-        NotificationService.error('Failed to fetch regions', error);
+        // A required lookup already has a retry in the view. A picker refresh can fail independently.
+        if (!regionRequest.value) NotificationService.error('Failed to fetch regions', error);
       })
       .finally(() => {
         regionLoading.value = false;

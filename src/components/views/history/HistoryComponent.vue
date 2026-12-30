@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { computed, onActivated, onBeforeMount, onDeactivated, ref, watch } from 'vue';
+import { computed, watch } from 'vue';
 
 import FloatingButton from '~/components/common/buttons/FloatingButton.vue';
 import { useBackToTop } from '~/components/common/buttons/use-back-to-top';
@@ -15,6 +15,7 @@ import { usePanelItem } from '~/components/common/panel/use-panel-item';
 import { isListItemType } from '~/models/list.model';
 import { Route } from '~/models/router.model';
 import { useAppStateStoreRefs } from '~/stores/app-state.store';
+import { usePageActivation } from '~/stores/composable/use-page-notice';
 import { usePlaybackRefresh } from '~/stores/composable/use-playback-refresh';
 import { useActivityStore } from '~/stores/data/activity.store';
 import { useHistoryStore, useHistoryStoreRefs } from '~/stores/data/history.store';
@@ -31,6 +32,7 @@ const {
   loading,
   failed,
   pageSize,
+  viewActive: active,
   belowThreshold,
   searchHistory,
 } = useHistoryStoreRefs();
@@ -39,21 +41,11 @@ const { refreshHistory, retryHistory } = useHistoryStore();
 const i18n = useI18n('history');
 
 const { user, isAuthenticated } = useAuthSettingsStoreRefs();
-const active = ref(false);
 const reload = () => {
   if (!active.value || !isAuthenticated.value) return;
   return failed.value ? retryHistory() : refreshHistory();
 };
-const activate = () => {
-  if (active.value) return;
-  active.value = true;
-  return reload();
-};
-onBeforeMount(activate);
-onActivated(activate);
-onDeactivated(() => {
-  active.value = false;
-});
+usePageActivation(active, reload);
 watch([user, isAuthenticated], reload, { flush: 'sync' });
 
 const list = useListScroll(filteredHistory, 'watched_at');

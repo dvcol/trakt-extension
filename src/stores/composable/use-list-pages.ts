@@ -12,8 +12,10 @@ import { NotificationService } from '~/services/notification.service';
 import { SnapshotInvalidated, SnapshotValidationError } from '~/services/trakt/profile-snapshots';
 import { isPrivateUserDenial } from '~/services/trakt/session-read';
 import { TraktService } from '~/services/trakt.service';
+import { usePageNotice } from '~/stores/composable/use-page-notice';
 import { useActivityStore } from '~/stores/data/activity.store';
 import { useAuthSettingsStoreRefs } from '~/stores/settings/auth.store';
+import { useI18n } from '~/utils/i18n.utils';
 import { readWithDeadline } from '~/utils/read-deadline';
 import { ErrorCount, type ErrorDictionary } from '~/utils/retry.utils';
 import { useLoadingPlaceholder } from '~/utils/store.utils';
@@ -65,6 +67,7 @@ function fetchPage({ list, page, limit, force }: PageRequest, signal: AbortSigna
 /** Keep the visible page independent from membership lookups in details panels. */
 export function useListPages({ activeList, pageSize, record, denied, memberships }: ListSource) {
   const { user, isAuthenticated } = useAuthSettingsStoreRefs();
+  const i18n = useI18n('list');
   const activity = useActivityStore();
   const { evicted } = activity;
   const rows = ref<PersonalListItem[]>([]);
@@ -74,6 +77,7 @@ export function useListPages({ activeList, pageSize, record, denied, memberships
   const showingPlaceholders = ref(false);
   const visible = computed(() => (showingPlaceholders.value ? [...rows.value, ...placeholders.value] : rows.value));
   const failure = shallowRef<{ page: number; changed: boolean }>();
+  const { viewActive, report } = usePageNotice(failure);
   const errors = reactive<Partial<Record<ListTypes, ErrorDictionary>>>({});
   ErrorService.registerDictionary('list', errors);
   const pending = shallowReactive(new Map<string, Pending>());
@@ -185,12 +189,14 @@ export function useListPages({ activeList, pageSize, record, denied, memberships
       if (controller.signal.aborted) return request.replacement ?? false;
       const response = error instanceof Error && 'response' in error ? error.response : undefined;
       const deniedAccess = response instanceof Response && (isPrivateUserDenial(response) || [403, 404].includes(response.status));
+      // A panel can discover lost access to the selected list. Forgetting it also installs a retry.
+      let hasRetry = current();
       if (list.type === ListType.Collaboration && deniedAccess) {
+        hasRetry = selection?.identity === request.identity;
         forget(list);
         denied(list);
-      }
-      // A stale prefix cannot be joined to a new page. Network failures can resume where they stopped.
-      if (current()) {
+      } else if (hasRetry) {
+        // A stale prefix cannot be joined to a new page. Network failures can resume where they stopped.
         const restart = error instanceof SnapshotInvalidated || error instanceof SnapshotValidationError;
         if (restart) cancelReads(request.identity, request);
         failure.value = { page, changed: restart && page > 1 };
@@ -198,7 +204,8 @@ export function useListPages({ activeList, pageSize, record, denied, memberships
       const dictionary = errors[list.type] ?? {};
       dictionary[key] = ErrorCount.fromDictionary(dictionary, key, error);
       errors[list.type] = dictionary;
-      NotificationService.error(`Failed to fetch list '${list.name}'`, error);
+      if (hasRetry) report(i18n('load'));
+      else NotificationService.error(i18n('membership_failed'), error);
       throw error;
     } finally {
       if (pending.get(key)?.request === request) pending.delete(key);
@@ -369,6 +376,7 @@ export function useListPages({ activeList, pageSize, record, denied, memberships
     pagination,
     placeholders,
     failure,
+    viewActive,
     loading,
     isListLoading,
     readingType,

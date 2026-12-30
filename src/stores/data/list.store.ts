@@ -185,6 +185,7 @@ export const useListStore = defineStore(ListStoreConstants.Store, () => {
   return {
     listLoading: pages.loading,
     listFailure: pages.failure,
+    viewActive: pages.viewActive,
     retryList: pages.retryList,
     listItems: pages.rows,
     pagination: pages.pagination,
