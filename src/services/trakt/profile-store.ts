@@ -1,6 +1,6 @@
 import { authKey, authPrefix, changeAuth } from './grant-store';
 
-import { checkProfile } from './profile-cache';
+import { checkProfileRead } from './profile-cache';
 
 import type { SettingsAuth, UserSetting } from '~/models/trakt-service.model';
 
@@ -89,7 +89,7 @@ type ProfileWrite = {
   account: string;
   profile: UserSetting;
   current?: Current;
-  refresh?: { signal: AbortSignal; auth: SettingsAuth };
+  refresh?: { signal: AbortSignal; auth: SettingsAuth; requestId: string };
 };
 
 /** Bound only the wait for the profile lock. A commit must hold selection until it finishes or rolls back. */
@@ -118,11 +118,11 @@ function writeProfile({ account, profile, current, refresh }: ProfileWrite, comm
   const key = profileKey(account);
   const save = async () => {
     const previous = await storage.sync.get<UserSetting>(key);
-    if (refresh) await checkProfile({ account, ...refresh }, { requireSaved: true });
+    if (refresh) await checkProfileRead({ account, ...refresh });
     checkCurrent(current);
     await storage.sync.set(key, profile);
     try {
-      if (refresh) await checkProfile({ account, ...refresh }, { requireSaved: true });
+      if (refresh) await checkProfileRead({ account, ...refresh });
       checkCurrent(current);
       return await commit?.();
     } catch (error) {

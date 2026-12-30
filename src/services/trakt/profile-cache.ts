@@ -134,6 +134,42 @@ export async function checkProfile(owner: Owner, { requireSaved = false } = {}) 
   if (requireSaved && state !== 'owned') throw new ProfileChanged();
 }
 
+/** Keep refresh ordering through quota eviction, but clear it with the account on logout. */
+function profileReadKey(account: string) {
+  return `${cachePrefix('trakt', account)}:meta:profile-read`;
+}
+
+/** Only serialize reservations. A delayed browser write must never hold the login or logout lock. */
+export function reserveProfileRead(owner: Owner, signal: AbortSignal) {
+  const key = profileReadKey(owner.account);
+  return withStorageLock(
+    key,
+    async () => {
+      await checkProfile(owner, { requireSaved: true });
+      checkActive(signal);
+      const requestId = crypto.randomUUID();
+      await storage.local.set(key, requestId);
+      try {
+        await checkProfile(owner, { requireSaved: true });
+        checkActive(signal);
+        return requestId;
+      } catch (error) {
+        // Another view can finish sign-out while this write is stalled.
+        await storage.local.remove(key);
+        throw error;
+      }
+    },
+    signal,
+  );
+}
+
+/** Another view may begin a refresh while this one is saving. Check on both sides of the write. */
+export async function checkProfileRead(owner: Owner & { requestId: string }) {
+  await checkProfile(owner, { requireSaved: true });
+  const latest = await readWithDeadline(() => storage.local.get(profileReadKey(owner.account)), owner.signal, CACHE_TIMEOUT);
+  if (latest !== owner.requestId) throw new ProfileChanged();
+}
+
 /** The HTTP client caches a clone. Its caller may still be parsing the original body during a switch. */
 async function readProfile<Result>(owner: Owner, read: () => Promise<Result>) {
   checkActive(owner.signal);
