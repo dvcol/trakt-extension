@@ -1,5 +1,6 @@
 import { CacheRetention } from '@dvcol/common-utils/common/cache';
 import { SimklClient } from '@dvcol/simkl-http-client';
+import { minimalTraktApi } from '@dvcol/trakt-http-client/api/minimal';
 
 import { CalendarCache } from './calendar-cache';
 import { HistoryCache } from './history-cache';
@@ -14,7 +15,6 @@ import type { TraktChromeCacheStore } from '~/utils/cache.utils';
 
 import { simklClientSettings } from '~/settings/simkl.api';
 import { simklUsedApi } from '~/settings/simkl.used.api';
-import { traktUsedApi } from '~/settings/trakt-used.api';
 import { traktClientSettings } from '~/settings/trakt.api';
 
 type ProfileCaches = { trakt: TraktChromeCacheStore<TraktApiResponse>; simkl: TraktChromeCacheStore<SimklApiResponse> };
@@ -39,7 +39,7 @@ export class ProfileClients {
       trakt: profileCache('trakt', this, previous?.trakt.retention ?? CacheRetention.Week),
       simkl: companionCache(this, previous?.simkl.retention ?? CacheRetention.Week),
     };
-    this.trakt = new ProfileTraktClient(this, { ...traktClientSettings, cacheStore: this.caches.trakt }, {}, traktUsedApi);
+    this.trakt = new ProfileTraktClient(this, { ...traktClientSettings, cacheStore: this.caches.trakt }, {}, minimalTraktApi);
     this.simkl = new SimklClient({ ...simklClientSettings, cacheStore: this.caches.simkl }, {}, simklUsedApi);
     this.calendar = new CalendarCache(this);
     this.history = new HistoryCache(this);
