@@ -1,6 +1,10 @@
 import { baseUrl, type DefineComponent, type TraktExtension, type WebComponents } from '@dvcol/trakt-extension';
 
-export function register(extension: TraktExtension, name: WebComponents) {
+import type * as Hosted from '@dvcol/trakt-extension/dist/lib/web/define-component.js';
+
+export function register(hosted: typeof Hosted) {
+  const extension: TraktExtension = hosted;
+  const name: WebComponents = extension.WebComponents.TraktExtension;
   const define: DefineComponent = extension.defineComponent;
   return define({ baseUrl, view: { web: true } }, name);
 }
