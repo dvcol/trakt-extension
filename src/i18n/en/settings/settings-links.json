@@ -219,6 +219,10 @@
     "message": "Failed to import links.",
     "description": "Error message for failed import links"
   },
+  "settings__links__export_links_download": {
+    "message": "Custom links download started.",
+    "description": "Message after the browser receives the custom links file"
+  },
   "settings__links__export_links_success": {
     "message": "Links exported successfully.",
     "description": "Success message for exported links"
