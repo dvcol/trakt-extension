@@ -11,6 +11,7 @@ import { computeNewArray, getTags, useListScroll } from '~/components/common/lis
 import { usePanelItem } from '~/components/common/panel/use-panel-item';
 import MoviePanelDetails from '~/components/views/panel/movie/MoviePanelDetails.vue';
 import SearchComponent from '~/components/views/search/SearchComponent.vue';
+import searchLabels from '~/i18n/en/search/search.json';
 import { FILM } from '~/regression/fixtures';
 import { useBadgeStore } from '~/stores/settings/badge.store';
 import { resolveLinkUrl, useLinksStore } from '~/stores/settings/links.store';
@@ -43,7 +44,9 @@ vi.mock('~/stores/data/calendar.store', () => ({ fetchCalendarData: vi.fn() }));
 vi.mock('~/utils/browser/browser-message.utils', () => ({ sendMessage }));
 vi.mock('~/styles/colors.style', () => ({ BrandColors: { traktDark: '#990000' }, Colors: { white: '#fff' } }));
 vi.mock('~/services/router.service', () => ({}));
-vi.mock('~/utils/i18n.utils', () => ({ useI18n: () => (key: string) => key }));
+vi.mock('~/utils/i18n.utils', () => ({
+  useI18n: (scope: string) => (key: string) => Object.entries(searchLabels).find(([name]) => name === `${scope}__${key}`)?.[1].message ?? key,
+}));
 
 const progress = {
   episodeId: 501,
@@ -237,6 +240,40 @@ describe('episode rows', () => {
       ['Ada', 80],
       ['Pilot', 101],
     ]);
+  });
+
+  it('#453 offers retry after a failed search and shows the empty state only on success', async () => {
+    expect.assertions(10);
+    const store = useSearchStore();
+    store.search = 'north';
+    search.mockRejectedValueOnce(new Error('503'));
+    await expect(store.fetchSearchResults()).rejects.toThrow('503');
+    const router = await routerForList();
+    const view = mount(SearchComponent, { global: { plugins: [pinia, router], stubs: { NVirtualList: true } } });
+    try {
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(view.get('[role="alert"]').text()).toContain('Couldn’t load search results.');
+      expect(view.findComponent({ name: 'ListScroll' }).exists()).toBeFalsy();
+      const held = Promise.withResolvers<{ data: never[] }>();
+      search.mockReturnValueOnce(held.promise);
+      const retry = view.get('button');
+      expect(retry.text()).toBe('Try again');
+      await retry.trigger('click');
+      await retry.trigger('click');
+      await vi.advanceTimersByTimeAsync(500);
+      expect(view.get('[role="status"]').text()).toContain('Retrying search…');
+      expect(search).toHaveBeenCalledTimes(2);
+      held.resolve({ data: [] });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(view.find('[role="alert"]').exists()).toBeFalsy();
+      expect(view.find('[role="status"]').exists()).toBeFalsy();
+      expect(view.findComponent({ name: 'ListEmpty' }).exists()).toBeTruthy();
+      store.search = '';
+      await vi.advanceTimersByTimeAsync(1);
+      expect(view.text()).toContain('Search for a title or a person.');
+    } finally {
+      view.unmount();
+    }
   });
 
   it('#275 reaches a valid second page even when every first-page hit was skipped', async () => {

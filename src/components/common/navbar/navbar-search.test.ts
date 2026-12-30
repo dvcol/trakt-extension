@@ -36,7 +36,7 @@ vi.mock('~/stores/data/lists.store', () => ({
 }));
 vi.mock('~/stores/data/search.store', () => ({
   SupportedSearchType: ['movie'],
-  useSearchStore: () => ({ fetchSearchResults: vi.fn(), addToHistory: vi.fn(), recordBlur: vi.fn() }),
+  useSearchStore: () => ({ refreshSearch: vi.fn(), addToHistory: vi.fn(), recordBlur: vi.fn() }),
   useSearchStoreRefs: () => ({
     search,
     selectionVersion: ref(0),

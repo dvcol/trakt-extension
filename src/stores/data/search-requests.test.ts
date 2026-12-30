@@ -127,6 +127,31 @@ describe('search request ownership', () => {
     expect(search).not.toHaveBeenCalled();
   });
 
+  it('#453 keeps confirmed matches during a failed continuation and retries the same page once', async () => {
+    expect.assertions(9);
+    const store = useSearchStore();
+    store.search = 'Moonrise';
+    await store.fetchSearchResults({ limit: 10 });
+    search.mockRejectedValueOnce(new Error('503'));
+    await expect(store.fetchSearchResults({ page: 2, limit: 10 })).rejects.toThrow('503');
+    const held = Promise.withResolvers<typeof second>();
+    search.mockReturnValueOnce(held.promise);
+    const retry = store.refreshSearch();
+    await expect(store.refreshSearch()).resolves.toBeFalsy();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(store.failed).toBeTruthy();
+    expect(store.searchResults.map(row => row.id)).toStrictEqual([42]);
+    expect(search).toHaveBeenCalledTimes(3);
+    expect(search).toHaveBeenLastCalledWith(
+      expect.objectContaining({ query: 'Moonrise', pagination: { page: 2, limit: 10 } }),
+      expect.any(AbortSignal),
+    );
+    held.resolve(second);
+    await expect(retry).resolves.toBeTruthy();
+    expect(store.searchResults.map(row => row.id)).toStrictEqual([42, 51]);
+    expect(store.failed).toBeFalsy();
+  });
+
   type SearchStore = ReturnType<typeof useSearchStore>;
   it.each([
     {
@@ -192,6 +217,53 @@ describe('search request ownership', () => {
     await expect(store.fetchSearchResults({ page: 2 })).resolves.toBeTruthy();
     expect(store.searchResults.map(row => row.id)).toStrictEqual([42, 51]);
     expect(search).toHaveBeenCalledTimes(3);
+  });
+
+  it('#453 retires a failed page on a filter change and drops a late failure after clearing the query', async () => {
+    expect.assertions(6);
+    const store = useSearchStore();
+    await store.initSearchStore();
+    search.mockRejectedValueOnce(new Error('offline'));
+    store.search = 'Moonrise';
+    await vi.advanceTimersByTimeAsync(1);
+    expect(store.failed).toBeTruthy();
+    const held = Promise.withResolvers<typeof first>();
+    search.mockReturnValueOnce(held.promise);
+    store.types = ['movie'];
+    expect(store.failed).toBeFalsy();
+    expect(store.loading).toBeTruthy();
+    store.search = '';
+    held.reject(new Error('obsolete'));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(store.failed).toBeFalsy();
+    expect(store.loading).toBeFalsy();
+    expect(store.searchResults).toStrictEqual([]);
+  });
+
+  it.each([
+    {
+      change: 'clearing the query',
+      reset: (store: SearchStore) => {
+        store.search = '';
+      },
+    },
+    {
+      change: 'switching accounts',
+      reset: () => {
+        user.value = 'second';
+      },
+    },
+  ])('#453 returns to an idle view after a failed search and $change', async ({ reset }) => {
+    expect.assertions(5);
+    const store = useSearchStore();
+    store.search = 'North';
+    search.mockRejectedValueOnce(new Error('offline'));
+    await expect(store.fetchSearchResults()).rejects.toThrow('offline');
+    expect(store.idle).toBeFalsy();
+    reset(store);
+    expect(store.failed).toBeFalsy();
+    expect(store.idle).toBeTruthy();
+    expect(store.searchResults).toStrictEqual([]);
   });
 
   type Pending = PromiseWithResolvers<typeof first>;
