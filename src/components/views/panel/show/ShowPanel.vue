@@ -228,12 +228,16 @@ const watchedLoading = computed(() => {
   return getShowProgressLoading(showId.value);
 });
 
+const listItem = computed(() => {
+  const id = activeItem.value?.ids?.trakt;
+  if (id === undefined) return;
+  return { type: panelType.value, id };
+});
 const activeLists = computed(() => {
-  const _id = activeItem?.value?.ids?.trakt;
-  const _type = panelType.value;
-  if (_id === undefined || !_type) return;
+  if (!listItem.value) return;
+  const { type, id } = listItem.value;
   return myLists.value
-    ?.filter(list => isItemInList(listKey(list), _type, _id))
+    ?.filter(list => isItemInList(listKey(list), type, id))
     .map(listKey);
 });
 
@@ -525,6 +529,7 @@ onMounted(() => {
       :collection-loading="collectionLoading"
       :active-loading="listLoading"
       :active-lists="activeLists"
+      :list-item="listItem"
       :has-release="!!releaseDate"
       :watching="match === 'current'"
       :watch-conflict="match === 'conflict'"

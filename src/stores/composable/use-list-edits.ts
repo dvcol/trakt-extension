@@ -9,6 +9,7 @@ import {
   type ListTypes,
   type ListEntity,
   type ListItemTypes,
+  type ListTarget,
   type AddOrRemoveListQuery,
 } from '~/models/list.model';
 import { Logger } from '~/services/logger.service';
@@ -19,7 +20,7 @@ import { useI18n } from '~/utils/i18n.utils';
 
 type Source = {
   isAuthenticated: Ref<boolean>;
-  isListUnavailable: (list: ListEntity) => boolean;
+  isListUnavailable: (list: ListEntity, target?: ListTarget) => boolean;
   apply: (edit: ListEdit, result: ListResult) => void;
   reconcile: (list: ListEntity, reason: 'confirmed' | 'unconfirmed' | 'stale') => Promise<void>;
 };
@@ -96,14 +97,19 @@ export function useListEdits({ isAuthenticated, isListUnavailable, apply, reconc
       return;
     }
     const { list, itemType, targets } = edit;
-    let conflict = false;
+    const unavailable = ({ trakt }: { trakt: number }) => isListUnavailable(list, { type: itemType, id: trakt });
+    let conflict: 'list_busy' | 'list_unresolved' | undefined;
     edit.targets = targets.filter(ids => {
+      if (unavailable(ids)) {
+        conflict = 'list_unresolved';
+        return false;
+      }
       const current = pendingEdit({ listType: list.type, listId: listKey(list), itemType, itemId: ids.trakt });
-      if (current && current.remove !== edit.remove) conflict = true;
+      if (current && current.remove !== edit.remove) conflict ??= 'list_busy';
       return !current;
     });
     if (!edit.targets.length) {
-      if (conflict) NotificationService.message.warning(i18n('list_busy'));
+      if (conflict) NotificationService.message.warning(i18n(conflict));
       return;
     }
     const skipped = edit.targets.length !== targets.length;
@@ -111,7 +117,8 @@ export function useListEdits({ isAuthenticated, isListUnavailable, apply, reconc
     try {
       let body: unknown;
       try {
-        body = await submit(edit, () => pending.has(edit) && !edit.stale);
+        // The payload is fixed. Cancel it if a partial reload made any target uncertain during the quota wait.
+        body = await submit(edit, () => pending.has(edit) && !edit.stale && !edit.targets.some(unavailable));
       } catch (error) {
         if (error instanceof ProfileChanged) return;
         if (pending.has(edit)) Logger.warn('Trakt did not confirm the list change');
@@ -125,7 +132,7 @@ export function useListEdits({ isAuthenticated, isListUnavailable, apply, reconc
       const result = listResult(edit, body);
       apply(edit, result);
       const confirmed = result.status === 'confirmed' || result.status === 'present';
-      if (skipped) NotificationService.message.warning(i18n('list_busy'));
+      if (skipped) NotificationService.message.warning(i18n(conflict ?? 'list_busy'));
       if (!skipped || !confirmed) announce(edit, result);
       if (list.type !== ListType.History) await reconcile(list, confirmed ? 'confirmed' : 'unconfirmed');
       if (pending.has(edit)) return skipped && confirmed ? 'partial' : result.status;

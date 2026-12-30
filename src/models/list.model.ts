@@ -88,6 +88,7 @@ export const DefaultListsTypes: ListTypes[] = Object.values(DefaultLists).map(l 
 export const isDefaultList = (list: ListEntity | ListTypes) => DefaultListsTypes.includes(typeof list === 'string' ? list : list.type);
 
 export type ListItemTypes = 'show' | 'season' | 'episode' | 'movie';
+export type ListTarget = { type: ListItemTypes; id: number | string };
 export const isListItemType = (type?: string): type is ListItemTypes => !!type && ['show', 'season', 'episode', 'movie'].includes(type);
 export const canFavorite = (type?: string) => type === 'show' || type === 'movie';
 

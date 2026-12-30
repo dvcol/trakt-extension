@@ -16,7 +16,12 @@ import IconGridEmpty from '~/components/icons/IconGridEmpty.vue';
 import IconListEmpty from '~/components/icons/IconListEmpty.vue';
 import IconPlay from '~/components/icons/IconPlay.vue';
 import IconPlayFilled from '~/components/icons/IconPlayFilled.vue';
-import { type ListEntity, listKey, listLabel } from '~/models/list.model';
+import {
+  type ListEntity,
+  type ListTarget,
+  listKey,
+  listLabel,
+} from '~/models/list.model';
 import { useListStore } from '~/stores/data/list.store';
 import { useListsStore, useListsStoreRefs } from '~/stores/data/lists.store';
 import { useI18n } from '~/utils/i18n.utils';
@@ -36,6 +41,10 @@ const props = defineProps({
   },
   collectedLoading: {
     type: Boolean,
+    required: false,
+  },
+  listItem: {
+    type: Object as PropType<ListTarget>,
     required: false,
   },
   activeLists: {
@@ -113,7 +122,7 @@ const listOptions = computed(() =>
   myLists.value.map(list => ({
     label: listLabel(list) ?? i18n(list.name),
     value: listKey(list),
-    disabled: isListUnavailable(list),
+    disabled: isListUnavailable(list, props.listItem),
     icon: getIcon(list),
   })),
 );

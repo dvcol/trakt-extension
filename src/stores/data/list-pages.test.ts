@@ -1002,6 +1002,52 @@ describe('list reads', () => {
       expect(store.isListUnavailable(Watchlist)).toBeTruthy();
     });
 
+    it.each(['later page', 'complete absence'] as const)('#486 waits for %s before offering an edit', async resolution => {
+      expect.assertions(7);
+      const store = useListStore();
+      const wrapper = mount(ListButtonList, { props: { item: movieRow, list: Watchlist, disableFetch: true } });
+      try {
+        await store.fetchListItems();
+        expect(wrapper.text()).toBe('remove');
+        watchlist.mockResolvedValueOnce(page(20));
+        peer.publish('watchlist');
+        await tick();
+        expect(wrapper.get('button').element.disabled).toBeTruthy();
+        expect(store.isListUnavailable(Watchlist, { type: 'movie', id: 20 })).toBeFalsy();
+        expect(store.isListUnavailable(Watchlist, { type: 'show', id: 17 })).toBeFalsy();
+        const outcomes = {
+          'later page': { result: page(17, 2), query: { page: 2 }, label: 'remove' },
+          'complete absence': { result: { data: [] }, query: { page: 1 }, label: 'Watchlist' },
+        };
+        const expected = outcomes[resolution];
+        watchlist.mockResolvedValueOnce(expected.result);
+        await store.fetchListItems(expected.query);
+        await tick();
+        expect(wrapper.get('button').element.disabled).toBeFalsy();
+        expect(wrapper.text()).toBe(expected.label);
+        expect(watchlist).toHaveBeenCalledTimes(3);
+      } finally {
+        wrapper.unmount();
+      }
+    });
+
+    it('#486 stops offering edits again if a later page is lost on a partial reload', async () => {
+      expect.assertions(5);
+      const store = useListStore();
+      await store.fetchListItems();
+      watchlist.mockResolvedValueOnce(page(20)).mockResolvedValueOnce(page(17, 2)).mockResolvedValueOnce(page(20));
+      peer.publish('watchlist');
+      await tick();
+      const target = { type: 'movie', id: '17' } as const;
+      expect(store.isListUnavailable(Watchlist, target)).toBeTruthy();
+      await store.fetchListItems({ page: 2 });
+      expect(store.isItemInList(Watchlist.id, 'movie', 17)).toBeTruthy();
+      expect(store.isListUnavailable(Watchlist, target)).toBeFalsy();
+      await store.fetchListItems();
+      expect(store.isItemInList(Watchlist.id, 'movie', 17)).toBeUndefined();
+      expect(store.isListUnavailable(Watchlist, target)).toBeTruthy();
+    });
+
     it('rechecks only the named owner even when two lists have the same ID', async () => {
       expect.assertions(5);
       const mine = custom(9);
