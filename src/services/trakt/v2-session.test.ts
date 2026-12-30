@@ -143,7 +143,7 @@ describe('handoff to the v2 client', () => {
   it('does not replace legacy data on malformed lifetime or outage', async () => {
     expect.assertions(3);
     transport.mockResolvedValueOnce(Response.json({ ...provider, expires_in: '3600' })).mockRejectedValueOnce(new TypeError('offline'));
-    await expect(restore()).rejects.toThrow('Invalid Trakt token');
+    await expect(restore()).rejects.toMatchObject({ name: 'OAuthError', status: 200, message: 'invalid_token_response' });
     await expect(restore()).rejects.toThrow('offline');
     await expect(storage.sync.get(key)).resolves.toStrictEqual({ ...companion, trakt: legacy });
   });

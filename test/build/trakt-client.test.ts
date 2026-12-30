@@ -3,7 +3,7 @@ import { getEventListeners } from 'node:events';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createSession, grant, LegacyController, limitedSession, redirectUri } from './trakt-bundle';
+import { browser, createSession, grant, LegacyController, limitedSession, redirectUri, stalledRequest } from './trakt-bundle';
 
 import type { Trakt } from '@dvcol/trakt-v2';
 
@@ -163,6 +163,19 @@ async function leaveRefresh(api: Trakt, legacy: boolean): Promise<void> {
 }
 
 describe('shared refresh', () => {
+  it.each([true, false])('renews a saved token directly and refuses cancelled requests (legacy %s)', async legacy => {
+    expect.assertions(4);
+    const controller = legacy ? new LegacyController() : new AbortController();
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(Response.json(rotated));
+    const options = { clientId: 'fixture', redirectUri, refreshToken: grant.refresh_token, signal: controller.signal, fetch };
+    const client = browser(legacy);
+    await expect(client.refreshTraktGrant(options)).resolves.toMatchObject(rotated);
+    controller.abort();
+    await expect(client.refreshTraktGrant(options)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(new Request(...fetch.mock.calls[0]).url).toBe('https://auth.trakt.tv/oauth/token');
+  });
+
   it.each([true, false])('saves the rotated grant once when the first subscriber cancels (legacy %s)', async legacy => {
     expect.assertions(3);
     const response = Promise.withResolvers<Response>();
@@ -176,20 +189,6 @@ describe('shared refresh', () => {
     expect(save).toHaveBeenCalledExactlyOnceWith(rotated);
   });
 });
-
-function stalledRequest(): ReturnType<typeof createSession> & {
-  started: Promise<true>;
-  response: PromiseWithResolvers<Response>;
-  fetch: ReturnType<typeof vi.fn<typeof globalThis.fetch>>;
-} {
-  const started = Promise.withResolvers<true>();
-  const response = Promise.withResolvers<Response>();
-  const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => {
-    started.resolve(true);
-    return response.promise;
-  });
-  return { started: started.promise, response, fetch, ...createSession(fetch, true) };
-}
 
 function stopPropagation(): AbortController {
   const caller = new LegacyController();
