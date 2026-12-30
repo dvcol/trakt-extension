@@ -208,7 +208,7 @@
     "description": "Label for the import links placeholder"
   },
   "settings__links__import_links_modal_validation_json": {
-    "message": "Invalid JSON format.",
+    "message": "Check the JSON. Each link needs a label, a URL and at least one valid scope.",
     "description": "Error message for invalid JSON format"
   },
   "settings__links__import_links_success": {

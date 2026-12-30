@@ -2,7 +2,6 @@
 import { capitalizeEachWord, getUUID } from '@dvcol/common-utils/common/string';
 import {
   type FormInst,
-  type FormItemRule,
   NButton,
   NCard,
   NFlex,
@@ -11,7 +10,6 @@ import {
   NIcon,
   NInput,
   NLi,
-  NModal,
   NP,
   NPopconfirm,
   NSelect,
@@ -25,12 +23,15 @@ import {
   type Component,
   computed,
   h,
-  onActivated,
+  onDeactivated,
   reactive,
   ref,
   toRaw,
+  useTemplateRef,
   watch,
 } from 'vue';
+
+import { parseLinkImport } from './link-import';
 
 import IconClose from '~/components/icons/IconClose.vue';
 import IconConfirm from '~/components/icons/IconConfirm.vue';
@@ -48,12 +49,12 @@ import {
   CustomLinkGenreMode,
   CustomLinkView,
   getCustomLinkIcon,
+  withLinkDefaults,
 } from '~/models/link.model';
 import { AllDataSources, DataSource } from '~/models/source.model';
 import { AllTagTypes, TagType } from '~/models/tag.model';
 import { Logger } from '~/services/logger.service';
 import { NotificationService } from '~/services/notification.service';
-import { useAppStateStoreRefs } from '~/stores/app-state.store';
 import { useSimklStoreRefs } from '~/stores/data/simkl.store';
 import {
   type CustomLinkDictionary,
@@ -73,62 +74,32 @@ const {
 } = useLinksStoreRefs();
 const { addLink, removeLink, exportLinks } = useLinksStore();
 
-const { root } = useAppStateStoreRefs();
-const openImport = ref(false);
+const importDialog = useTemplateRef<HTMLDialogElement>('importDialog');
 const linksImport = ref('');
-
-const isValidLink = (link: unknown): link is CustomLink => {
-  if (typeof link !== 'object' || link === null) return false;
-  if (!('label' in link)) return false;
-  if (typeof link.label !== 'string' || !link.label.trim().length) return false;
-  if (!('scopes' in link)) return false;
-  if (!Array.isArray(link.scopes) || !link.scopes.length) return false;
-  return 'url' in link && typeof link.url === 'string' && !!link.url?.trim().length;
-};
-
-const parseLinkImport = (_links = linksImport.value): CustomLink[] => {
-  const parsed = JSON.parse(_links);
-  if (Array.isArray(parsed)) return parsed;
-  if (isValidLink(parsed)) return [parsed];
-  return Object.values(parsed);
-};
-
-const linksValidator: FormItemRule = {
-  required: true,
-  validator: () => {
-    if (!linksImport.value?.trim()) return true;
-    try {
-      return parseLinkImport(linksImport.value)?.every(isValidLink);
-    } catch (err) {
-      Logger.debug('Error parsing import link JSON', err);
-      return new Error(i18n('import_links_modal_validation_json'));
-    }
-  },
-  message: i18n('import_links_modal_validation_json'),
-  trigger: ['input', 'blur'],
-};
-
-const form = reactive<CustomLinkDictionary>(structuredClone(toRaw(linkDictionary.value)));
-
-onActivated(() => {
-  watch(
-    linkDictionary,
-    _dictionary => {
-      const _dirty = structuredClone(toRaw(form));
-      Object.assign(form, structuredClone(toRaw(_dictionary)));
-      Object.entries(form).forEach(([key, value]) => {
-        if (!_dirty[key]) return;
-        form[key] = _dirty[key];
-      });
-    },
-    {
-      immediate: true,
-      deep: true,
-    },
-  );
+const pendingLinks = computed(() => parseLinkImport(linksImport.value));
+const importError = computed(() => {
+  if (!linksImport.value.trim() || pendingLinks.value) return;
+  return i18n('import_links_modal_validation_json');
 });
 
+onDeactivated(() => importDialog.value?.close());
+
+const form = reactive<CustomLinkDictionary>({});
 const links = computed(() => Object.values(linkDictionary.value));
+
+/** Keep unsaved edits when the store adds or removes another link. */
+watch(
+  links,
+  current => {
+    Object.keys(form).forEach(id => {
+      if (!linkDictionary.value[id]) delete form[id];
+    });
+    current.forEach(link => {
+      form[link.id] ??= structuredClone(toRaw(link));
+    });
+  },
+  { immediate: true },
+);
 
 const dirty = computed(() =>
   Object.fromEntries(
@@ -145,17 +116,12 @@ const restore = (link: CustomLink) => {
 
 const addOrUpdate = (link?: CustomLink) => {
   if (!link) {
-    link = {
+    link = withLinkDefaults({
       id: `${links.value?.length ?? 0}-${getUUID()}`,
       label: 'Custom Link All',
       url: 'https://example.com',
       scopes: AllCustomLinkScopes,
-      view: CustomLinkView.Panel,
-      genres: [],
-      genreMode: CustomLinkGenreMode.Some,
-      type: TagType.Default,
-      bordered: true,
-    } satisfies CustomLink;
+    });
   }
   if (link.genres?.length) link.genres = link.genres.map(capitalizeEachWord);
 
@@ -163,16 +129,21 @@ const addOrUpdate = (link?: CustomLink) => {
   NotificationService.message.success(i18n('link_save_success'));
 };
 
+/** Use the same validated snapshot as the form, including on direct submission. */
 const importLinks = () => {
+  const batch = pendingLinks.value;
+  if (!batch || exporting.value) return;
   try {
-    const length = links.value?.length ?? 0;
-    parseLinkImport()
-      .map((link, index) => ({
-        ...structuredClone(link),
-        id: `${length + index}-${getUUID()}`,
-      }))
+    const { length } = links.value;
+    batch
+      .map((link, index) =>
+        withLinkDefaults({
+          ...link,
+          id: `${length + index}-${getUUID()}`,
+        }),
+      )
       .forEach(addLink);
-    openImport.value = false;
+    importDialog.value?.close();
     linksImport.value = '';
     NotificationService.message.success(i18n('import_links_success'));
   } catch (err) {
@@ -334,45 +305,55 @@ const containerRef = ref<HTMLDivElement>();
         class="export-button"
         type="info"
         secondary
-        :disabled="openImport"
-        @click="openImport = true"
+        aria-haspopup="dialog"
+        @click="importDialog?.showModal()"
       >
         <span>
-          {{ i18n(exporting ? 'importing' : 'import', 'common', 'button') }}
+          {{ i18n('import', 'common', 'button') }}
         </span>
         <template #icon>
-          <NIcon :component="openImport ? IconLoadingDots : IconDownload" />
+          <NIcon :component="IconDownload" />
         </template>
       </NButton>
     </SettingsFormItem>
 
-    <NModal v-model:show="openImport" :to="root" block-scroll>
+    <dialog
+      ref="importDialog"
+      class="import-dialog"
+      closedby="any"
+      :aria-label="i18n('import_links')"
+    >
       <NCard
         class="import-card"
+        tabindex="-1"
         :style="{ '--n-border-color': 'var(--border-color)' }"
         :title="i18n('import_links')"
       >
         <NFormItem
           :label="i18n('import_links_modal_label')"
           class="form-row"
-          :rule="linksValidator"
+          :validation-status="importError ? 'error' : undefined"
+          :feedback="importError"
+          required
         >
           <NInput
             v-model:value="linksImport"
             type="textarea"
             :placeholder="i18n('import_links_modal_placeholder')"
             rows="15"
-            autofocus
+            :input-props="{
+              'aria-label': i18n('import_links_modal_label'),
+              'aria-invalid': !!importError,
+            }"
           />
         </NFormItem>
 
         <NFlex class="form-row" align="center" justify="flex-end">
           <NButton
-            :disabled="exporting"
             class="form-button"
             type="error"
             secondary
-            @click="openImport = false"
+            @click="importDialog?.close()"
           >
             <span>{{ i18n('cancel', 'common', 'button') }}</span>
             <template #icon>
@@ -380,7 +361,7 @@ const containerRef = ref<HTMLDivElement>();
             </template>
           </NButton>
           <NButton
-            :disabled="exporting || !linksImport?.trim()?.length"
+            :disabled="exporting || !pendingLinks"
             class="form-button"
             type="success"
             secondary
@@ -393,7 +374,7 @@ const containerRef = ref<HTMLDivElement>();
           </NButton>
         </NFlex>
       </NCard>
-    </NModal>
+    </dialog>
 
     <!--  Content  -->
     <NForm ref="formRef" :model="form">
@@ -659,12 +640,18 @@ const containerRef = ref<HTMLDivElement>();
   transition-delay: 0.45s;
 }
 
-.import-card {
-  position: absolute;
-  top: 50%;
-  left: calc(50% + 3rem);
-  max-width: 75%;
-  transform: translate(-50%, -50%);
+.import-dialog {
+  width: min(42rem, 90vw);
+  max-height: 90dvh;
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  border: none;
+  overscroll-behavior: contain;
+
+  &::backdrop {
+    background: rgb(0 0 0 / 60%);
+  }
 }
 
 .import-card,

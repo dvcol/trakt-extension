@@ -1,10 +1,10 @@
-import type { TagLink } from '~/models/tag.model';
-
 import IconDownload from '~/components/icons/IconDownload.vue';
 import IconExternalLink from '~/components/icons/IconExternalLink.vue';
 import IconExternalLinkRounded from '~/components/icons/IconExternalLinkRounded.vue';
 import IconLink from '~/components/icons/IconLink.vue';
 import IconSearch from '~/components/icons/IconSearch.vue';
+
+import { type TagLink, TagType } from '~/models/tag.model';
 
 export const CustomLinkScope = {
   Movie: 'movie' as const,
@@ -73,6 +73,19 @@ export type CustomLink = TagLink & {
   iconType?: CustomLinkIconTypes;
   view?: CustomLinkViews;
 };
+
+/** Match the editor defaults on import and when restoring legacy dictionaries. */
+export function withLinkDefaults(link: CustomLink): CustomLink {
+  return {
+    view: CustomLinkView.Panel,
+    genreMode: CustomLinkGenreMode.Some,
+    type: TagType.Default,
+    bordered: true,
+    ...link,
+    scopes: Object.values(link.scopes ?? []),
+    genres: Object.values(link.genres ?? []),
+  };
+}
 
 export const getCustomLinkIcon = (type: CustomLinkIconTypes): Pick<TagLink, 'icon' | 'iconProps'> => {
   switch (type) {
