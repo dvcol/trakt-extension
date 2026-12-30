@@ -18,7 +18,7 @@ import { createTab } from '@dvcol/web-extension-utils/chrome/tabs';
 
 import type { CancellablePromise } from '@dvcol/common-utils/http/fetch';
 import type { SimklUserSettings } from '@dvcol/simkl-http-client/models';
-import type { TraktAuthenticationApprove, TraktDeviceAuthentication, TraktHistoryGetQuery } from '@dvcol/trakt-http-client/models';
+import type { TraktAuthenticationApprove, TraktHistoryGetQuery } from '@dvcol/trakt-http-client/models';
 
 import type { ZodType } from 'zod';
 import type { CalendarQuery, CalendarFeed, CalendarVariant } from '~/models/calendar.model';
@@ -40,6 +40,7 @@ import { ErrorService } from '~/services/error.service';
 import { LoadingBarService } from '~/services/loading-bar.service';
 import { Logger } from '~/services/logger.service';
 import { cancelViewing, startViewing } from '~/services/trakt/checkin';
+import { exchangeDevice, type DevicePrompt } from '~/services/trakt/device';
 import { exportList, type ExportOptions, type ExportSource } from '~/services/trakt/export';
 import { expired, validToken } from '~/services/trakt/grant-store';
 import { removeViewing } from '~/services/trakt/history-removal';
@@ -63,7 +64,7 @@ import { SnapshotInvalidated } from '~/services/trakt/profile-snapshots';
 import { snapshotRequest } from '~/services/trakt/profile-trakt-client';
 import { postList, editRating, ratingSnapshots, type ListPayload, type ListPost, type PersonalListPayload } from '~/services/trakt/profile-write';
 import { renewRead } from '~/services/trakt/session-read';
-import { DeviceClient, exchangeToken } from '~/services/trakt/token';
+import { exchangeToken } from '~/services/trakt/token';
 import { tmdbClientSettings } from '~/settings/tmdb.api';
 import { tmdbUsedApi } from '~/settings/tmdb.used.api';
 import { traktClientSettings } from '~/settings/trakt.api';
@@ -272,20 +273,11 @@ export class TraktService {
     return this.finishLogin(trakt, save, signal);
   }
 
-  static async loginDevice(signal: AbortSignal, showCode: (code: TraktDeviceAuthentication) => void) {
+  static async loginDevice(signal: AbortSignal, showCode: (prompt: DevicePrompt | undefined) => void) {
     const save = useAuthSettingsStore().beginLogin(signal);
-    const client = new DeviceClient({ ...traktClientSettings });
-    const code = await client.getDeviceCode();
-    if (signal.aborted) return;
-    showCode(code);
-    const pending = client.pollWithDeviceCode(code);
-    signal.addEventListener('abort', pending.cancel, { once: true });
-    try {
-      await pending;
-      if (!signal.aborted) await this.finishLogin(client.auth, save, signal);
-    } finally {
-      signal.removeEventListener('abort', pending.cancel);
-    }
+    const grant = await exchangeDevice(signal, showCode);
+    showCode(undefined);
+    return this.finishLogin(grant, save, signal);
   }
 
   static async logout(account = useAuthSettingsStore().user) {

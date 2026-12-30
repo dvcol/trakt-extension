@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { NButton, NCard, NFlex, NH4 } from 'naive-ui';
 
-import { computed, onMounted, type PropType, ref, toRefs, watch } from 'vue';
+import { computed, type PropType, ref, toRefs, watch } from 'vue';
 
 import type { ButtonProps } from 'naive-ui';
 
@@ -66,41 +66,41 @@ const debounceMessage = ref<string>(message.value);
 const _message = computed(() => debounceMessage.value || i18n('sub_title'));
 
 const changed = ref(false);
-const timeout = ref<ReturnType<typeof setTimeout>>();
 
 const reverse = ref(false);
-const _interval = ref<ReturnType<typeof setInterval>>();
 
 const _progress = computed(() => {
   if (interval.value) return reverse.value ? 0 : 100;
   return progress?.value;
 });
 
-onMounted(() => {
-  watch(message, (_new, _old) => {
-    changed.value = _old !== _new;
-    if (!changed.value) return;
-    if (timeout.value) clearTimeout(timeout.value);
-    timeout.value = setTimeout(() => {
-      changed.value = false;
-      debounceMessage.value = _new;
-    }, 250);
-  });
-  watch(interval, _new => {
-    if (_interval.value) clearInterval(_interval.value);
-    if (!_new) return;
-    _interval.value = setInterval(() => {
-      reverse.value = !reverse.value;
-    }, _new);
-  });
+watch(message, (next, _previous, onCleanup) => {
+  changed.value = true;
+  const timeout = setTimeout(() => {
+    changed.value = false;
+    debounceMessage.value = next;
+  }, 250);
+  onCleanup(() => clearTimeout(timeout));
 });
+
+watch(
+  interval,
+  (milliseconds, _previous, onCleanup) => {
+    if (!milliseconds) return;
+    const timer = setInterval(() => {
+      reverse.value = !reverse.value;
+    }, milliseconds);
+    onCleanup(() => clearInterval(timer));
+  },
+  { immediate: true },
+);
 </script>
 
 <template>
   <NCard class="card" :title="title ?? i18n('title')" hoverable>
     <template v-if="!hideLogo" #cover>
       <div class="spacer" />
-      <img alt="Vue logo" class="logo" :src="logo ?? Logo" width="125" height="125" />
+      <img alt="" class="logo" :src="logo ?? Logo" width="125" height="125" />
     </template>
 
     <NFlex class="content" vertical justify="space-evenly">
@@ -110,7 +110,7 @@ onMounted(() => {
           :class="{ progress, interval }"
           prefix="bar"
           :style="{
-            minWidth,
+            minWidth: props.minWidth,
             '--progress': `${_progress}%`,
             '--interval': `${interval}ms`,
           }"
