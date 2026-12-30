@@ -5,7 +5,7 @@ import {
   type SwipeDirections,
 } from '@dvcol/common-utils/common/touch';
 import { NFlex, NIcon, NTab, NTabs } from 'naive-ui';
-import { computed, ref, toRefs, useSlots } from 'vue';
+import { computed, onBeforeUnmount, ref, toRefs, useSlots } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import NavbarSettingsDropdown from '~/components/common/navbar/NavbarSettingsDopdown.vue';
@@ -16,7 +16,7 @@ import { NavbarService } from '~/services/navbar.service';
 import { useExtensionSettingsStoreRefs } from '~/stores/settings/extension.store';
 import { Header } from '~/styles/layout.style';
 import { useI18n } from '~/utils/i18n.utils';
-import { watchMedia } from '~/utils/window.utils';
+import { focusStaysWithin, watchMedia } from '~/utils/window.utils';
 
 const props = defineProps({
   disabled: {
@@ -95,6 +95,13 @@ const prevRoute = computed(() => {
 });
 
 const { isHover, isFocus, ref: navElement } = NavbarService;
+
+onBeforeUnmount(() => NavbarService.destroy());
+
+/** Touch already controls the drawer through swipes. */
+const onPointer = (event: PointerEvent) => {
+  if (event.pointerType !== 'touch') isHover.value = event.type === 'pointerenter';
+};
 
 const hasDrawer = computed(() => {
   const drawer = !!route.name && !!slots.drawer;
@@ -190,11 +197,16 @@ const onTouchEnd = (e: TouchEvent) => {
 <template>
   <nav
     ref="navElement"
-    :class="{ reverse, floating, panel: panelOpen, drawer: showDrawer }"
-    @mouseenter="isHover = true"
-    @mouseleave="isHover = false"
+    :class="{
+      reverse: reverse,
+      floating: floating,
+      panel: panelOpen,
+      drawer: showDrawer,
+    }"
+    @pointerenter="onPointer"
+    @pointerleave="onPointer"
     @focusin="isFocus = true"
-    @focusout="isFocus = false"
+    @focusout="isFocus = focusStaysWithin($event)"
     @touchend.passive="onTouchEnd"
     @touchstart.passive="onTouchStart"
   >
@@ -217,6 +229,7 @@ const onTouchEnd = (e: TouchEvent) => {
         <NTab
           class="tab"
           tabindex="0"
+          :aria-label="i18n(_route.toLowerCase())"
           :style="
             _route === activeRoute
               ? { '--n-tab-text-color-hover': 'var(--navbar-text-color-hover-active)' }
