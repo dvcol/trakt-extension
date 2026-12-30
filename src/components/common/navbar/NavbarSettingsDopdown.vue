@@ -3,9 +3,9 @@ import { chromeRuntimeId } from '@dvcol/web-extension-utils/chrome/runtime';
 
 import { createTab } from '@dvcol/web-extension-utils/chrome/tabs';
 
-import { NAvatar, NDropdown, NEllipsis, NFlex, NIcon } from 'naive-ui';
+import { NAvatar, NDropdown, NEllipsis, NIcon } from 'naive-ui';
 
-import { computed, defineProps, h, ref } from 'vue';
+import { computed, h, nextTick, onBeforeUnmount, ref, useTemplateRef } from 'vue';
 
 import { useRouter } from 'vue-router';
 
@@ -32,6 +32,8 @@ import { defaultUser, useUserSettingsStoreRefs } from '~/stores/settings/user.st
 
 import { useI18n } from '~/utils/i18n.utils';
 
+import { focusStaysWithin } from '~/utils/window.utils';
+
 const i18n = useI18n('navbar', 'settings');
 const loginMessage = useI18n('login');
 const router = useRouter();
@@ -49,7 +51,7 @@ const onAvatarError = (event: Event) => {
   fallback.value = true;
 };
 
-const { routes } = defineProps({
+const { parentElement, routes } = defineProps({
   parentElement: {
     type: HTMLElement,
     required: true,
@@ -83,6 +85,7 @@ const toOption = (
     label: label ?? i18n(key),
     key,
     disabled,
+    props: { role: 'menuitem', tabindex: -1, 'aria-disabled': disabled },
     icon: () => {
       if (typeof icon === 'string') {
         return h(NAvatar, { src: icon, size: 16, round: true });
@@ -137,7 +140,78 @@ const optionsReversed = computed(() =>
 
 const { loadUser, logout } = useLogout();
 
+const { dropdown } = NavbarService;
+const trigger = useTemplateRef<HTMLButtonElement>('trigger');
+
+/** Focus actual options so keyboard navigation stays local to the menu. */
+const menuItems = () =>
+  Array.from(
+    parentElement.querySelectorAll<HTMLElement>(
+      '.settings-dropdown [role="menuitem"]:not([aria-disabled="true"])',
+    ),
+  );
+
+/** Start at the end nearest the trigger when the bar is at the bottom. */
+const openMenu = async (event: KeyboardEvent | MouseEvent) => {
+  if (event instanceof MouseEvent && event.detail > 0) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (event instanceof KeyboardEvent && event.repeat) return;
+
+  dropdown.value = true;
+  await nextTick();
+  let last = reverse.value;
+  if (event instanceof KeyboardEvent && event.key.startsWith('Arrow')) {
+    last = event.key === 'ArrowUp';
+  }
+  menuItems()
+    .at(last ? -1 : 0)
+    ?.focus();
+};
+
+/** Leave Tab to the browser after restoring the trigger's place in the tab order. */
+const onMenuKey = (event: KeyboardEvent) => {
+  const { key, target } = event;
+  if (!dropdown.value || !(target instanceof HTMLElement)) return;
+  if (key === 'Escape' || key === 'Tab') {
+    if (key === 'Escape') event.preventDefault();
+    trigger.value?.focus();
+    dropdown.value = false;
+    return;
+  }
+  if (key === 'Enter' || key === ' ') {
+    event.preventDefault();
+    if (!event.repeat) target.click();
+    return;
+  }
+  if (key !== 'ArrowUp' && key !== 'ArrowDown') return;
+  event.preventDefault();
+  const items = menuItems();
+  const next = items.indexOf(target) + (key === 'ArrowUp' ? -1 : 1);
+  items.at(next % items.length)?.focus();
+};
+
+/** A delayed pointer exit must not close a keyboard-owned menu. */
+const onVisibility = (visible: boolean) => {
+  if (!trigger.value) return;
+  if (!visible && parentElement.querySelector('.settings-dropdown:focus-within')) return;
+  dropdown.value = visible;
+};
+
+/** Ignore changes between options in the same menu. */
+const onMenuBlur = (event: FocusEvent) => {
+  if (!focusStaysWithin(event)) dropdown.value = false;
+};
+
+onBeforeUnmount(() => {
+  dropdown.value = false;
+});
+
 const onSelect: DropdownProps['onSelect'] = async (key: string) => {
+  if (parentElement.querySelector('.settings-dropdown:focus-within')) {
+    trigger.value?.focus();
+  }
+  dropdown.value = false;
   switch (key) {
     case 'trakt':
       return createTab({
@@ -161,7 +235,6 @@ const onSelect: DropdownProps['onSelect'] = async (key: string) => {
   }
 };
 
-const { dropdown } = NavbarService;
 const placement = computed(() => {
   if (reverse.value) return 'top';
   if (floating.value) return 'bottom';
@@ -172,6 +245,11 @@ const placement = computed(() => {
 <template>
   <NDropdown
     trigger="hover"
+    :delay="0"
+    role="menu"
+    :aria-label="i18n('settings')"
+    :keyboard="false"
+    :show="dropdown"
     :options="optionsReversed"
     :to="parentElement"
     :placement="placement"
@@ -179,10 +257,22 @@ const placement = computed(() => {
     class="settings-dropdown"
     :class="{ floating, reverse }"
     :style="{ '--tab-count': enabledRoutes.length + 1 }"
-    :on-update:show="(visible: boolean) => (dropdown = visible)"
+    :on-update:show="onVisibility"
     @select="onSelect"
+    @keydown="onMenuKey"
+    @focusout="onMenuBlur"
   >
-    <NFlex justify="space-around" align="center" :wrap="false">
+    <button
+      ref="trigger"
+      type="button"
+      class="settings-trigger"
+      aria-haspopup="menu"
+      :aria-label="i18n('settings')"
+      :aria-expanded="dropdown"
+      @click="openMenu"
+      @keydown.enter.space.up.down="openMenu"
+      @keydown.esc.tab="onMenuKey"
+    >
       <NEllipsis
         v-if="!compact"
         style="max-width: calc(100vw / 6 - 0.25rem - 3px - 1.75rem); margin-left: 0.25rem"
@@ -208,12 +298,31 @@ const placement = computed(() => {
       <NIcon v-else style="margin-left: -0.25rem" size="1.25em">
         <IconAccount />
       </NIcon>
-    </NFlex>
+    </button>
   </NDropdown>
 </template>
 
 <style lang="scss">
 @use '~/styles/layout' as layout;
+
+.settings-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-around;
+  gap: 0.75rem;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+
+.settings-trigger:focus-visible,
+.settings-dropdown [role='menuitem']:focus-visible {
+  outline: 2px solid currentcolor;
+  outline-offset: -2px;
+}
 
 .settings-dropdown {
   min-width: max(calc(100vw / var(--tab-count)), 8rem);

@@ -2,6 +2,11 @@ import { onUnmounted, onWatcherCleanup, reactive, type Ref, ref, watch } from 'v
 
 import { debounce } from '~/utils/debounce.utils';
 
+/** Keep a group open when focus moves between two of its controls. */
+export function focusStaysWithin({ currentTarget, relatedTarget }: FocusEvent) {
+  return currentTarget instanceof Element && relatedTarget instanceof Node && currentTarget.contains(relatedTarget);
+}
+
 export const watchMedia = (query: string) => {
   const media = window.matchMedia(query);
   const matchMedia = ref(media.matches);
