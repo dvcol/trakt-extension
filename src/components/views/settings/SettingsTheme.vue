@@ -1,5 +1,6 @@
 <script lang="ts" setup>
 import { NSwitch } from 'naive-ui';
+import { useId } from 'vue';
 
 import ColorPicker from '~/components/common/buttons/ColorPicker.vue';
 import SettingsFormItem from '~/components/views/settings/SettingsFormItem.vue';
@@ -10,6 +11,33 @@ const i18n = useI18n('settings', 'theme');
 
 const { brand, themeColorMain, themeColorDark, themeColorDarker, themeColorBackground } =
   useExtensionSettingsStoreRefs();
+
+const colors = [
+  {
+    id: useId(),
+    label: 'label_background_color',
+    model: themeColorBackground,
+    fallback: 'transparent',
+  },
+  {
+    id: useId(),
+    label: 'label_primary_color',
+    model: themeColorMain,
+    border: 'var(--trakt-color)',
+  },
+  {
+    id: useId(),
+    label: 'label_secondary_color',
+    model: themeColorDark,
+    border: 'var(--trakt-color-dark)',
+  },
+  {
+    id: useId(),
+    label: 'label_tertiary_color',
+    model: themeColorDarker,
+    border: 'var(--trakt-color-darker)',
+  },
+];
 
 const toggleBrand = () => {
   brand.value = brand.value === Brand.New ? Brand.Old : Brand.New;
@@ -30,24 +58,19 @@ const toggleBrand = () => {
       </NSwitch>
     </SettingsFormItem>
 
-    <!--  Background color  -->
-    <SettingsFormItem :label="i18n('label_background_color')">
-      <ColorPicker v-model="themeColorBackground" fallback="transparent" />
-    </SettingsFormItem>
-
-    <!--  Theme color  -->
-    <SettingsFormItem :label="i18n('label_primary_color')">
-      <ColorPicker v-model="themeColorMain" border="var(--trakt-color)" />
-    </SettingsFormItem>
-
-    <!--  Secondary color   -->
-    <SettingsFormItem :label="i18n('label_secondary_color')">
-      <ColorPicker v-model="themeColorDark" border="var(--trakt-color-dark)" />
-    </SettingsFormItem>
-
-    <!--  Tertiary color  -->
-    <SettingsFormItem :label="i18n('label_tertiary_color')">
-      <ColorPicker v-model="themeColorDarker" border="var(--trakt-color-darker)" />
+    <SettingsFormItem
+      v-for="color in colors"
+      :key="color.id"
+      :label="i18n(color.label)"
+      :form="{ labelProps: { for: color.id } }"
+    >
+      <ColorPicker
+        v-model="color.model.value"
+        :input-id="color.id"
+        :label="i18n(color.label)"
+        :border="color.border"
+        :fallback="color.fallback"
+      />
     </SettingsFormItem>
   </div>
 </template>

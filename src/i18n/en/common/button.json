@@ -169,7 +169,15 @@
   },
   "common__button__picker": {
     "message": "Picker",
-    "description": "Picker to select a colors."
+    "description": "Open the color picker."
+  },
+  "common__button__picker_for": {
+    "message": "Picker for $1",
+    "description": "Opens the color picker for the named theme color."
+  },
+  "common__button__reset_color": {
+    "message": "Reset $1",
+    "description": "Resets the named theme color to its default."
   },
   "common__button__remove_viewing": {
     "message": "Remove this viewing",
