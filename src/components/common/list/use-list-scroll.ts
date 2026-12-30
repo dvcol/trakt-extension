@@ -97,18 +97,6 @@ export const getProgressQuery = (item: ListScrollSourceItem): ListScrollItem['ge
   });
 };
 
-let i18n: ReturnType<typeof useI18n>;
-
-const getI18n = () => {
-  if (!i18n) i18n = useI18n('common');
-  return i18n;
-};
-
-const i18nEpisode = () => getI18n()('episode', 'common', 'tag');
-const i18nSeason = () => getI18n()('season', 'common', 'tag');
-const openInEpisode = () => getI18n()('open_episode_in_trakt', 'common', 'tooltip');
-const openInSeason = () => getI18n()('open_season_in_trakt', 'common', 'tooltip');
-
 const getEpisodeTypeTag = (episode: ListScrollSourceItem['episode']): ListScrollItemTag | undefined => {
   if (!episode) return;
   const { episode_type: type, season, number } = episode;
@@ -131,17 +119,19 @@ const getEpisodeTypeTag = (episode: ListScrollSourceItem['episode']): ListScroll
   return { label, i18n: ['common', 'tag'], type: color, bordered: false };
 };
 
+/** In the PWA a translator belongs to one view. Resolve it alongside that view’s links. */
 export const getTags = (
   source: Pick<ListScrollSourceItem, 'episode' | 'season' | 'show' | 'movie'>,
   { type, title, content, meta }: Partial<ListScrollItem>,
 ): ListScrollItem['tags'] => {
   const tags: ListScrollItem['tags'] = [];
   if (type === 'episode' && source.episode?.ids?.trakt && episodeIndex(source.episode.season) && episodeIndex(source.episode.number)) {
+    const translate = useI18n('common', 'tag');
     tags.push({
-      label: `${i18nSeason()} ${source.episode.season.toString().padStart(2, '0')} ${i18nEpisode()} ${source.episode.number
+      label: `${translate('season')} ${source.episode.season.toString().padStart(2, '0')} ${translate('episode')} ${source.episode.number
         .toString()
         .padStart(2, '0')}`,
-      title: openInEpisode(),
+      title: translate('open_episode_in_trakt', 'common', 'tooltip'),
       type: 'warning',
       bordered: true,
       url: ResolveExternalLinks.search({
@@ -154,9 +144,10 @@ export const getTags = (
     const typeTag = getEpisodeTypeTag(source.episode);
     if (typeTag) tags.push(typeTag);
   } else if (type === 'season' && source.season?.ids?.trakt && episodeIndex(source.season.number)) {
+    const translate = useI18n('common', 'tag');
     tags.push({
-      label: `${i18nSeason()} ${source.season.number.toString().padStart(2, '0')}`,
-      title: openInSeason(),
+      label: `${translate('season')} ${source.season.number.toString().padStart(2, '0')}`,
+      title: translate('open_season_in_trakt', 'common', 'tooltip'),
       type: 'warning',
       bordered: true,
       url: ResolveExternalLinks.search({
