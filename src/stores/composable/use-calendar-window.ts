@@ -56,7 +56,7 @@ function useCalendarWindow({ source, weeks, read, canRead }: Options) {
 
   let lifetime = new AbortController();
   let current: { done: Promise<true | undefined>; queued?: symbol } | undefined;
-  if (canRead)
+  if (canRead) {
     watch(
       canRead,
       ready => {
@@ -66,6 +66,7 @@ function useCalendarWindow({ source, weeks, read, canRead }: Options) {
       },
       { flush: 'sync' },
     );
+  }
   onScopeDispose(() => lifetime.abort());
 
   /** Detach pending work before changing the profile or query. */
@@ -193,6 +194,7 @@ function useCalendarWindow({ source, weeks, read, canRead }: Options) {
 
   return {
     ...selection,
+    reselect: apply,
     replacing,
     reset,
     cancel,
