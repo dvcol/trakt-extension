@@ -118,6 +118,8 @@ const getPlugins = (_isDev: boolean, _isWeb: boolean): PluginOption[] => {
         scope: '/trakt-extension/',
         // Open tabs still import their own chunk URLs. Activate only after the previous worker has no clients.
         registerType: 'prompt',
+        // A slow registration script must not block the initial page or its reload button.
+        injectRegister: 'script-defer',
         manifest: {
           name: pkg.title || pkg.name,
           short_name: 'Side Trakt',
