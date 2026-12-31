@@ -73,17 +73,22 @@ jobs:
         env:
           CHECK_STORE: ${{ !inputs.skip-store }}
           CHECK_NPM: ${{ !inputs.skip-npm }}
-          STORE_READY: >-
+          STORE_OAUTH_READY: >-
             ${{ secrets.CHROME_WEB_STORE_CLIENT_ID != '' && secrets.CHROME_WEB_STORE_CLIENT_SECRET != '' &&
-            secrets.CHROME_WEB_STORE_REFRESH_TOKEN != '' && secrets.CHROME_WEB_STORE_PUBLISHER_ID != '' }}
+            secrets.CHROME_WEB_STORE_REFRESH_TOKEN != '' }}
+          PUBLISHER_READY: ${{ secrets.CHROME_WEB_STORE_PUBLISHER_ID != '' || vars.CHROME_WEB_STORE_PUBLISHER_ID != '' }}
           NPM_READY: ${{ secrets.NPM_TOKEN != '' }}
         run: |
-          if [[ "$CHECK_STORE" == true && "$STORE_READY" != true ]]; then
-            echo 'Missing Chrome Web Store credentials or publisher ID' >&2
+          if [[ "$CHECK_STORE" == true && "$STORE_OAUTH_READY" != true ]]; then
+            echo '::error::Check CHROME_WEB_STORE_CLIENT_ID, CHROME_WEB_STORE_CLIENT_SECRET and CHROME_WEB_STORE_REFRESH_TOKEN in Actions secrets.'
+            exit 1
+          fi
+          if [[ "$CHECK_STORE" == true && "$PUBLISHER_READY" != true ]]; then
+            echo '::error::Set CHROME_WEB_STORE_PUBLISHER_ID as an Actions variable or secret. Copy the publisher ID from Chrome Web Store Dashboard > Publisher > Settings.'
             exit 1
           fi
           if [[ "$CHECK_NPM" == true && "$NPM_READY" != true ]]; then
-            echo 'Missing npm token' >&2
+            echo '::error::Set NPM_TOKEN in Actions secrets.'
             exit 1
           fi
 
@@ -120,6 +125,7 @@ jobs:
           git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push --atomic origin HEAD:refs/heads/main "refs/tags/$TAG"
 
   publish:
+    name: ☁️ Publish
     needs: release
     if: >-
       !cancelled() && needs.release.result == 'success' && needs.release.outputs.tag != ''

@@ -1,4 +1,4 @@
-name: 📦 Package and distribute a verified release
+name: ☁️ Publish
 
 on:
   workflow_call:
@@ -138,7 +138,7 @@ jobs:
         if: ${{ !inputs.skip-store }}
         env:
           EXTENSION_ID: pdodapikbijcfickiofjkjgkkmlcnbba
-          PUBLISHER_ID: ${{ secrets.CHROME_WEB_STORE_PUBLISHER_ID }}
+          PUBLISHER_ID: ${{ secrets.CHROME_WEB_STORE_PUBLISHER_ID || vars.CHROME_WEB_STORE_PUBLISHER_ID }}
           CLIENT_ID: ${{ secrets.CHROME_WEB_STORE_CLIENT_ID }}
           CLIENT_SECRET: ${{ secrets.CHROME_WEB_STORE_CLIENT_SECRET }}
           REFRESH_TOKEN: ${{ secrets.CHROME_WEB_STORE_REFRESH_TOKEN }}
